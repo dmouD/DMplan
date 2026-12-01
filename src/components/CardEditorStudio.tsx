@@ -97,6 +97,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
   // Dragging occlusion rectangle state
   const imgWrapRef = useRef<HTMLDivElement | null>(null);
   const frontTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const prevEditingCardRef = useRef<StudyCard | null>(editingCard);
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragCurrent, setDragCurrent] = useState<{ x: number; y: number } | null>(
     null
@@ -130,8 +131,27 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
       if (editingCard.options) setOptions(editingCard.options);
       setImageDataUrl(editingCard.imageDataUrl || '');
       setMasks(editingCard.masks || []);
+    } else if (prevEditingCardRef.current) {
+      setDeckId(defaultDeckId || db.decks[0]?.id || '');
+      setCardType('basic');
+      setTitle('');
+      setFront('');
+      setBack('');
+      setMnemonic('');
+      setTagsInput('');
+      setCheckpointsInput('');
+      setOptions([
+        { id: 'opt_1', label: 'A', text: '', isCorrect: true },
+        { id: 'opt_2', label: 'B', text: '', isCorrect: false },
+        { id: 'opt_3', label: 'C', text: '', isCorrect: false },
+        { id: 'opt_4', label: 'D', text: '', isCorrect: false },
+      ]);
+      setImageDataUrl('');
+      setMasks([]);
+      setPreviewReveal(false);
     }
-  }, [editingCard]);
+    prevEditingCardRef.current = editingCard;
+  }, [editingCard, defaultDeckId, db.decks]);
 
   const insertAroundSelection = (prefix: string, suffix: string, fallback: string) => {
     const el = frontTextareaRef.current;

@@ -557,11 +557,16 @@ describe('DMplan End-to-End UI Integration', () => {
     });
     expect(closeSpy).toHaveBeenCalledTimes(1);
 
-    // Also test double Escape when a card is active
+    // Also test double Escape when a card is active + Escape followed immediately by Space/1
     const now = new Date('2026-12-01T10:00:00Z');
     const seed = createSeedDatabase(now);
     const recordEscSpy = vi.fn();
     const closeEscSpy = vi.fn();
+    const rateDuringCloseSpy = vi.fn((card: StudyCard) => ({
+      updatedCard: card,
+      logId: 'log_esc',
+      sameDayConsolidations: 0,
+    }));
 
     await act(async () => {
       root.render(
@@ -571,11 +576,7 @@ describe('DMplan End-to-End UI Integration', () => {
           initialQueue={[seed.cards[0]]}
           mode="smart"
           deckTitle="Active Deck"
-          onRateCard={(card) => ({
-            updatedCard: card,
-            logId: 'log_esc',
-            sameDayConsolidations: 0,
-          })}
+          onRateCard={rateDuringCloseSpy}
           onUndoLastRating={() => {}}
           onToggleStar={() => {}}
           onMasterCard={() => {}}
@@ -592,9 +593,12 @@ describe('DMplan End-to-End UI Integration', () => {
 
     await act(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '1' }));
       vi.advanceTimersByTime(50);
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     });
+    expect(rateDuringCloseSpy).not.toHaveBeenCalled();
     expect(recordEscSpy).toHaveBeenCalledTimes(1);
     expect(recordEscSpy).toHaveBeenCalledWith(2);
 
@@ -687,5 +691,155 @@ describe('DMplan End-to-End UI Integration', () => {
     ).find((s) => Array.from(s.options).some((o) => o.value === 'd_child'));
     expect(parentSelect).toBeTruthy();
     expect(parentSelect!.value).toBe('d_child');
+  });
+
+  it('clears stale editingCard on clear/delete and resets CardEditorStudio when clicking + 制卡', async () => {
+    const seeded = createSeedDatabase(new Date('2026-12-01T10:00:00Z'));
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.0.2',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => JSON.stringify(seeded)),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async () => ({ canceled: true })),
+      importFile: vi.fn(async () => ({ canceled: true, files: [] })),
+    };
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    const clickNav = async (label: string) => {
+      const navBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes(label));
+      expect(navBtn).toBeTruthy();
+      await act(async () => {
+        navBtn!.click();
+      });
+    };
+
+    // 1. Go to 知识牌组 and click 编辑卡片 on the first card
+    await clickNav('知识牌组');
+    const editBtn = container.querySelector<HTMLButtonElement>('button[title="编辑卡片"]');
+    expect(editBtn).toBeTruthy();
+    await act(async () => {
+      editBtn!.click();
+    });
+    expect(container.textContent).toContain('编辑现有卡片');
+    expect(container.textContent).toContain('保存卡片修改');
+
+    const getEditorFields = () => {
+      const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('form input.input-field'));
+      const textareas = Array.from(container.querySelectorAll<HTMLTextAreaElement>('form textarea.textarea-field'));
+      const selects = Array.from(container.querySelectorAll<HTMLSelectElement>('form select.select-field'));
+      return {
+        titleInput: inputs[0],
+        tagsInput: inputs[inputs.length - 1],
+        frontTextarea: textareas[0],
+        backTextarea: textareas[textareas.length - 1],
+        cardTypeSelect: selects[1],
+      };
+    };
+
+    const editedFields = getEditorFields();
+    expect(editedFields.frontTextarea.value.length).toBeGreaterThan(0);
+
+    // 2. While on the editor tab, clicking topbar "+ 制卡" resets all prior editing form fields
+    const newCardTopbarBtn = container.querySelector<HTMLButtonElement>('button[title="新建卡片 (Ctrl+N)"]');
+    expect(newCardTopbarBtn).toBeTruthy();
+    await act(async () => {
+      newCardTopbarBtn!.click();
+    });
+    expect(container.textContent).not.toContain('编辑现有卡片');
+    expect(container.textContent).toContain('保存并加入记忆规划');
+
+    const clearedFields = getEditorFields();
+    expect(clearedFields.titleInput.value).toBe('');
+    expect(clearedFields.frontTextarea.value).toBe('');
+    expect(clearedFields.backTextarea.value).toBe('');
+    expect(clearedFields.tagsInput.value).toBe('');
+    expect(clearedFields.cardTypeSelect.value).toBe('basic');
+
+    // 3. Edit first card -> delete that card -> return to 制卡与导入 via Sidebar
+    await clickNav('知识牌组');
+    const editBtn2 = container.querySelector<HTMLButtonElement>('button[title="编辑卡片"]');
+    expect(editBtn2).toBeTruthy();
+    await act(async () => {
+      editBtn2!.click();
+    });
+    expect(container.textContent).toContain('编辑现有卡片');
+
+    await clickNav('知识牌组');
+    const deleteBtn = container.querySelector<HTMLButtonElement>('button[title="删除卡片"]');
+    expect(deleteBtn).toBeTruthy();
+    await act(async () => {
+      deleteBtn!.click();
+    });
+
+    await clickNav('制卡与导入');
+    expect(container.textContent).not.toContain('编辑现有卡片');
+    expect(container.textContent).toContain('保存并加入记忆规划');
+
+    // 4. Edit card -> Clear all data -> Sidebar back to 制卡与导入 -> must be clean new-card mode & save without drop
+    await clickNav('知识牌组');
+    const editBtn3 = container.querySelector<HTMLButtonElement>('button[title="编辑卡片"]');
+    expect(editBtn3).toBeTruthy();
+    await act(async () => {
+      editBtn3!.click();
+    });
+    expect(container.textContent).toContain('编辑现有卡片');
+
+    await clickNav('数据与设置');
+    const clearBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('清空为纯净空白工作区')
+    );
+    expect(clearBtn).toBeTruthy();
+    await act(async () => {
+      clearBtn!.click();
+    });
+
+    await clickNav('制卡与导入');
+    expect(container.textContent).not.toContain('编辑现有卡片');
+    expect(container.textContent).toContain('保存并加入记忆规划');
+
+    const afterClearFields = getEditorFields();
+    expect(afterClearFields.titleInput.value).toBe('');
+    expect(afterClearFields.frontTextarea.value).toBe('');
+    expect(afterClearFields.backTextarea.value).toBe('');
+    expect(afterClearFields.tagsInput.value).toBe('');
+
+    // Verify creating & saving a card inserts it cleanly (count badge becomes 1, no silent drop)
+    const setNativeValue = (el: HTMLInputElement | HTMLTextAreaElement, val: string) => {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      setter?.call(el, val);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    await act(async () => {
+      setNativeValue(afterClearFields.frontTextarea, 'Fresh Question After Clear');
+      setNativeValue(afterClearFields.backTextarea, 'Fresh Answer After Clear');
+    });
+
+    const saveBtn = container.querySelector<HTMLButtonElement>('form button[type="submit"]');
+    expect(saveBtn).toBeTruthy();
+    await act(async () => {
+      saveBtn!.click();
+    });
+
+    const decksNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+    ).find((b) => b.textContent?.includes('知识牌组'));
+    expect(decksNav?.textContent).toContain('1');
   });
 });

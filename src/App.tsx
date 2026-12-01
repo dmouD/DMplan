@@ -585,6 +585,12 @@ export const App: React.FC = () => {
                     : prev
                 );
                 setSelectedDeckId(null);
+                setEditingCard((cur) =>
+                  cur && toRemove.has(cur.deckId) ? null : cur
+                );
+                setEditorDefaultDeckId((cur) =>
+                  cur && toRemove.has(cur) ? null : cur
+                );
                 showToast('已删除该牌组及其下属卡片');
               }}
               onEditCard={(card) => {
@@ -644,13 +650,14 @@ export const App: React.FC = () => {
                     : prev
                 )
               }
-              onDeleteCard={(cId) =>
+              onDeleteCard={(cId) => {
                 setDb((prev) =>
                   prev
                     ? { ...prev, cards: prev.cards.filter((c) => c.id !== cId) }
                     : prev
-                )
-              }
+                );
+                setEditingCard((cur) => (cur?.id === cId ? null : cur));
+              }}
               onExportDeck={(dId, fmt) => {
                 const deck = db.decks.find((d) => d.id === dId);
                 if (!deck) return;
@@ -812,10 +819,12 @@ export const App: React.FC = () => {
                     ];
                   }
                   const normalizedCard = { ...card, deckId: targetDeckId };
+                  const existsInDb =
+                    isEdit && prev.cards.some((c) => c.id === normalizedCard.id);
                   return {
                     ...prev,
                     decks: nextDecks,
-                    cards: isEdit
+                    cards: existsInDb
                       ? prev.cards.map((c) =>
                           c.id === normalizedCard.id ? normalizedCard : c
                         )
@@ -1019,6 +1028,8 @@ export const App: React.FC = () => {
                   setDb(parsed);
                   setSelectedDeckId(null);
                   setReaderDocId(null);
+                  setEditingCard(null);
+                  setEditorDefaultDeckId(null);
                   showToast('已成功从全量备份恢复所有学习数据！');
                 } catch {
                   showToast('JSON 解析失败，请选择有效的 .dmplan.json 备份');
@@ -1028,12 +1039,18 @@ export const App: React.FC = () => {
                 const seeded = createSeedDatabase(new Date());
                 setDb(seeded);
                 setSelectedDeckId(null);
+                setReaderDocId(null);
+                setEditingCard(null);
+                setEditorDefaultDeckId(null);
                 showToast('已加载内置演示示例知识库');
               }}
               onClearAllData={() => {
                 const empty = createEmptyDatabase();
                 setDb(empty);
                 setSelectedDeckId(null);
+                setReaderDocId(null);
+                setEditingCard(null);
+                setEditorDefaultDeckId(null);
                 showToast('已清空为纯净空白工作区');
               }}
             />

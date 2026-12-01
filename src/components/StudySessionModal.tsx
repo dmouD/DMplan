@@ -330,6 +330,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   // Keyboard shortcuts: Space/Enter to reveal, 1..4 mapped to dock buttons left-to-right!
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (closingRef.current) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
