@@ -35,6 +35,7 @@ import {
 } from './core/importer';
 import {
   fetchPlatformInfo,
+  getDesktopAPI,
   loadDMplanDatabase,
   saveDMplanDatabase,
 } from './core/storage';
@@ -328,8 +329,9 @@ export const App: React.FC = () => {
     content: string,
     ext: string
   ) => {
-    if (window.dmplanAPI) {
-      const res = await window.dmplanAPI.exportFile({
+    const desktopAPI = getDesktopAPI();
+    if (desktopAPI) {
+      const res = await desktopAPI.exportFile({
         defaultName,
         content,
         filters: [{ name: `${ext.toUpperCase()} File`, extensions: [ext] }],

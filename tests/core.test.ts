@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   computeRetrievability,
   createInitialFSRSState,
@@ -30,6 +30,15 @@ import {
   computeStreakSummary,
 } from '../src/core/analytics';
 import { createSeedDatabase } from '../src/core/seedData';
+import {
+  fetchPlatformInfo,
+  getDesktopAPI,
+  hasDesktopAPI,
+  initMyGoBridge,
+  loadDMplanDatabase,
+  saveDMplanDatabase,
+} from '../src/core/storage';
+import type { DMplanDesktopAPI } from '../src/types/models';
 
 describe('FSRS v5 Spaced Repetition Engine', () => {
   it('guarantees R(S, S) == 0.90 mathematical identity', () => {
@@ -224,5 +233,177 @@ describe('SSP-MMC + DHP Anti-Forgetting Engine', () => {
     });
     expect(firstKnow.sameDayConsolidations).toBe(0);
     expect(computeMemoryPersistence(firstKnow.next)).toBeGreaterThan(0);
+  });
+});
+
+describe('Storage & MyGo Desktop Bridge', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    delete window.dmplanAPI;
+    delete (globalThis as { mygo?: unknown }).mygo;
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+    delete window.dmplanAPI;
+    delete (globalThis as { mygo?: unknown }).mygo;
+    vi.restoreAllMocks();
+  });
+
+  it('falls back to browser localStorage and empty workspace when outside MyGo', async () => {
+    expect(getDesktopAPI()).toBeNull();
+    expect(hasDesktopAPI()).toBe(false);
+
+    const info = await fetchPlatformInfo();
+    expect(info.isElectron).toBe(false);
+    expect(info.appVersion).toBe('1.0.2');
+    expect(info.storeFilePath).toBe('dmplan_database_v1');
+
+    const firstDb = await loadDMplanDatabase();
+    expect(firstDb.decks).toEqual([]);
+    expect(firstDb.cards).toEqual([]);
+    expect(firstDb.documents).toEqual([]);
+    expect(window.localStorage.getItem('dmplan_database_v1')).toBeTruthy();
+
+    const seed = createSeedDatabase(new Date('2026-12-01T00:00:00Z'));
+    await saveDMplanDatabase(seed);
+    const reloaded = await loadDMplanDatabase();
+    expect(reloaded.decks.length).toBe(seed.decks.length);
+    expect(reloaded.cards.length).toBe(seed.cards.length);
+  });
+
+  it('routes all 6 DMplanAPI methods through mocked globalThis.mygo.callWith bridge when isMyGo() is true', async () => {
+    let persistedJson: string | null = null;
+    const callWith = vi.fn(async (method: string, args: unknown[]) => {
+      switch (method) {
+        case 'DMplanAPI.GetPlatformInfo':
+          return {
+            platform: 'win32',
+            arch: 'x64',
+            userDataPath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan',
+            storeFilePath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan\\dmplan-store.json',
+            appVersion: '1.0.2',
+            isElectron: false,
+          };
+        case 'DMplanAPI.LoadDatabase':
+          return persistedJson;
+        case 'DMplanAPI.SaveDatabase':
+          persistedJson = String(args[0]);
+          return {
+            ok: true,
+            path: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan\\dmplan-store.json',
+          };
+        case 'DMplanAPI.OpenDataFolder':
+          return 'C:\\Users\\Test\\AppData\\Roaming\\DMplan';
+        case 'DMplanAPI.ExportFile':
+          return { canceled: false, filePath: 'C:\\export.md' };
+        case 'DMplanAPI.ImportFile':
+          return {
+            canceled: false,
+            files: [{ name: 'notes.md', path: 'C:\\notes.md', content: '# Notes' }],
+          };
+        default:
+          throw new Error(`Unexpected IPC method: ${method}`);
+      }
+    });
+
+    (globalThis as { mygo?: unknown }).mygo = { callWith };
+
+    expect(hasDesktopAPI()).toBe(true);
+    expect(getDesktopAPI()).not.toBeNull();
+    initMyGoBridge();
+    expect(window.dmplanAPI).toBeDefined();
+
+    const info = await fetchPlatformInfo();
+    expect(info.isElectron).toBe(false);
+    expect(info.appVersion).toBe('1.0.2');
+    expect(callWith).toHaveBeenCalledWith('DMplanAPI.GetPlatformInfo', [], undefined);
+
+    // Null LoadDatabase triggers empty workspace creation + auto-save via MyGo IPC (not localStorage)
+    const initialDb = await loadDMplanDatabase();
+    expect(initialDb.decks).toEqual([]);
+    expect(initialDb.cards).toEqual([]);
+    expect(window.localStorage.getItem('dmplan_database_v1')).toBeNull();
+    expect(callWith).toHaveBeenCalledWith('DMplanAPI.LoadDatabase', [], undefined);
+    expect(callWith).toHaveBeenCalledWith(
+      'DMplanAPI.SaveDatabase',
+      [expect.any(String)],
+      undefined
+    );
+
+    const seed = createSeedDatabase(new Date('2026-12-01T00:00:00Z'));
+    await saveDMplanDatabase(seed);
+    const reloaded = await loadDMplanDatabase();
+    expect(reloaded.decks.length).toBe(seed.decks.length);
+
+    const api = getDesktopAPI()!;
+    await expect(api.openDataFolder()).resolves.toBe(
+      'C:\\Users\\Test\\AppData\\Roaming\\DMplan'
+    );
+    expect(callWith).toHaveBeenCalledWith('DMplanAPI.OpenDataFolder', [], undefined);
+
+    const exportRes = await api.exportFile({ defaultName: 'out.md', content: '# doc' });
+    expect(exportRes).toEqual({ canceled: false, filePath: 'C:\\export.md' });
+    expect(callWith).toHaveBeenCalledWith(
+      'DMplanAPI.ExportFile',
+      [{ defaultName: 'out.md', content: '# doc' }],
+      undefined
+    );
+
+    const importDefault = await api.importFile();
+    expect(importDefault.files[0].name).toBe('notes.md');
+    expect(callWith).toHaveBeenCalledWith('DMplanAPI.ImportFile', [null], undefined);
+
+    await api.importFile(undefined);
+    expect(callWith).toHaveBeenLastCalledWith('DMplanAPI.ImportFile', [null], undefined);
+
+    await api.importFile({ title: 'Pick' });
+    expect(callWith).toHaveBeenLastCalledWith(
+      'DMplanAPI.ImportFile',
+      [{ title: 'Pick' }],
+      undefined
+    );
+  });
+
+  it('gives window.dmplanAPI override precedence over globalThis.mygo bridge', async () => {
+    const mygoCallWith = vi.fn();
+    (globalThis as { mygo?: unknown }).mygo = { callWith: mygoCallWith };
+
+    const customApi: DMplanDesktopAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'linux',
+        arch: 'x64',
+        userDataPath: '/tmp/dmplan',
+        storeFilePath: '/tmp/dmplan/dmplan-store.json',
+        appVersion: '1.0.2',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => null),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: '/tmp/dmplan/dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => '/tmp/dmplan'),
+      exportFile: vi.fn(async () => ({ canceled: true })),
+      importFile: vi.fn(async () => ({ canceled: true, files: [] })),
+    };
+
+    window.dmplanAPI = customApi;
+    initMyGoBridge();
+    expect(window.dmplanAPI).toBe(customApi);
+    expect(getDesktopAPI()).toBe(customApi);
+
+    const info = await fetchPlatformInfo();
+    expect(info.platform).toBe('linux');
+
+    await loadDMplanDatabase();
+    await getDesktopAPI()!.openDataFolder();
+    await getDesktopAPI()!.exportFile({ content: '{}' });
+    await getDesktopAPI()!.importFile();
+
+    expect(customApi.getPlatformInfo).toHaveBeenCalledTimes(1);
+    expect(customApi.loadDatabase).toHaveBeenCalledTimes(1);
+    expect(customApi.saveDatabase).toHaveBeenCalledTimes(1);
+    expect(customApi.openDataFolder).toHaveBeenCalledTimes(1);
+    expect(customApi.exportFile).toHaveBeenCalledTimes(1);
+    expect(customApi.importFile).toHaveBeenCalledTimes(1);
+    expect(mygoCallWith).not.toHaveBeenCalled();
   });
 });

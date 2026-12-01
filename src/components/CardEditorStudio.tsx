@@ -24,6 +24,7 @@ import {
   parseDelimitedCards,
   parseMarkdownToStudyPack,
 } from '../core/importer';
+import { getDesktopAPI, hasDesktopAPI } from '../core/storage';
 import { RichContent } from './RichContent';
 
 interface CardEditorStudioProps {
@@ -284,8 +285,9 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
   ]);
 
   const handleOpenSystemFile = async () => {
-    if (window.dmplanAPI) {
-      const res = await window.dmplanAPI.importFile({
+    const desktopAPI = getDesktopAPI();
+    if (desktopAPI) {
+      const res = await desktopAPI.importFile({
         title: '选择 README.md / Markdown 教程或 CSV/TSV 词库',
       });
       if (!res.canceled && res.files.length > 0) {
@@ -784,7 +786,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
             </div>
 
             <div style={{ display: 'flex', gap: 8 }}>
-              {window.dmplanAPI ? (
+              {hasDesktopAPI() ? (
                 <button
                   type="button"
                   className="btn btn-primary"

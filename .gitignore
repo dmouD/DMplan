@@ -8,6 +8,11 @@ dist/
 dist-release/
 out/
 build-tmp/
+.mygo/
+build/windows-amd64/
+build/linux-amd64/
+build/smoke-artifacts/
+build/.staging-*/
 *.exe
 *.deb
 *.AppImage

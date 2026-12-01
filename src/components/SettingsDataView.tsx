@@ -14,6 +14,7 @@ import {
   PlatformInfo,
   SchedulerAlgorithm,
 } from '../types/models';
+import { getDesktopAPI, hasDesktopAPI } from '../core/storage';
 
 interface SettingsDataViewProps {
   db: DMplanDatabase;
@@ -47,8 +48,9 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
   };
 
   const handleImportBackupSystem = async () => {
-    if (window.dmplanAPI) {
-      const res = await window.dmplanAPI.importFile({
+    const desktopAPI = getDesktopAPI();
+    if (desktopAPI) {
+      const res = await desktopAPI.importFile({
         title: '导入 DMplan 全量备份 (.json)',
         filters: [{ name: 'DMplan JSON Backup', extensions: ['json'] }],
       });
@@ -203,11 +205,11 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
             </div>
           </div>
 
-          {window.dmplanAPI && (
+          {hasDesktopAPI() && (
             <button
               type="button"
               className="btn"
-              onClick={() => window.dmplanAPI?.openDataFolder()}
+              onClick={() => getDesktopAPI()?.openDataFolder()}
             >
               <FolderOpen size={15} />
               <span>打开本地数据目录</span>
@@ -225,7 +227,7 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
             <span>导出全量备份 (.dmplan.json)</span>
           </button>
 
-          {window.dmplanAPI ? (
+          {hasDesktopAPI() ? (
             <button
               type="button"
               className="btn"

@@ -1,12 +1,44 @@
-import { DMplanDatabase, PlatformInfo } from '../types/models';
+import { isMyGo } from 'mygo-runtime';
+import { DMplanAPI } from '../mygo';
+import { DMplanDatabase, DMplanDesktopAPI, PlatformInfo } from '../types/models';
 import { createEmptyDatabase } from './seedData';
 
 const WEB_STORAGE_KEY = 'dmplan_database_v1';
 
-export async function fetchPlatformInfo(): Promise<PlatformInfo> {
+const mygoDesktopAdapter: DMplanDesktopAPI = {
+  getPlatformInfo: () => DMplanAPI.getPlatformInfo(),
+  loadDatabase: () => DMplanAPI.loadDatabase(),
+  saveDatabase: (jsonString: string) => DMplanAPI.saveDatabase(jsonString),
+  openDataFolder: () => DMplanAPI.openDataFolder(),
+  exportFile: (options) => DMplanAPI.exportFile(options),
+  importFile: (options) => DMplanAPI.importFile(options ?? null),
+};
+
+export function getDesktopAPI(): DMplanDesktopAPI | null {
   if (typeof window !== 'undefined' && window.dmplanAPI) {
+    return window.dmplanAPI;
+  }
+  if (isMyGo()) {
+    return mygoDesktopAdapter;
+  }
+  return null;
+}
+
+export function hasDesktopAPI(): boolean {
+  return getDesktopAPI() !== null;
+}
+
+export function initMyGoBridge(): void {
+  if (typeof window !== 'undefined' && isMyGo() && !window.dmplanAPI) {
+    window.dmplanAPI = mygoDesktopAdapter;
+  }
+}
+
+export async function fetchPlatformInfo(): Promise<PlatformInfo> {
+  const desktopAPI = getDesktopAPI();
+  if (desktopAPI) {
     try {
-      return await window.dmplanAPI.getPlatformInfo();
+      return await desktopAPI.getPlatformInfo();
     } catch {
       // Fallback below
     }
@@ -22,15 +54,16 @@ export async function fetchPlatformInfo(): Promise<PlatformInfo> {
     arch: 'x64',
     userDataPath: '浏览器本地存储 (localStorage)',
     storeFilePath: WEB_STORAGE_KEY,
-    appVersion: '1.0.0',
+    appVersion: '1.0.2',
     isElectron: false,
   };
 }
 
 export async function loadDMplanDatabase(): Promise<DMplanDatabase> {
   try {
-    if (typeof window !== 'undefined' && window.dmplanAPI) {
-      const raw = await window.dmplanAPI.loadDatabase();
+    const desktopAPI = getDesktopAPI();
+    if (desktopAPI) {
+      const raw = await desktopAPI.loadDatabase();
       if (raw) {
         const parsed = JSON.parse(raw) as DMplanDatabase;
         if (parsed && Array.isArray(parsed.decks) && Array.isArray(parsed.cards)) {
@@ -57,8 +90,9 @@ export async function loadDMplanDatabase(): Promise<DMplanDatabase> {
 
 export async function saveDMplanDatabase(db: DMplanDatabase): Promise<void> {
   const serialized = JSON.stringify(db, null, 2);
-  if (typeof window !== 'undefined' && window.dmplanAPI) {
-    await window.dmplanAPI.saveDatabase(serialized);
+  const desktopAPI = getDesktopAPI();
+  if (desktopAPI) {
+    await desktopAPI.saveDatabase(serialized);
   } else if (typeof window !== 'undefined' && window.localStorage) {
     window.localStorage.setItem(WEB_STORAGE_KEY, serialized);
   }

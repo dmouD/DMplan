@@ -3,30 +3,27 @@
   "productName": "DMplan",
   "version": "1.0.2",
   "description": "DMplan — Cross-platform Spaced Repetition, Incremental Reading & Study Planner for Windows and Ubuntu",
-  "main": "electron/main.cjs",
   "author": "DMplan Studio",
   "license": "MIT",
   "private": true,
   "scripts": {
-    "dev": "vite --port 5178",
-    "dev:desktop": "concurrently -k \"vite --port 5178 --strictPort\" \"wait-on tcp:127.0.0.1:5178 && cross-env DMPLAN_DEV_URL=http://127.0.0.1:5178 electron .\"",
+    "dev": "vite --port 5178 --strictPort",
+    "dev:desktop": "mygo dev",
+    "generate": "mygo generate",
     "build:web": "tsc --noEmit && vite build",
+    "build:win": "mygo build -platform windows/amd64 -skip-installer",
+    "build:linux": "mygo build -platform linux/amd64",
     "preview": "vite preview --port 4178 --strictPort",
-    "start": "npm run build:web && electron .",
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit",
-    "pack:dir": "npm run build:web && electron-builder --dir",
-    "dist:win": "npm run build:web && electron-builder --win nsis portable --x64",
-    "dist:deb": "python scripts/pack_linux_deb.py",
-    "dist:all": "npm run dist:win && python scripts/pack_linux_deb.py",
-    "dist:linux": "npm run build:web && electron-builder --linux AppImage deb --x64"
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "dompurify": "^3.2.4",
     "katex": "^0.16.21",
     "lucide-react": "^0.475.0",
     "marked": "^15.0.7",
+    "mygo-runtime": "0.10.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"
   },
@@ -36,14 +33,10 @@
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
-    "concurrently": "^9.1.2",
-    "cross-env": "^7.0.3",
-    "electron": "^34.3.0",
-    "electron-builder": "^25.1.8",
     "jsdom": "^26.0.0",
+    "mygo-cli": "0.10.0",
     "typescript": "^5.7.3",
     "vite": "^6.2.0",
-    "vitest": "^3.0.7",
-    "wait-on": "^8.0.2"
+    "vitest": "^3.0.7"
   }
 }
