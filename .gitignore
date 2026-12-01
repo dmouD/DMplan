@@ -33,6 +33,8 @@ build/.staging-*/
 coverage/
 *.tsbuildinfo
 .eslintcache
+__pycache__/
+*.py[cod]
 
 # Environment & Secrets
 .env

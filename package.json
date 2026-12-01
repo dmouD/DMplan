@@ -12,7 +12,7 @@
     "generate": "mygo generate",
     "build:web": "tsc --noEmit && vite build",
     "build:win": "mygo build -platform windows/amd64 -skip-installer",
-    "build:linux": "mygo build -platform linux/amd64 && node -e \"const cp=require('child_process'); for (const py of process.platform==='win32'?['python','py']:['python3','python']){const r=cp.spawnSync(py,['scripts/pack_linux_deb.py'],{stdio:'inherit'}); if(!r.error) process.exit(r.status??1);} console.error('Python 3 not found'); process.exit(1)\"",
+    "build:linux": "mygo build -platform linux/amd64 && node -e \"const cp=require('child_process'); for (const py of process.platform==='win32'?['python','py']:['python3','python']){const r=cp.spawnSync(py,['-B','scripts/pack_linux_deb.py'],{stdio:'inherit'}); if(!r.error) process.exit(r.status??1);} console.error('Python 3 not found'); process.exit(1)\"",
     "preview": "vite preview --port 4178 --strictPort",
     "test": "vitest run",
     "test:watch": "vitest",
