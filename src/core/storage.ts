@@ -65,13 +65,11 @@ export interface LoadDatabaseResult {
 }
 
 function isPersistedDatabaseShape(value: unknown): value is DMplanDatabase {
-  return (
-    Boolean(value) &&
-    typeof value === 'object' &&
-    !Array.isArray(value) &&
-    Array.isArray((value as DMplanDatabase).decks) &&
-    Array.isArray((value as DMplanDatabase).cards)
-  );
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const parsed = value as Partial<DMplanDatabase>;
+  return Array.isArray(parsed.decks) && Array.isArray(parsed.cards);
 }
 
 export async function loadDMplanDatabaseWithStatus(): Promise<LoadDatabaseResult> {

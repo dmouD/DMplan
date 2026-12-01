@@ -118,75 +118,100 @@ export function getTests() {
 
         await withTempDir('dmplan-t4-03-probe-', async (probeDir) => {
           const storeDir = path.join(probeDir, 'DMplan');
-          const repoSlash = ctx.repoRoot.replace(/\\/g, '/');
-          fs.writeFileSync(
-            path.join(probeDir, 'go.mod'),
-            `module dmplan_t4_03_probe\n\ngo 1.27.4\n\nrequire dmplan v0.0.0\n\nreplace dmplan => "${repoSlash}"\n`,
-            'utf8'
-          );
-          const probeMainGo = [
-            'package main',
+          const probeTestSrc = path.join(probeDir, 't4_03_probe_test.go');
+          const overlayPath = path.join(probeDir, 'overlay.json');
+          const virtualTestDst = path.join(ctx.repoRoot, 'internal', 'store', 't4_03_e2e_probe_test.go');
+
+          const probeGo = [
+            'package store',
             '',
             'import (',
-            '\t"fmt"',
             '\t"os"',
             '\t"path/filepath"',
+            '\t"testing"',
             '\t"time"',
-            '\t"dmplan/internal/store"',
             ')',
             '',
-            'func must(cond bool, msg string) {',
-            '\tif !cond {',
-            '\t\tfmt.Fprintln(os.Stderr, msg)',
-            '\t\tos.Exit(1)',
+            'func TestE2E_T4_03_LegacyAndRecovery(t *testing.T) {',
+            `\tbase := ${JSON.stringify(storeDir)}`,
+            '\tif err := os.MkdirAll(base, 0o755); err != nil {',
+            '\t\tt.Fatalf("mkdir base: %v", err)',
+            '\t}',
+            '\tlegacy := `{"schemaVersion":1,"decks":[{"id":"d1","name":"MDP"}],"cards":[{"id":"c1","deckId":"d1","cardType":"basic","front":"Q","back":"A"}]}`',
+            '\tif err := os.WriteFile(filepath.Join(base, "dmplan-store.json"), []byte(legacy), 0o644); err != nil {',
+            '\t\tt.Fatalf("seed legacy: %v", err)',
+            '\t}',
+            '\tfixed := time.Date(2026, 12, 1, 18, 0, 0, 0, time.UTC)',
+            '\tst, err := New(Config{BaseDir: base, Now: func() time.Time { return fixed }})',
+            '\tif err != nil {',
+            '\t\tt.Fatalf("store.New: %v", err)',
+            '\t}',
+            '\tgot, err := st.Load()',
+            '\tif err != nil || got == nil || *got != legacy {',
+            '\t\tt.Fatalf("load legacy mismatch: got=%v err=%v", got, err)',
+            '\t}',
+            '\tv2 := `{"schemaVersion":1,"decks":[{"id":"d1","name":"MDP-v2"}],"cards":[]}`',
+            '\tif _, err := st.Save(v2); err != nil {',
+            '\t\tt.Fatalf("save v2: %v", err)',
+            '\t}',
+            '\tbak, err := os.ReadFile(st.BackupFilePath())',
+            '\tif err != nil || string(bak) != legacy {',
+            '\t\tt.Fatalf(".bak mismatch: %q err=%v", string(bak), err)',
+            '\t}',
+            '\tdaily := filepath.Join(st.BackupsDir(), "dmplan-2026-12-01.json")',
+            '\tdailyBytes, err := os.ReadFile(daily)',
+            '\tif err != nil || string(dailyBytes) != v2 {',
+            '\t\tt.Fatalf("daily UTC snapshot mismatch: %q err=%v", string(dailyBytes), err)',
+            '\t}',
+            '\tif err := os.WriteFile(st.FilePath(), []byte("null"), 0o644); err != nil {',
+            '\t\tt.Fatalf("write scalar null: %v", err)',
+            '\t}',
+            '\trec, err := st.Load()',
+            '\tif err != nil || rec == nil || *rec != legacy {',
+            '\t\tt.Fatalf("scalar primary recovery mismatch: rec=%v err=%v", rec, err)',
+            '\t}',
+            '\tif err := os.WriteFile(st.FilePath(), []byte("{corrupt"), 0o644); err != nil {',
+            '\t\tt.Fatalf("corrupt primary: %v", err)',
+            '\t}',
+            '\tif err := os.WriteFile(daily, []byte("{truncated"), 0o644); err != nil {',
+            '\t\tt.Fatalf("truncate daily: %v", err)',
+            '\t}',
+            '\tv3 := `{"schemaVersion":1,"decks":[{"id":"d1","name":"MDP-v3"}],"cards":[]}`',
+            '\tif _, err := st.Save(v3); err != nil {',
+            '\t\tt.Fatalf("save v3: %v", err)',
+            '\t}',
+            '\tbakAfter, err := os.ReadFile(st.BackupFilePath())',
+            '\tif err != nil || string(bakAfter) != legacy {',
+            '\t\tt.Fatalf("corrupt primary overwrote valid .bak: %q err=%v", string(bakAfter), err)',
+            '\t}',
+            '\thealedDaily, err := os.ReadFile(daily)',
+            '\tif err != nil || string(healedDaily) != v3 {',
+            '\t\tt.Fatalf("truncated daily snapshot not healed: %q err=%v", string(healedDaily), err)',
             '\t}',
             '}',
             '',
-            'func main() {',
-            `\tbase := ${JSON.stringify(storeDir)}`,
-            '\tmust(os.MkdirAll(base, 0o755) == nil, "mkdir base")',
-            '\tlegacy := `{"schemaVersion":1,"decks":[{"id":"d1","name":"MDP"}],"cards":[{"id":"c1","deckId":"d1","cardType":"basic","front":"Q","back":"A"}]}`',
-            '\tmust(os.WriteFile(filepath.Join(base, "dmplan-store.json"), []byte(legacy), 0o644) == nil, "seed legacy")',
-            '\tfixed := time.Date(2026, 12, 1, 18, 0, 0, 0, time.UTC)',
-            '\tst, err := store.New(store.Config{BaseDir: base, Now: func() time.Time { return fixed }})',
-            '\tmust(err == nil, "store.New")',
-            '\tgot, err := st.Load()',
-            '\tmust(err == nil && got != nil && *got == legacy, "load legacy fixture")',
-            '\tv2 := `{"schemaVersion":1,"decks":[{"id":"d1","name":"MDP-v2"}],"cards":[]}`',
-            '\t_, err = st.Save(v2)',
-            '\tmust(err == nil, "save v2")',
-            '\tbak, err := os.ReadFile(st.BackupFilePath())',
-            '\tmust(err == nil && string(bak) == legacy, ".bak holds legacy")',
-            '\tdaily := filepath.Join(st.BackupsDir(), "dmplan-2026-12-01.json")',
-            '\tdailyBytes, err := os.ReadFile(daily)',
-            '\tmust(err == nil && string(dailyBytes) == v2, "daily UTC snapshot")',
-            '\t// Corrupt primary + scalar primary must fall back to .bak (which holds legacy)',
-            '\tmust(os.WriteFile(st.FilePath(), []byte("null"), 0o644) == nil, "write scalar null")',
-            '\trec, err := st.Load()',
-            '\tmust(err == nil && rec != nil && *rec == legacy, "scalar falls back to .bak")',
-            '\t// Truncated daily snapshot must heal on next Save without clobbering .bak with corrupt primary',
-            '\tmust(os.WriteFile(st.FilePath(), []byte("{corrupt"), 0o644) == nil, "corrupt primary")',
-            '\tmust(os.WriteFile(daily, []byte("{truncated"), 0o644) == nil, "truncate daily")',
-            '\tv3 := `{"schemaVersion":1,"decks":[{"id":"d1","name":"MDP-v3"}],"cards":[]}`',
-            '\t_, err = st.Save(v3)',
-            '\tmust(err == nil, "save v3")',
-            '\tbakAfter, err := os.ReadFile(st.BackupFilePath())',
-            '\tmust(err == nil && string(bakAfter) == legacy, "corrupt primary did not overwrite valid .bak")',
-            '\thealedDaily, err := os.ReadFile(daily)',
-            '\tmust(err == nil && string(healedDaily) == v3, "truncated daily snapshot healed")',
-            '}',
-            '',
           ].join('\n');
-          fs.writeFileSync(path.join(probeDir, 'main.go'), probeMainGo, 'utf8');
 
-          const probeRes = runCmd(goBin, ['run', '.'], {
-            cwd: probeDir,
-            env: goEnv(),
-          });
+          fs.writeFileSync(probeTestSrc, probeGo, 'utf8');
+          fs.writeFileSync(
+            overlayPath,
+            JSON.stringify({ Replace: { [virtualTestDst]: probeTestSrc } }),
+            'utf8'
+          );
+
+          const probeRes = runCmd(
+            goBin,
+            ['test', '-overlay', overlayPath, '-v', '-count=1', './internal/store', '-run', '^TestE2E_T4_03_LegacyAndRecovery$'],
+            { cwd: ctx.repoRoot, env: goEnv() }
+          );
           assert.equal(
             probeRes.status,
             0,
             `Go store legacy/recovery probe failed:\n${probeRes.stdout}\n${probeRes.stderr}`
+          );
+          assert.ok(
+            probeRes.stdout.includes('PASS') && !/no tests to run/i.test(probeRes.stdout),
+            `Expected PASS from Go store probe:\n${probeRes.stdout}`
           );
         });
       },
