@@ -249,7 +249,7 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
 
           <button type="button" className="btn" onClick={onResetToSeed}>
             <RefreshCw size={15} />
-            <span>恢复精选示例知识库</span>
+            <span>加载演示示例知识库（可选）</span>
           </button>
 
           <button
@@ -258,7 +258,7 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
             onClick={onClearAllData}
           >
             <Trash2 size={15} />
-            <span>清空为全新空白工作区</span>
+            <span>清空为纯净空白工作区</span>
           </button>
         </div>
       </section>

@@ -360,14 +360,18 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                 </div>
                 <select
                   className="select-field"
-                  value={deckId}
+                  value={deckId || 'deck_default'}
                   onChange={(e) => setDeckId(e.target.value)}
                 >
-                  {db.decks.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.parentId ? `└ ${d.name}` : d.name}
-                    </option>
-                  ))}
+                  {db.decks.length === 0 ? (
+                    <option value="deck_default">我的默认知识牌组（保存时自动创建）</option>
+                  ) : (
+                    db.decks.map((d) => (
+                      <option key={d.id} value={d.id}>
+                        {d.parentId ? `└ ${d.name}` : d.name}
+                      </option>
+                    ))
+                  )}
                 </select>
               </label>
 
@@ -827,14 +831,18 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
               </div>
               <select
                 className="select-field"
-                value={importDeckId}
+                value={importDeckId || 'deck_default'}
                 onChange={(e) => setImportDeckId(e.target.value)}
               >
-                {db.decks.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
+                {db.decks.length === 0 ? (
+                  <option value="deck_default">以文档标题自动新建牌组</option>
+                ) : (
+                  db.decks.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.name}
+                    </option>
+                  ))
+                )}
               </select>
             </label>
 

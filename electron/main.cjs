@@ -9,6 +9,11 @@ const smokeOutDir = smokeOutputArg
   ? smokeOutputArg.slice('--smoke-out='.length)
   : path.join(process.cwd(), 'dist-release', 'smoke-artifacts');
 
+// Isolate smoke-test userData so automated packaging checks never touch the user's real %APPDATA%/DMplan
+if (isSmokeTest) {
+  app.setPath('userData', path.join(smokeOutDir, 'smoke-userdata'));
+}
+
 // Crisp HiDPI support on Ubuntu Wayland / X11
 if (process.platform === 'linux') {
   app.commandLine.appendSwitch('ozone-platform-hint', 'auto');

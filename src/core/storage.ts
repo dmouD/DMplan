@@ -1,5 +1,5 @@
 import { DMplanDatabase, PlatformInfo } from '../types/models';
-import { createSeedDatabase } from './seedData';
+import { createEmptyDatabase } from './seedData';
 
 const WEB_STORAGE_KEY = 'dmplan_database_v1';
 
@@ -47,12 +47,12 @@ export async function loadDMplanDatabase(): Promise<DMplanDatabase> {
       }
     }
   } catch (err) {
-    console.warn('[DMplan] Failed to load persisted store, seeding defaults:', err);
+    console.warn('[DMplan] Failed to load persisted store, initializing empty workspace:', err);
   }
 
-  const seeded = createSeedDatabase(new Date());
-  await saveDMplanDatabase(seeded);
-  return seeded;
+  const empty = createEmptyDatabase();
+  await saveDMplanDatabase(empty);
+  return empty;
 }
 
 export async function saveDMplanDatabase(db: DMplanDatabase): Promise<void> {

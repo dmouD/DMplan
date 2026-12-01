@@ -701,16 +701,40 @@ export const App: React.FC = () => {
               defaultDeckId={editorDefaultDeckId || selectedDeckId}
               initialSubTab={editorSubTab}
               onSaveCard={(card, isEdit) => {
-                setDb((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        cards: isEdit
-                          ? prev.cards.map((c) => (c.id === card.id ? card : c))
-                          : [card, ...prev.cards],
-                      }
-                    : prev
-                );
+                setDb((prev) => {
+                  if (!prev) return prev;
+                  let nextDecks = prev.decks;
+                  let targetDeckId = card.deckId || 'deck_default';
+                  if (!nextDecks.some((d) => d.id === targetDeckId)) {
+                    const nowIso = new Date().toISOString();
+                    nextDecks = [
+                      ...nextDecks,
+                      {
+                        id: targetDeckId,
+                        name: '我的默认知识牌组',
+                        parentId: null,
+                        description: '自定义学习与抗遗忘记忆牌组',
+                        icon: 'Layers',
+                        accentColor: '#14B886',
+                        dailyNewLimit: 20,
+                        dailyReviewLimit: 120,
+                        desiredRetention: 0.9,
+                        createdAt: nowIso,
+                        updatedAt: nowIso,
+                      },
+                    ];
+                  }
+                  const normalizedCard = { ...card, deckId: targetDeckId };
+                  return {
+                    ...prev,
+                    decks: nextDecks,
+                    cards: isEdit
+                      ? prev.cards.map((c) =>
+                          c.id === normalizedCard.id ? normalizedCard : c
+                        )
+                      : [normalizedCard, ...prev.cards],
+                  };
+                });
                 setEditingCard(null);
                 showToast(isEdit ? '卡片更新已保存' : '新卡已加入记忆规划队列！');
               }}
@@ -719,15 +743,41 @@ export const App: React.FC = () => {
                 setActiveTab('decks');
               }}
               onImportMarkdownPack={(doc: ReadingDocument, cards: StudyCard[]) => {
-                setDb((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        documents: [doc, ...prev.documents],
-                        cards: [...cards, ...prev.cards],
-                      }
-                    : prev
-                );
+                setDb((prev) => {
+                  if (!prev) return prev;
+                  let nextDecks = prev.decks;
+                  const targetDeckId = doc.deckId || 'deck_default';
+                  if (!nextDecks.some((d) => d.id === targetDeckId)) {
+                    const nowIso = new Date().toISOString();
+                    nextDecks = [
+                      ...nextDecks,
+                      {
+                        id: targetDeckId,
+                        name: doc.title.slice(0, 28) || '导入知识牌组',
+                        parentId: null,
+                        description: `由文档《${doc.title}》自动创建的知识牌组`,
+                        icon: 'BookOpen',
+                        accentColor: '#14B886',
+                        dailyNewLimit: 20,
+                        dailyReviewLimit: 120,
+                        desiredRetention: 0.9,
+                        createdAt: nowIso,
+                        updatedAt: nowIso,
+                      },
+                    ];
+                  }
+                  const normalizedDoc = { ...doc, deckId: targetDeckId };
+                  const normalizedCards = cards.map((c) => ({
+                    ...c,
+                    deckId: targetDeckId,
+                  }));
+                  return {
+                    ...prev,
+                    decks: nextDecks,
+                    documents: [normalizedDoc, ...prev.documents],
+                    cards: [...normalizedCards, ...prev.cards],
+                  };
+                });
                 setReaderDocId(doc.id);
                 setActiveTab('reader');
                 showToast(
@@ -735,9 +785,39 @@ export const App: React.FC = () => {
                 );
               }}
               onImportBatchCards={(cards) => {
-                setDb((prev) =>
-                  prev ? { ...prev, cards: [...cards, ...prev.cards] } : prev
-                );
+                setDb((prev) => {
+                  if (!prev) return prev;
+                  let nextDecks = prev.decks;
+                  const targetDeckId = cards[0]?.deckId || 'deck_default';
+                  if (!nextDecks.some((d) => d.id === targetDeckId)) {
+                    const nowIso = new Date().toISOString();
+                    nextDecks = [
+                      ...nextDecks,
+                      {
+                        id: targetDeckId,
+                        name: '导入闪卡牌组',
+                        parentId: null,
+                        description: '批量导入的知识卡片组',
+                        icon: 'Layers',
+                        accentColor: '#14B886',
+                        dailyNewLimit: 20,
+                        dailyReviewLimit: 120,
+                        desiredRetention: 0.9,
+                        createdAt: nowIso,
+                        updatedAt: nowIso,
+                      },
+                    ];
+                  }
+                  const normalizedCards = cards.map((c) => ({
+                    ...c,
+                    deckId: targetDeckId,
+                  }));
+                  return {
+                    ...prev,
+                    decks: nextDecks,
+                    cards: [...normalizedCards, ...prev.cards],
+                  };
+                });
                 setActiveTab('decks');
                 showToast(`成功批量导入 ${cards.length} 张闪卡！`);
               }}
@@ -858,28 +938,13 @@ export const App: React.FC = () => {
                 const seeded = createSeedDatabase(new Date());
                 setDb(seeded);
                 setSelectedDeckId(null);
-                showToast('已恢复精选示例知识库');
+                showToast('已加载内置演示示例知识库');
               }}
               onClearAllData={() => {
                 const empty = createEmptyDatabase();
-                // Create one default deck so user can immediately add cards
-                const nowIso = new Date().toISOString();
-                empty.decks.push({
-                  id: 'deck_default',
-                  name: '我的默认知识牌组',
-                  parentId: null,
-                  description: '点击右上角导入 README.md 或新建第一张卡片开始学习',
-                  icon: 'Layers',
-                  accentColor: '#14B886',
-                  dailyNewLimit: 20,
-                  dailyReviewLimit: 120,
-                  desiredRetention: 0.9,
-                  createdAt: nowIso,
-                  updatedAt: nowIso,
-                });
                 setDb(empty);
                 setSelectedDeckId(null);
-                showToast('已初始化为全新空白工作区');
+                showToast('已清空为纯净空白工作区');
               }}
             />
           )}

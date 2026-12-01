@@ -23,20 +23,44 @@ describe('DMplan End-to-End UI Integration', () => {
     root = ReactDOM.createRoot(container);
   });
 
-  it('loads Today Hub, enters immersive study, reveals answer, rates card, and navigates tabs', async () => {
+  it('starts as a pure clean empty workspace on first launch, and supports full study workflow when loading cards', async () => {
     await act(async () => {
       root.render(<App />);
     });
-    // Allow async loadDMplanDatabase() promise to resolve
     await act(async () => {
       await new Promise((r) => setTimeout(r, 40));
     });
 
+    // 1. Verify fresh install opens into a pure clean empty workspace (0 preloaded decks/cards!)
     expect(container.textContent).toContain('DMplan');
-    expect(container.textContent).toContain('今日待复习');
+    expect(container.textContent).toContain('当前为纯净空白工作区');
+    expect(container.textContent).not.toContain('强化学习与决策科学');
+
+    // 2. Load optional demo library via Settings to test full study, reader, and stats views
+    const settingsNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+    ).find((b) => b.textContent?.includes('数据与设置'));
+    await act(async () => {
+      settingsNav!.click();
+    });
+
+    const loadDemoBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('加载演示示例知识库')
+    );
+    expect(loadDemoBtn).toBeTruthy();
+    await act(async () => {
+      loadDemoBtn!.click();
+    });
+
+    const todayNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+    ).find((b) => b.textContent?.includes('今日学习'));
+    await act(async () => {
+      todayNav!.click();
+    });
     expect(container.textContent).toContain('强化学习与决策科学');
 
-    // Click primary Start Study Session button
+    // 3. Click primary Start Study Session button
     const startBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('开始学习与复习')
     );
@@ -46,7 +70,6 @@ describe('DMplan End-to-End UI Integration', () => {
       startBtn!.click();
     });
 
-    // Should open StudySessionModal overlay
     expect(container.querySelector('.study-overlay')).toBeTruthy();
     const revealBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('显示答案与解析')
@@ -57,7 +80,6 @@ describe('DMplan End-to-End UI Integration', () => {
       revealBtn!.click();
     });
 
-    // 4 rating buttons should appear
     const goodBtn = Array.from(
       container.querySelectorAll<HTMLButtonElement>('.rating-btn')
     ).find((b) => b.textContent?.includes('认识'));
@@ -67,7 +89,6 @@ describe('DMplan End-to-End UI Integration', () => {
       goodBtn!.click();
     });
 
-    // Exit study overlay
     const exitBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('退出')
     );
@@ -76,7 +97,7 @@ describe('DMplan End-to-End UI Integration', () => {
     });
     expect(container.querySelector('.study-overlay')).toBeNull();
 
-    // Navigate to Reader Studio ("精读工作台")
+    // 4. Navigate to Reader Studio ("精读工作台")
     const readerNav = Array.from(
       container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
     ).find((b) => b.textContent?.includes('精读工作台'));
@@ -86,7 +107,7 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(container.textContent).toContain('渐进式精读');
     expect(container.textContent).toContain('贝尔曼方程');
 
-    // Navigate to Statistics ("记忆统计")
+    // 5. Navigate to Statistics ("记忆统计")
     const statsNav = Array.from(
       container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
     ).find((b) => b.textContent?.includes('记忆统计'));

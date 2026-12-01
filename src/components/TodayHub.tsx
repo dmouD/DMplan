@@ -50,12 +50,15 @@ export const TodayHub: React.FC<TodayHubProps> = ({
   const completionPct =
     totalPlannedToday > 0
       ? Math.min(100, Math.round((streak.todayCards / totalPlannedToday) * 100))
-      : 100;
+      : 0;
 
-  const estMinutes = Math.max(
-    2,
-    Math.ceil((globalStats.dueCount * 0.35) + (globalStats.newAvailableCount * 0.7))
-  );
+  const estMinutes =
+    globalStats.dueCount + globalStats.newAvailableCount === 0
+      ? 0
+      : Math.max(
+          1,
+          Math.ceil(globalStats.dueCount * 0.35 + globalStats.newAvailableCount * 0.7)
+        );
 
   const modeOptions: { id: StudySessionMode; label: string; desc: string }[] = [
     { id: 'smart', label: '智能规划（到期 + 新学）', desc: '按最佳遗忘临界点穿插复习与新卡' },
@@ -90,7 +93,9 @@ export const TodayHub: React.FC<TodayHubProps> = ({
           >
             <Sparkles size={14} />
             <span>
-              {db.settings.schedulerAlgorithm === 'fsrs'
+              {db.cards.length === 0
+                ? '纯净空白工作区已就绪 · 请新建牌组或导入笔记开启抗遗忘规划'
+                : db.settings.schedulerAlgorithm === 'fsrs'
                 ? `FSRS 抗遗忘动态规划已就绪 · 预计约 ${estMinutes} 分钟完成`
                 : `SSP-MMC 随机最短路径抗遗忘规划已就绪 · 预计约 ${estMinutes} 分钟完成`}
             </span>
@@ -266,6 +271,42 @@ export const TodayHub: React.FC<TodayHubProps> = ({
           </button>
         </div>
 
+        {deckRoots.length === 0 ? (
+          <div
+            className="dmplan-card"
+            style={{
+              textAlign: 'center',
+              padding: '38px 24px',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: 10,
+            }}
+          >
+            <div style={{ fontSize: 16, fontWeight: 750 }}>当前为纯净空白工作区</div>
+            <div style={{ fontSize: 13.5, color: 'var(--text-secondary)', maxWidth: 520 }}>
+              尚未创建任何牌组或卡片。你可以立即新建第一张卡片（将自动创建默认牌组），或导入本地 README.md / Markdown 笔记自动拆分章节与概念闪卡。
+            </div>
+            <div style={{ display: 'flex', gap: 10, marginTop: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => onOpenNewCard()}
+              >
+                <Plus size={15} />
+                <span>新建第一张卡片</span>
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={onOpenImporter}
+              >
+                <Upload size={15} />
+                <span>导入 README / Markdown</span>
+              </button>
+            </div>
+          </div>
+        ) : (
         <div className="deck-grid">
           {deckRoots.map((deck) => {
             const st = computeDeckStats(db, deck.id);
@@ -370,6 +411,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
             );
           })}
         </div>
+        )}
       </section>
 
       {/* Today's Study Plan Checklist */}
@@ -393,6 +435,11 @@ export const TodayHub: React.FC<TodayHubProps> = ({
           </span>
         </div>
 
+        {todayTasks.length === 0 ? (
+          <div style={{ fontSize: 13.5, color: 'var(--text-muted)', padding: '12px 4px' }}>
+            暂无今日学习行动项，可在左侧「计划与专注」中添加阶段目标。
+          </div>
+        ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
           {todayTasks.map((task) => (
             <div
@@ -475,6 +522,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
             </div>
           ))}
         </div>
+        )}
       </section>
     </div>
   );

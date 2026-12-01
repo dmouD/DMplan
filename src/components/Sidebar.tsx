@@ -183,7 +183,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <FolderTree size={12} />
           <span>快捷牌组树</span>
         </div>
-        {renderDeckNodes(deckTree)}
+        {deckTree.length === 0 ? (
+          <div style={{ padding: '6px 12px', fontSize: 12, color: 'var(--text-muted)' }}>
+            暂无牌组（点击知识牌组新建）
+          </div>
+        ) : (
+          renderDeckNodes(deckTree)
+        )}
       </div>
 
       <div className="dmplan-sidebar-footer">
