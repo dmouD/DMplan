@@ -59,33 +59,93 @@ export async function fetchPlatformInfo(): Promise<PlatformInfo> {
   };
 }
 
-export async function loadDMplanDatabase(): Promise<DMplanDatabase> {
-  try {
-    const desktopAPI = getDesktopAPI();
-    if (desktopAPI) {
-      const raw = await desktopAPI.loadDatabase();
-      if (raw) {
-        const parsed = JSON.parse(raw) as DMplanDatabase;
-        if (parsed && Array.isArray(parsed.decks) && Array.isArray(parsed.cards)) {
-          return migrateDatabaseIfNeeded(parsed);
-        }
-      }
-    } else if (typeof window !== 'undefined' && window.localStorage) {
-      const raw = window.localStorage.getItem(WEB_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as DMplanDatabase;
-        if (parsed && Array.isArray(parsed.decks) && Array.isArray(parsed.cards)) {
-          return migrateDatabaseIfNeeded(parsed);
-        }
-      }
+export interface LoadDatabaseResult {
+  db: DMplanDatabase;
+  warning?: string;
+}
+
+function isPersistedDatabaseShape(value: unknown): value is DMplanDatabase {
+  return (
+    Boolean(value) &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    Array.isArray((value as DMplanDatabase).decks) &&
+    Array.isArray((value as DMplanDatabase).cards)
+  );
+}
+
+export async function loadDMplanDatabaseWithStatus(): Promise<LoadDatabaseResult> {
+  const desktopAPI = getDesktopAPI();
+  if (desktopAPI) {
+    let raw: string | null;
+    try {
+      raw = await desktopAPI.loadDatabase();
+    } catch (err) {
+      console.warn('[DMplan] Failed to load persisted store via desktop IPC:', err);
+      return {
+        db: createEmptyDatabase(),
+        warning: '读取本地数据库失败，已以只读临时工作区启动（原数据文件未被覆盖）',
+      };
     }
-  } catch (err) {
-    console.warn('[DMplan] Failed to load persisted store, initializing empty workspace:', err);
+
+    if (raw === null || raw === undefined) {
+      const empty = createEmptyDatabase();
+      try {
+        await saveDMplanDatabase(empty);
+      } catch (err) {
+        console.warn('[DMplan] Failed to persist initial empty workspace:', err);
+        return {
+          db: empty,
+          warning: '首次初始化本地存储失败，当前更改暂存于内存',
+        };
+      }
+      return { db: empty };
+    }
+
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (isPersistedDatabaseShape(parsed)) {
+        return { db: migrateDatabaseIfNeeded(parsed) };
+      }
+    } catch (err) {
+      console.warn('[DMplan] Persisted desktop store JSON parse failed:', err);
+    }
+
+    return {
+      db: createEmptyDatabase(),
+      warning: '本地数据库内容格式异常，已安全回退为空白工作区（未覆盖原数据文件）',
+    };
   }
 
-  const empty = createEmptyDatabase();
-  await saveDMplanDatabase(empty);
-  return empty;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    const raw = window.localStorage.getItem(WEB_STORAGE_KEY);
+    if (raw === null) {
+      const empty = createEmptyDatabase();
+      await saveDMplanDatabase(empty);
+      return { db: empty };
+    }
+
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (isPersistedDatabaseShape(parsed)) {
+        return { db: migrateDatabaseIfNeeded(parsed) };
+      }
+    } catch (err) {
+      console.warn('[DMplan] Browser localStorage JSON parse failed:', err);
+    }
+
+    return {
+      db: createEmptyDatabase(),
+      warning: '浏览器本地存储格式异常，已安全回退为空白工作区（未覆盖原数据）',
+    };
+  }
+
+  return { db: createEmptyDatabase() };
+}
+
+export async function loadDMplanDatabase(): Promise<DMplanDatabase> {
+  const { db } = await loadDMplanDatabaseWithStatus();
+  return db;
 }
 
 export async function saveDMplanDatabase(db: DMplanDatabase): Promise<void> {

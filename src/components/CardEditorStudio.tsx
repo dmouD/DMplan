@@ -36,6 +36,7 @@ interface CardEditorStudioProps {
   onCancelEdit: () => void;
   onImportMarkdownPack: (doc: ReadingDocument, cards: StudyCard[]) => void;
   onImportBatchCards: (cards: StudyCard[]) => void;
+  onNotifyError?: (message: string) => void;
 }
 
 export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
@@ -47,8 +48,18 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
   onCancelEdit,
   onImportMarkdownPack,
   onImportBatchCards,
+  onNotifyError,
 }) => {
   const [subTab, setSubTab] = useState<'create' | 'import'>(initialSubTab);
+  const [inlineError, setInlineError] = useState<string | null>(null);
+
+  const reportError = (msg: string) => {
+    if (onNotifyError) {
+      onNotifyError(msg);
+    } else {
+      setInlineError(msg);
+    }
+  };
 
   // Card Editor State
   const [deckId, setDeckId] = useState<string>(
@@ -155,6 +166,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
@@ -286,7 +298,9 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
 
   const handleOpenSystemFile = async () => {
     const desktopAPI = getDesktopAPI();
-    if (desktopAPI) {
+    if (!desktopAPI) return;
+    setInlineError(null);
+    try {
       const res = await desktopAPI.importFile({
         title: '选择 README.md / Markdown 教程或 CSV/TSV 词库',
       });
@@ -300,11 +314,15 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
           setImportMode('markdown');
         }
       }
+    } catch (err) {
+      console.error('[DMplan] Import file failed:', err);
+      reportError('读取本地文件失败，请检查文件权限或 UTF-8 编码');
     }
   };
 
   const handleWebFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setImportFileName(file.name);
     if (/\.(csv|tsv)$/i.test(file.name)) setImportMode('tsv');
@@ -878,6 +896,22 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                 />
                 <span>自动识别 `- **术语**：定义` 生成「概念挖空闪卡」</span>
               </label>
+            </div>
+          )}
+
+          {inlineError && (
+            <div
+              role="alert"
+              style={{
+                padding: '10px 14px',
+                borderRadius: 10,
+                background: 'var(--rate-again-soft, rgba(244,63,94,0.12))',
+                color: 'var(--rate-again, #e11d48)',
+                fontSize: 13,
+                fontWeight: 600,
+              }}
+            >
+              {inlineError}
             </div>
           )}
 

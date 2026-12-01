@@ -298,7 +298,9 @@ export function isCardDue(fsrs: FSRSCardState, now: Date = new Date()): boolean 
 /** Shift due dates of all review/learning cards forward by `days` (Vacation / Postpone feature). */
 export function postponeCardDue(fsrs: FSRSCardState, days: number): FSRSCardState {
   if (fsrs.state === 'new' || fsrs.mastered) return fsrs;
-  const shifted = new Date(new Date(fsrs.due).getTime() + days * 86_400_000);
+  const baseMs = new Date(fsrs.due).getTime();
+  if (Number.isNaN(baseMs) || !Number.isFinite(days)) return fsrs;
+  const shifted = new Date(baseMs + days * 86_400_000);
   return {
     ...fsrs,
     due: shifted.toISOString(),

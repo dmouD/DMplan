@@ -41,7 +41,8 @@ if (-not (Test-Path $exePath)) {
 
 Write-Host "[4/4] Running isolated DMplan --smoke-test verification..." -ForegroundColor Cyan
 $smokeOut = Join-Path (Get-Location) "build\smoke-artifacts"
-$proc = Start-Process -FilePath $exePath -ArgumentList @("--smoke-test", "--smoke-out=$smokeOut") -Wait -PassThru
+$smokeOutArg = "`"--smoke-out=$smokeOut`""
+$proc = Start-Process -FilePath $exePath -ArgumentList @("--smoke-test", $smokeOutArg) -Wait -PassThru
 if ($proc.ExitCode -ne 0) {
   throw "Desktop smoke test failed with exit code $($proc.ExitCode)"
 }

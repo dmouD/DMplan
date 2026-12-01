@@ -36,7 +36,7 @@ import {
 import {
   fetchPlatformInfo,
   getDesktopAPI,
-  loadDMplanDatabase,
+  loadDMplanDatabaseWithStatus,
   saveDMplanDatabase,
 } from './core/storage';
 import { createEmptyDatabase, createSeedDatabase } from './core/seedData';
@@ -92,6 +92,10 @@ export const App: React.FC = () => {
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
   const scrollBodyRef = useRef<HTMLElement | null>(null);
   const prevThemeRef = useRef<string | null>(null);
+  const dbRef = useRef<DMplanDatabase | null>(null);
+  const skipAutoSaveDbRef = useRef<DMplanDatabase | null>(null);
+  const pendingSaveTimerRef = useRef<number | null>(null);
+  const hasPendingSaveRef = useRef(false);
 
   const showToast = useCallback((msg: string) => {
     const id = Date.now();
@@ -100,6 +104,19 @@ export const App: React.FC = () => {
       setToast((cur) => (cur && cur.id === id ? null : cur));
     }, 2850);
   }, []);
+
+  const flushPendingSave = useCallback(() => {
+    if (!hasPendingSaveRef.current || !dbRef.current) return;
+    if (pendingSaveTimerRef.current !== null) {
+      window.clearTimeout(pendingSaveTimerRef.current);
+      pendingSaveTimerRef.current = null;
+    }
+    hasPendingSaveRef.current = false;
+    saveDMplanDatabase(dbRef.current).catch((err) => {
+      console.error('[DMplan] Auto-save error:', err);
+      showToast('自动保存失败，请检查磁盘权限或空间');
+    });
+  }, [showToast]);
 
   // Reset scroll position on every view switch so the entrance animation starts at top
   useEffect(() => {
@@ -110,18 +127,25 @@ export const App: React.FC = () => {
   // Load initial database & platform metadata
   useEffect(() => {
     let mounted = true;
-    Promise.all([loadDMplanDatabase(), fetchPlatformInfo()]).then(([loadedDb, pInfo]) => {
-      if (!mounted) return;
-      setDb(loadedDb);
-      setPlatformInfo(pInfo);
-    });
+    Promise.all([loadDMplanDatabaseWithStatus(), fetchPlatformInfo()]).then(
+      ([{ db: loadedDb, warning }, pInfo]) => {
+        if (!mounted) return;
+        skipAutoSaveDbRef.current = loadedDb;
+        setDb(loadedDb);
+        setPlatformInfo(pInfo);
+        if (warning) {
+          showToast(warning);
+        }
+      }
+    );
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [showToast]);
 
-  // Sync theme & typography attributes + auto-save database
+  // Sync theme & typography attributes + debounced auto-save database
   useEffect(() => {
+    dbRef.current = db;
     if (!db) return;
     const root = document.documentElement;
     // Cross-fade colors only when the theme actually changes (not on first paint)
@@ -133,13 +157,54 @@ export const App: React.FC = () => {
     root.setAttribute('data-theme', db.settings.theme);
     root.setAttribute('data-font-scale', db.settings.fontScale);
     root.setAttribute('data-reader-width', db.settings.readerWidth);
-    const timer = window.setTimeout(() => {
-      saveDMplanDatabase(db).catch((err) =>
-        console.error('[DMplan] Auto-save error:', err)
-      );
+
+    if (skipAutoSaveDbRef.current === db) {
+      skipAutoSaveDbRef.current = null;
+      return;
+    }
+
+    hasPendingSaveRef.current = true;
+    if (pendingSaveTimerRef.current !== null) {
+      window.clearTimeout(pendingSaveTimerRef.current);
+    }
+    pendingSaveTimerRef.current = window.setTimeout(() => {
+      pendingSaveTimerRef.current = null;
+      if (!hasPendingSaveRef.current) return;
+      hasPendingSaveRef.current = false;
+      saveDMplanDatabase(db).catch((err) => {
+        console.error('[DMplan] Auto-save error:', err);
+        showToast('自动保存失败，请检查磁盘权限或空间');
+      });
     }, 180);
-    return () => window.clearTimeout(timer);
-  }, [db]);
+
+    return () => {
+      if (pendingSaveTimerRef.current !== null) {
+        window.clearTimeout(pendingSaveTimerRef.current);
+        pendingSaveTimerRef.current = null;
+      }
+    };
+  }, [db, showToast]);
+
+  // Flush pending debounced save on hide/unload/unmount so mutations <180ms are never lost
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingSave();
+      }
+    };
+    const onPageHide = () => flushPendingSave();
+    const onBeforeUnload = () => flushPendingSave();
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      flushPendingSave();
+    };
+  }, [flushPendingSave]);
 
   // Global desktop shortcuts (Ctrl+N new card, Ctrl+I import Markdown)
   useEffect(() => {
@@ -331,12 +396,17 @@ export const App: React.FC = () => {
   ) => {
     const desktopAPI = getDesktopAPI();
     if (desktopAPI) {
-      const res = await desktopAPI.exportFile({
-        defaultName,
-        content,
-        filters: [{ name: `${ext.toUpperCase()} File`, extensions: [ext] }],
-      });
-      if (!res.canceled) showToast(`已导出至 ${res.filePath}`);
+      try {
+        const res = await desktopAPI.exportFile({
+          defaultName,
+          content,
+          filters: [{ name: `${ext.toUpperCase()} File`, extensions: [ext] }],
+        });
+        if (!res.canceled) showToast(`已导出至 ${res.filePath}`);
+      } catch (err) {
+        console.error('[DMplan] Export file error:', err);
+        showToast('导出文件失败，请检查目标路径或权限');
+      }
     } else {
       downloadTextFallback(defaultName, content);
       showToast(`已触发浏览器下载 ${defaultName}`);
@@ -716,6 +786,7 @@ export const App: React.FC = () => {
               editingCard={editingCard}
               defaultDeckId={editorDefaultDeckId || selectedDeckId}
               initialSubTab={editorSubTab}
+              onNotifyError={showToast}
               onSaveCard={(card, isEdit) => {
                 setDb((prev) => {
                   if (!prev) return prev;
@@ -922,6 +993,7 @@ export const App: React.FC = () => {
             <SettingsDataView
               db={db}
               platformInfo={platformInfo}
+              onNotifyError={showToast}
               onUpdateSettings={(patch: Partial<AppSettings>) =>
                 setDb((prev) =>
                   prev

@@ -329,6 +329,11 @@ func TestSave_InvalidJSONAndNonObjectJSONParity(t *testing.T) {
 		"{bad",
 		"\xef\xbb\xbf{}",
 		`{"ok":true} trailing`,
+		"[]",
+		"null",
+		"123",
+		"true",
+		`"string"`,
 	}
 	for _, input := range invalidCases {
 		if _, err := st.Save(input); err == nil {
@@ -336,21 +341,118 @@ func TestSave_InvalidJSONAndNonObjectJSONParity(t *testing.T) {
 		}
 	}
 	if _, err := os.Stat(base); !os.IsNotExist(err) {
-		t.Fatalf("invalid JSON saves must not create baseDir %q, stat err = %v", base, err)
+		t.Fatalf("invalid/non-object JSON saves must not create baseDir %q, stat err = %v", base, err)
+	}
+}
+
+func TestLoad_ScalarJSONFallsBackToBak(t *testing.T) {
+	base := tempStoreBase(t)
+	st, err := New(Config{BaseDir: base})
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
 	}
 
-	validNonObjects := []string{"[]", "null"}
-	for _, input := range validNonObjects {
-		if _, err := st.Save(input); err != nil {
-			t.Fatalf("Save(%q) error: %v", input, err)
+	validBak := `{"schemaVersion":1,"decks":[{"id":"bak-recovery"}],"cards":[]}`
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatalf("MkdirAll error: %v", err)
+	}
+	if err := os.WriteFile(st.BackupFilePath(), []byte(validBak), 0o644); err != nil {
+		t.Fatalf("write .bak error: %v", err)
+	}
+
+	for _, scalar := range []string{"null", "[]", "123", "true", `"str"`} {
+		if err := os.WriteFile(st.FilePath(), []byte(scalar), 0o644); err != nil {
+			t.Fatalf("write primary (%s) error: %v", scalar, err)
 		}
 		loaded, err := st.Load()
 		if err != nil {
-			t.Fatalf("Load() error: %v", err)
+			t.Fatalf("Load() on scalar primary %s error: %v", scalar, err)
 		}
-		if loaded == nil || *loaded != input {
-			t.Fatalf("Load() after Save(%q) = %v", input, loaded)
+		if loaded == nil || *loaded != validBak {
+			t.Fatalf("Load() on scalar primary %s = %v, want %q", scalar, loaded, validBak)
 		}
+	}
+}
+
+func TestSave_CorruptPrimaryPreservesValidBakAndCleansTmpOnFailure(t *testing.T) {
+	base := tempStoreBase(t)
+	st, err := New(Config{
+		BaseDir: base,
+		Rename: func(oldpath, newpath string) error {
+			return errors.New("simulated rename lock failure")
+		},
+	})
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatalf("MkdirAll error: %v", err)
+	}
+	validBak := `{"schemaVersion":1,"decks":[{"id":"precious-bak"}],"cards":[]}`
+	if err := os.WriteFile(st.BackupFilePath(), []byte(validBak), 0o644); err != nil {
+		t.Fatalf("write .bak error: %v", err)
+	}
+	if err := os.WriteFile(st.FilePath(), []byte("{corrupt"), 0o444); err != nil {
+		t.Fatalf("write corrupt read-only primary error: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(st.FilePath(), 0o644)
+	})
+
+	if _, err := st.Save(`{"schemaVersion":1,"decks":[{"id":"new"}],"cards":[]}`); err == nil {
+		t.Fatal("expected Save() to fail when primary is read-only and rename fails")
+	}
+
+	bakAfter, err := os.ReadFile(st.BackupFilePath())
+	if err != nil {
+		t.Fatalf("ReadFile(.bak) error: %v", err)
+	}
+	if string(bakAfter) != validBak {
+		t.Fatalf(".bak was overwritten on corrupt primary save failure: got %q, want %q", string(bakAfter), validBak)
+	}
+
+	if _, statErr := os.Stat(st.FilePath() + tempSuffix); !os.IsNotExist(statErr) {
+		t.Fatalf("expected .tmp to be cleaned up on Save failure, stat err = %v", statErr)
+	}
+	if _, statErr := os.Stat(st.BackupFilePath() + tempSuffix); !os.IsNotExist(statErr) {
+		t.Fatalf("expected .bak.tmp not to exist, stat err = %v", statErr)
+	}
+}
+
+func TestSave_HealsCorruptDailySnapshot(t *testing.T) {
+	fixedNow := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	base := tempStoreBase(t)
+	st, err := New(Config{
+		BaseDir: base,
+		Now:     func() time.Time { return fixedNow },
+	})
+	if err != nil {
+		t.Fatalf("New() error: %v", err)
+	}
+
+	if err := os.MkdirAll(st.BackupsDir(), 0o755); err != nil {
+		t.Fatalf("MkdirAll(backups) error: %v", err)
+	}
+	dailySnap := filepath.Join(st.BackupsDir(), "dmplan-2026-12-01.json")
+	if err := os.WriteFile(dailySnap, []byte("{truncated"), 0o644); err != nil {
+		t.Fatalf("write truncated daily snap error: %v", err)
+	}
+
+	freshPayload := `{"schemaVersion":1,"decks":[{"id":"healed"}],"cards":[]}`
+	if _, err := st.Save(freshPayload); err != nil {
+		t.Fatalf("Save() error: %v", err)
+	}
+
+	healedBytes, err := os.ReadFile(dailySnap)
+	if err != nil {
+		t.Fatalf("ReadFile(dailySnap) error: %v", err)
+	}
+	if string(healedBytes) != freshPayload {
+		t.Fatalf("dailySnap = %q, want %q", string(healedBytes), freshPayload)
+	}
+	if _, statErr := os.Stat(dailySnap + tempSuffix); !os.IsNotExist(statErr) {
+		t.Fatalf("expected dailySnap .tmp to be cleaned up, stat err = %v", statErr)
 	}
 }
 

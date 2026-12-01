@@ -12,8 +12,8 @@ export default defineConfig({
   out: "build",
   frontendDist: "dist",
   bindings: "src/mygo.ts",
-  devCommand: "npm run dev",
-  buildCommand: "npm run build:web",
+  devCommand: "pnpm run dev",
+  buildCommand: "pnpm run build:web",
   devUrl: "http://127.0.0.1:5178",
   windows: {
     displayName: "DMplan",

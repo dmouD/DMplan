@@ -42,6 +42,7 @@ interface UndoSnapshot {
   queueIndex: number;
   queueSnapshot: SessionQueueItem[];
   logId: string;
+  rating: Rating;
 }
 
 interface StudySessionModalProps {
@@ -108,6 +109,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
 
   const [cardStartedAt, setCardStartedAt] = useState<number>(() => Date.now());
   const [sessionSeconds, setSessionSeconds] = useState(0);
+  const sessionSecondsRef = useRef(0);
   const [completedCount, setCompletedCount] = useState(0);
   const [goodOrEasyCount, setGoodOrEasyCount] = useState(0);
   const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
@@ -139,7 +141,11 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   // Live session timer
   useEffect(() => {
     const id = window.setInterval(() => {
-      setSessionSeconds((s) => s + 1);
+      setSessionSeconds((s) => {
+        const next = s + 1;
+        sessionSecondsRef.current = next;
+        return next;
+      });
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
@@ -230,6 +236,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
           queueIndex: index,
           queueSnapshot: queue,
           logId,
+          rating,
         },
       ]);
 
@@ -294,6 +301,9 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     setNavDirection('back');
     setIndex(last.queueIndex);
     setCompletedCount((c) => Math.max(0, c - 1));
+    if (last.rating >= 3) {
+      setGoodOrEasyCount((c) => Math.max(0, c - 1));
+    }
     resetCardView();
   }, [undoStack, onUndoLastRating, resetCardView]);
 
@@ -305,8 +315,9 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (sessionSeconds >= 60) {
-          onRecordFocusMinutes(Math.round(sessionSeconds / 60));
+        const elapsed = sessionSecondsRef.current;
+        if (elapsed >= 60) {
+          onRecordFocusMinutes(Math.round(elapsed / 60));
         }
         closeWithAnimation();
         return;
@@ -346,7 +357,6 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     handleUndo,
     closeWithAnimation,
     onRecordFocusMinutes,
-    sessionSeconds,
   ]);
 
   const handleCloseWithFocusSave = () => {

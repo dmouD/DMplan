@@ -29,13 +29,14 @@ import {
   computeMaturityBreakdown,
   computeStreakSummary,
 } from '../src/core/analytics';
-import { createSeedDatabase } from '../src/core/seedData';
+import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
 import {
   fetchPlatformInfo,
   getDesktopAPI,
   hasDesktopAPI,
   initMyGoBridge,
   loadDMplanDatabase,
+  loadDMplanDatabaseWithStatus,
   saveDMplanDatabase,
 } from '../src/core/storage';
 import type { DMplanDesktopAPI } from '../src/types/models';
@@ -405,5 +406,147 @@ describe('Storage & MyGo Desktop Bridge', () => {
     expect(customApi.exportFile).toHaveBeenCalledTimes(1);
     expect(customApi.importFile).toHaveBeenCalledTimes(1);
     expect(mygoCallWith).not.toHaveBeenCalled();
+  });
+
+  it('does NOT overwrite persisted store on IPC error or corrupt/non-schema payload', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    for (const badPayload of ['null', '[]', '{}', '{corrupt']) {
+      const saveSpy = vi.fn(async () => ({ ok: true, path: '/mock/dmplan-store.json' }));
+      window.dmplanAPI = {
+        getPlatformInfo: vi.fn(),
+        loadDatabase: vi.fn(async () => badPayload),
+        saveDatabase: saveSpy,
+        openDataFolder: vi.fn(),
+        exportFile: vi.fn(),
+        importFile: vi.fn(),
+      };
+      const res = await loadDMplanDatabaseWithStatus();
+      expect(res.db.decks).toEqual([]);
+      expect(res.warning).toBeTruthy();
+      expect(saveSpy).not.toHaveBeenCalled();
+    }
+
+    const rejectSaveSpy = vi.fn(async () => ({ ok: true, path: '/mock/dmplan-store.json' }));
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(),
+      loadDatabase: vi.fn(async () => {
+        throw new Error('transient IPC error');
+      }),
+      saveDatabase: rejectSaveSpy,
+      openDataFolder: vi.fn(),
+      exportFile: vi.fn(),
+      importFile: vi.fn(),
+    };
+    const errRes = await loadDMplanDatabaseWithStatus();
+    expect(errRes.db.decks).toEqual([]);
+    expect(errRes.warning).toBeTruthy();
+    expect(rejectSaveSpy).not.toHaveBeenCalled();
+
+    delete window.dmplanAPI;
+    window.localStorage.setItem('dmplan_database_v1', '{corrupt-local');
+    const webRes = await loadDMplanDatabaseWithStatus();
+    expect(webRes.warning).toBeTruthy();
+    expect(window.localStorage.getItem('dmplan_database_v1')).toBe('{corrupt-local');
+    warnSpy.mockRestore();
+  });
+});
+
+describe('Adversarial Analytics & FSRS Edge Cases', () => {
+  it('enforces dailyReviewLimit=0 in buildStudyQueue when quota is exhausted', () => {
+    const now = new Date('2026-12-01T10:00:00Z');
+    const db = createEmptyDatabase();
+    db.decks.push({
+      id: 'd1',
+      name: 'Quota Deck',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 10,
+      dailyReviewLimit: 1,
+      desiredRetention: 0.9,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+    const pastDue = new Date(now.getTime() - 86_400_000).toISOString();
+    for (let i = 0; i < 5; i++) {
+      db.cards.push({
+        id: `c${i}`,
+        deckId: 'd1',
+        cardType: 'basic',
+        front: `Q${i}`,
+        back: `A${i}`,
+        tags: [],
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'review',
+          stability: 5,
+          difficulty: 5,
+          due: pastDue,
+          lastReview: pastDue,
+        },
+      });
+    }
+    db.reviewLogs.push({
+      id: 'log1',
+      cardId: 'c0',
+      deckId: 'd1',
+      rating: 3,
+      stateBefore: 'review',
+      stateAfter: 'review',
+      stabilityBefore: 3,
+      stabilityAfter: 5,
+      difficultyAfter: 5,
+      scheduledDays: 5,
+      durationMs: 1200,
+      reviewedAt: now.toISOString(),
+      dateKey: '2026-12-01',
+    });
+
+    const stats = computeDeckStats(db, 'd1', now);
+    expect(stats.dueCount).toBe(0);
+    expect(buildStudyQueue(db, 'd1', 'review-only', now)).toEqual([]);
+  });
+
+  it('breaks detached and self-loop parentId cycles in buildDeckTree without losing decks', () => {
+    const nowIso = '2026-12-01T00:00:00Z';
+    const makeDeck = (id: string, parentId: string | null) => ({
+      id,
+      name: id,
+      parentId,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 20,
+      dailyReviewLimit: 120,
+      desiredRetention: 0.9,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    const tree = buildDeckTree([
+      makeDeck('d_self', 'd_self'),
+      makeDeck('d_a', 'd_b'),
+      makeDeck('d_b', 'd_a'),
+      makeDeck('d_child', 'd_a'),
+    ]);
+
+    const collectIds = (nodes: ReturnType<typeof buildDeckTree>): string[] =>
+      nodes.flatMap((n) => [n.id, ...collectIds(n.children)]);
+    const allIds = collectIds(tree);
+    expect(allIds.sort()).toEqual(['d_a', 'd_b', 'd_child', 'd_self']);
+  });
+
+  it('guards postponeCardDue against invalid due timestamps without throwing RangeError', () => {
+    const invalidState = {
+      ...createInitialFSRSState(new Date('2026-12-01T00:00:00Z')),
+      state: 'review' as const,
+      due: 'not-a-valid-iso-date',
+    };
+    const result = postponeCardDue(invalidState, 3);
+    expect(result).toEqual(invalidState);
   });
 });

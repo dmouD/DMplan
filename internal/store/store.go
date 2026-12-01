@@ -109,12 +109,13 @@ func (s *Store) Load() (*string, error) {
 	return nil, nil
 }
 
-// Save validates jsonString, writes atomically via .tmp, preserves the prior primary file in .bak,
-// renames .tmp -> primary with a copy+remove fallback for Windows file locks, and writes a daily UTC snapshot if absent.
+// Save validates jsonString as a JSON object, writes atomically via .tmp, preserves a valid
+// prior primary file in .bak via an atomic write, renames .tmp -> primary with a copy+remove
+// fallback for Windows file locks, and writes/heals the daily UTC snapshot atomically.
 func (s *Store) Save(jsonString string) (SaveResult, error) {
 	payload := []byte(jsonString)
-	if !json.Valid(payload) {
-		return SaveResult{}, errors.New("invalid JSON payload")
+	if !isValidJSONObject(payload) {
+		return SaveResult{}, errors.New("invalid JSON object payload")
 	}
 
 	s.mu.Lock()
@@ -129,22 +130,26 @@ func (s *Store) Save(jsonString string) (SaveResult, error) {
 	backupPath := s.BackupFilePath()
 
 	if err := os.WriteFile(tmpPath, payload, 0o644); err != nil {
+		_ = os.Remove(tmpPath)
 		return SaveResult{}, err
 	}
+	tmpMoved := false
+	defer func() {
+		if !tmpMoved {
+			_ = os.Remove(tmpPath)
+		}
+	}()
 
-	if info, err := os.Stat(storePath); err == nil && !info.IsDir() {
-		if err := copyFile(storePath, backupPath, 0o644); err != nil {
+	if existingValid, ok := readValidJSON(storePath); ok {
+		if err := s.writeFileAtomic(backupPath, []byte(existingValid), 0o644); err != nil {
 			return SaveResult{}, err
 		}
 	}
 
-	if err := s.rename(tmpPath, storePath); err != nil {
-		// Fallback if Windows antivirus or another reader transiently holds a lock on storePath.
-		if copyErr := copyFile(tmpPath, storePath, 0o644); copyErr != nil {
-			return SaveResult{}, copyErr
-		}
-		_ = os.Remove(tmpPath)
+	if err := s.renameWithFallback(tmpPath, storePath, 0o644); err != nil {
+		return SaveResult{}, err
 	}
+	tmpMoved = true
 
 	backupsDir := s.BackupsDir()
 	if err := os.MkdirAll(backupsDir, 0o755); err != nil {
@@ -153,8 +158,8 @@ func (s *Store) Save(jsonString string) (SaveResult, error) {
 
 	todayKey := s.now().UTC().Format("2006-01-02")
 	dailySnap := filepath.Join(backupsDir, fmt.Sprintf("dmplan-%s.json", todayKey))
-	if _, err := os.Stat(dailySnap); os.IsNotExist(err) {
-		if err := os.WriteFile(dailySnap, payload, 0o644); err != nil {
+	if _, ok := readValidJSON(dailySnap); !ok {
+		if err := s.writeFileAtomic(dailySnap, payload, 0o644); err != nil {
 			return SaveResult{}, err
 		}
 	}
@@ -165,12 +170,47 @@ func (s *Store) Save(jsonString string) (SaveResult, error) {
 	}, nil
 }
 
+func (s *Store) writeFileAtomic(targetPath string, data []byte, perm os.FileMode) error {
+	tmpPath := targetPath + tempSuffix
+	if err := os.WriteFile(tmpPath, data, perm); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	if err := s.renameWithFallback(tmpPath, targetPath, perm); err != nil {
+		_ = os.Remove(tmpPath)
+		return err
+	}
+	return nil
+}
+
+func (s *Store) renameWithFallback(srcPath, dstPath string, perm os.FileMode) error {
+	if err := s.rename(srcPath, dstPath); err != nil {
+		// Fallback if Windows antivirus or another reader transiently holds a lock on dstPath.
+		if copyErr := copyFile(srcPath, dstPath, perm); copyErr != nil {
+			return copyErr
+		}
+		_ = os.Remove(srcPath)
+	}
+	return nil
+}
+
+func isValidJSONObject(data []byte) bool {
+	if !json.Valid(data) {
+		return false
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(data, &obj); err != nil {
+		return false
+	}
+	return obj != nil
+}
+
 func readValidJSON(path string) (string, bool) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", false
 	}
-	if !json.Valid(data) {
+	if !isValidJSONObject(data) {
 		return "", false
 	}
 	return string(data), true
