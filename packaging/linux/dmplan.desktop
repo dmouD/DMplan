@@ -2,7 +2,7 @@
 Name=DMplan
 GenericName=Study & Spaced Repetition App
 Comment=Cross-platform SSP-MMC & FSRS Flashcards, README Incremental Reading & Study Planner
-Exec=__DMPLAN_EXEC__ --ozone-platform-hint=auto %U
+Exec=__DMPLAN_EXEC__ %U
 Icon=__DMPLAN_ICON__
 Terminal=false
 Type=Application

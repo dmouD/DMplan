@@ -6,6 +6,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
 chmod +x "${PROJECT_ROOT}/scripts/run-ubuntu.sh" "${PROJECT_ROOT}/scripts/build-ubuntu.sh"
+if [ -f "${PROJECT_ROOT}/build/linux-amd64/dmplan" ]; then
+  chmod +x "${PROJECT_ROOT}/build/linux-amd64/dmplan"
+fi
 
 APP_DIR="${HOME}/.local/share/applications"
 ICON_DIR="${HOME}/.local/share/icons/hicolor/512x512/apps"

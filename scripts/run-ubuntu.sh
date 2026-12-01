@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# Quick-start DMplan directly on Ubuntu Linux (X11 & Wayland compatible)
+# Quick-start DMplan directly on Ubuntu Linux (WebKitGTK via MyGo)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}/.."
 
-if [ ! -d "node_modules" ]; then
-  echo "First launch detected — installing dependencies..."
-  ELECTRON_MIRROR="${ELECTRON_MIRROR:-https://npmmirror.com/mirrors/electron/}" pnpm install
+export PATH="${HOME}/.local/go/bin:${HOME}/go/bin:${PATH}"
+export CGO_ENABLED=0
+export GOPROXY="${GOPROXY:-https://mirrors.aliyun.com/goproxy/,direct}"
+
+if [ ! -x "./build/linux-amd64/dmplan" ]; then
+  if [ ! -d "node_modules" ]; then
+    echo "First launch detected — installing dependencies..."
+    pnpm install
+  fi
+  pnpm run build:linux
 fi
 
-if [ ! -d "dist" ]; then
-  pnpm run build:web
-fi
-
-exec pnpm exec electron . --ozone-platform-hint=auto "$@"
+exec ./build/linux-amd64/dmplan "$@"
