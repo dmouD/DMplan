@@ -369,6 +369,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
                 return (
                   <div
                     key={card.id}
+                    className="list-row-enter"
                     style={{
                       padding: '13px 16px',
                       borderRadius: 13,

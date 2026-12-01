@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { DMplanDatabase } from '../types/models';
+import { AnimatedNumber } from './AnimatedNumber';
 import {
   buildForgettingCurveSeries,
   computeHeatmapGrid,
@@ -80,7 +81,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
         <div className="dmplan-card">
           <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>当前连续打卡</div>
           <div style={{ fontSize: 30, fontWeight: 800, color: '#F59E0B', marginTop: 4 }}>
-            {streak.currentStreak} 天
+            <AnimatedNumber value={streak.currentStreak} /> 天
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
             历史最长连签：{streak.longestStreak} 天
@@ -97,7 +98,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
               marginTop: 4,
             }}
           >
-            {db.reviewLogs.length} 次
+            <AnimatedNumber value={db.reviewLogs.length} /> 次
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
             活跃学习总天数：{streak.totalActiveDays} 天
@@ -109,7 +110,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
             已学平均记忆持久度
           </div>
           <div style={{ fontSize: 30, fontWeight: 800, color: '#3B82F6', marginTop: 4 }}>
-            {persistence.averagePersistence}%
+            <AnimatedNumber value={persistence.averagePersistence} suffix="%" />
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
             个人记忆体质系数 η = {personalFactor.toFixed(2)}x
@@ -119,7 +120,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
         <div className="dmplan-card">
           <div style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>熟记与永固卡片</div>
           <div style={{ fontSize: 30, fontWeight: 800, marginTop: 4 }}>
-            {persistence.familiar + persistence.permanent} 张
+            <AnimatedNumber value={persistence.familiar + persistence.permanent} /> 张
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 4 }}>
             占总知识库{' '}
@@ -247,7 +248,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
             ))}
 
             {/* Theoretical DHP / FSRS Curves */}
-            {curves.map((series) => {
+            {curves.map((series, seriesIdx) => {
               const pathD = series.points
                 .map((pt, i) => {
                   const clampedR = Math.max(50, pt.retention);
@@ -264,6 +265,9 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
                   stroke={series.color}
                   strokeWidth="2.5"
                   strokeLinecap="round"
+                  pathLength={1}
+                  className="curve-draw"
+                  style={{ animationDelay: `${seriesIdx * 120}ms` }}
                 />
               );
             })}
@@ -280,6 +284,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
                     fill="#14B886"
                     stroke="#FFFFFF"
                     strokeWidth="2"
+                    className="dot-pop"
                   >
                     <title>
                       间隔约 {ep.dayBucket} 天实测回忆率：{ep.empiricalRetention}%（样本{' '}
@@ -379,7 +384,9 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
                       {bar.dueCount > 0 ? bar.dueCount : ''}
                     </span>
                     <div
+                      className="bar-grow"
                       style={{
+                        animationDelay: `${idx * 35}ms`,
                         width: '100%',
                         height: `${hPct}%`,
                         borderRadius: '5px 5px 2px 2px',
@@ -438,6 +445,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
                       }}
                     >
                       <div
+                        className="bar-grow-x"
                         style={{
                           width: `${pct}%`,
                           height: '100%',

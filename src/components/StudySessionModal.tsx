@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -111,6 +111,22 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   const [completedCount, setCompletedCount] = useState(0);
   const [goodOrEasyCount, setGoodOrEasyCount] = useState(0);
   const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
+  const [navDirection, setNavDirection] = useState<'forward' | 'back'>('forward');
+  const [isClosing, setIsClosing] = useState(false);
+  const stageRef = useRef<HTMLElement | null>(null);
+
+  // Play a short exit animation before unmounting the overlay
+  const closeWithAnimation = useCallback(() => {
+    if (isClosing) return;
+    setIsClosing(true);
+    window.setTimeout(onClose, 190);
+  }, [isClosing, onClose]);
+
+  // Each new card starts at the top of the stage
+  useEffect(() => {
+    const el = stageRef.current;
+    if (el && typeof el.scrollTo === 'function') el.scrollTo({ top: 0 });
+  }, [index]);
 
   const currentItem = queue[index] || null;
   const currentCard = currentItem?.card || null;
@@ -253,6 +269,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         return clone;
       });
 
+      setNavDirection('forward');
       setIndex((i) => i + 1);
       resetCardView();
     },
@@ -274,6 +291,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     onUndoLastRating(last.cardSnapshot, last.logId);
     setUndoStack((prev) => prev.slice(0, -1));
     setQueue(last.queueSnapshot);
+    setNavDirection('back');
     setIndex(last.queueIndex);
     setCompletedCount((c) => Math.max(0, c - 1));
     resetCardView();
@@ -290,7 +308,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         if (sessionSeconds >= 60) {
           onRecordFocusMinutes(Math.round(sessionSeconds / 60));
         }
-        onClose();
+        closeWithAnimation();
         return;
       }
 
@@ -326,7 +344,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     handleReveal,
     handleRate,
     handleUndo,
-    onClose,
+    closeWithAnimation,
     onRecordFocusMinutes,
     sessionSeconds,
   ]);
@@ -335,7 +353,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     if (sessionSeconds >= 60) {
       onRecordFocusMinutes(Math.round(sessionSeconds / 60));
     }
-    onClose();
+    closeWithAnimation();
   };
 
   const handleTextMouseUp = () => {
@@ -356,7 +374,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     const accuracy =
       completedCount > 0 ? Math.round((goodOrEasyCount / completedCount) * 100) : 100;
     return (
-      <div className="study-overlay">
+      <div className={`study-overlay ${isClosing ? 'is-closing' : ''}`}>
         <header className="study-topbar">
           <button
             type="button"
@@ -375,7 +393,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
           style={{ display: 'grid', placeItems: 'center' }}
         >
           <div
-            className="dmplan-card"
+            className="dmplan-card completion-pop"
             style={{
               maxWidth: 540,
               width: '100%',
@@ -728,7 +746,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
 
       {/* Answer Line & Back Analysis */}
       {revealed && (currentCard.back || currentCard.mnemonic) && (
-        <div>
+        <div className="reveal-enter">
           <div className="dmplan-answer-divider">答案解析与核心提炼</div>
           {currentCard.back && (
             <RichContent markdown={currentCard.back} revealAllCloze={true} />
@@ -748,7 +766,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   );
 
   return (
-    <div className="study-overlay">
+    <div className={`study-overlay ${isClosing ? 'is-closing' : ''}`}>
       <header className="study-topbar">
         <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
           <button
@@ -832,6 +850,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             className="btn btn-ghost"
             onClick={() => {
               onMasterCard(currentCard.id);
+              setNavDirection('forward');
               setIndex((i) => i + 1);
               resetCardView();
             }}
@@ -843,12 +862,13 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         </div>
       </header>
 
-      <main className="study-stage">
+      <main className="study-stage" ref={stageRef}>
         {isLongPassage ? (
           <div
-            className={`study-reader-layout ${
-              db.settings.readerWidth === 'wide' ? 'is-wide' : ''
-            }`}
+            key={`card-${index}-${currentCard.id}`}
+            className={`study-reader-layout study-card-enter ${
+              navDirection === 'back' ? 'is-back' : ''
+            } ${db.settings.readerWidth === 'wide' ? 'is-wide' : ''}`}
           >
             <article className="study-reader-paper">{renderCardBody()}</article>
 
@@ -915,7 +935,14 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             </aside>
           </div>
         ) : (
-          <article className="study-flashcard-box">{renderCardBody()}</article>
+          <article
+            key={`card-${index}-${currentCard.id}`}
+            className={`study-flashcard-box study-card-enter ${
+              navDirection === 'back' ? 'is-back' : ''
+            }`}
+          >
+            {renderCardBody()}
+          </article>
         )}
       </main>
 
@@ -923,8 +950,9 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
       <footer className="study-dock">
         {!revealed ? (
           <button
+            key={`reveal-${index}`}
             type="button"
-            className="btn btn-primary btn-lg"
+            className="btn btn-primary btn-lg dock-enter"
             style={{ minWidth: 280 }}
             onClick={handleReveal}
           >
@@ -934,23 +962,21 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             </span>
           </button>
         ) : (
-          <div className="study-rating-grid">
-            {dockButtons.map((btn) => (
+          <div className="study-rating-grid" key={`rate-${index}`}>
+            {dockButtons.map((btn, btnIdx) => (
               <button
                 key={`${btn.rating}-${btn.keyHint}`}
                 type="button"
                 className={`rating-btn ${btn.colorClass}`}
+                style={{ animationDelay: `${btnIdx * 45}ms` }}
                 onClick={() => handleRate(btn.rating)}
+                title={`${btn.label}：${btn.sublabel}`}
               >
-                <span className="rating-interval">
-                  {btn.intervalText} · 持久度 {btn.persistenceAfter}%
-                </span>
+                <span className="rating-interval">{btn.intervalText}</span>
                 <span className="rating-title">{btn.label}</span>
-                {db.settings.showKeyboardHints && (
-                  <span className="rating-key">
-                    键 {btn.keyHint} · {btn.sublabel}
-                  </span>
-                )}
+                <span className="rating-key">
+                  {db.settings.showKeyboardHints ? `键 ${btn.keyHint} · ` : ''}持久度 {btn.persistenceAfter}%
+                </span>
               </button>
             ))}
           </div>

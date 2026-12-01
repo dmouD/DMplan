@@ -20,9 +20,9 @@
 ### 1. Windows 平台（`.exe` 安装包与免安装便携版）
 
 - **标准安装向导版（含桌面与开始菜单快捷方式）**：
-  运行 `dist-release/DMplan-Setup-1.0.1.exe`。
+  运行 `dist-release/DMplan-Setup-1.0.2.exe`。
 - **单文件免安装便携版**：
-  直接双击运行 `dist-release/DMplan-Portable-1.0.1.exe`（或运行解压版 `dist-release/win-unpacked/DMplan.exe`）。
+  直接双击运行 `dist-release/DMplan-Portable-1.0.2.exe`（或运行解压版 `dist-release/win-unpacked/DMplan.exe`）。
 - **源码开发与一键双平台打包**：
   ```powershell
   pnpm install
@@ -34,9 +34,9 @@
 ### 2. Ubuntu Linux 平台（`.deb` 安装包，兼容 20.04 / 22.04 / 24.04 及 X11 / Wayland）
 
 - **直接安装已生成的 `.deb` 软件包**：
-  将 `dist-release/dmplan_1.0.1_amd64.deb` 拷贝至 Ubuntu 系统后执行：
+  将 `dist-release/dmplan_1.0.2_amd64.deb` 拷贝至 Ubuntu 系统后执行：
   ```bash
-  sudo apt install ./dmplan_1.0.1_amd64.deb
+  sudo apt install ./dmplan_1.0.2_amd64.deb
   # 安装后可直接在系统应用启动器点击 DMplan 图标，或在终端执行：
   dmplan
   ```

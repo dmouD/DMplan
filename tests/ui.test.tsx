@@ -95,6 +95,11 @@ describe('DMplan End-to-End UI Integration', () => {
     await act(async () => {
       exitBtn!.click();
     });
+    // Overlay plays a short exit animation before unmounting
+    expect(container.querySelector('.study-overlay.is-closing')).toBeTruthy();
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 260));
+    });
     expect(container.querySelector('.study-overlay')).toBeNull();
 
     // 4. Navigate to Reader Studio ("精读工作台")

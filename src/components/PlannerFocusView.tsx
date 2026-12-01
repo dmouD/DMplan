@@ -147,7 +147,7 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                 value={linkedDeckId}
                 onChange={(e) => setLinkedDeckId(e.target.value)}
               >
-                <option value="">关联牌组（可选）</option>
+                <option value="">关联牌组</option>
                 {db.decks.map((d) => (
                   <option key={d.id} value={d.id}>
                     {d.name}

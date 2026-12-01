@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -17,6 +17,7 @@ import {
   StreakSummary,
 } from '../core/analytics';
 import { toLocalDateKey } from '../core/fsrs';
+import { AnimatedNumber } from './AnimatedNumber';
 
 interface TodayHubProps {
   db: DMplanDatabase;
@@ -70,7 +71,15 @@ export const TodayHub: React.FC<TodayHubProps> = ({
   // SVG Ring calculation
   const radius = 56;
   const circumference = 2 * Math.PI * radius;
-  const dashOffset = circumference - (completionPct / 100) * circumference;
+  // Ring sweeps in from 0 on mount for a smooth entrance
+  const [ringReady, setRingReady] = useState(false);
+  useEffect(() => {
+    const id = window.requestAnimationFrame(() => setRingReady(true));
+    return () => window.cancelAnimationFrame(id);
+  }, []);
+  const dashOffset = ringReady
+    ? circumference - (completionPct / 100) * circumference
+    : circumference;
 
   return (
     <div className="dmplan-container">
@@ -105,30 +114,32 @@ export const TodayHub: React.FC<TodayHubProps> = ({
             用最少的时间，稳固最核心的知识体系
           </h2>
           <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: 14 }}>
-            支持闪卡快刷与大段 Markdown / 公式章节沉浸式精读，点击下方开始进入专注记忆流。
+            闪卡快刷与长文公式精读，一键进入专注记忆流。
           </p>
 
           <div className="dmplan-kpi-row">
             <div className="dmplan-kpi-box">
               <div className="dmplan-kpi-num" style={{ color: 'var(--rate-again)' }}>
-                {globalStats.dueCount}
+                <AnimatedNumber value={globalStats.dueCount} />
               </div>
               <div className="dmplan-kpi-label">今日待复习</div>
             </div>
             <div className="dmplan-kpi-box">
               <div className="dmplan-kpi-num" style={{ color: 'var(--rate-easy)' }}>
-                {globalStats.newAvailableCount}
+                <AnimatedNumber value={globalStats.newAvailableCount} />
               </div>
               <div className="dmplan-kpi-label">今日计划新学</div>
             </div>
             <div className="dmplan-kpi-box">
               <div className="dmplan-kpi-num" style={{ color: 'var(--brand-primary)' }}>
-                {streak.todayCards}
+                <AnimatedNumber value={streak.todayCards} />
               </div>
               <div className="dmplan-kpi-label">今日已完成</div>
             </div>
             <div className="dmplan-kpi-box">
-              <div className="dmplan-kpi-num">{globalStats.averageRetention}%</div>
+              <div className="dmplan-kpi-num">
+                <AnimatedNumber value={globalStats.averageRetention} suffix="%" />
+              </div>
               <div className="dmplan-kpi-label">预测记忆保留率</div>
             </div>
           </div>
@@ -163,7 +174,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
               onClick={() => onOpenReaderDoc()}
             >
               <BookOpen size={17} />
-              <span>进入长文精读工作台</span>
+              <span>长文精读</span>
             </button>
             <button
               type="button"
@@ -172,7 +183,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
               onClick={onOpenImporter}
             >
               <Upload size={17} />
-              <span>导入 README / Markdown</span>
+              <span>导入笔记</span>
             </button>
           </div>
         </div>
@@ -212,7 +223,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
                 strokeDasharray={circumference}
                 strokeDashoffset={dashOffset}
                 transform="rotate(-90 68 68)"
-                style={{ transition: 'stroke-dashoffset 0.4s ease' }}
+                className="progress-ring-value"
               />
             </svg>
             <div
@@ -225,7 +236,9 @@ export const TodayHub: React.FC<TodayHubProps> = ({
                 justifyContent: 'center',
               }}
             >
-              <span style={{ fontSize: 26, fontWeight: 800 }}>{completionPct}%</span>
+              <span style={{ fontSize: 26, fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>
+                <AnimatedNumber value={completionPct} suffix="%" duration={1000} />
+              </span>
               <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>今日目标进度</span>
             </div>
           </div>
@@ -444,6 +457,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
           {todayTasks.map((task) => (
             <div
               key={task.id}
+              className="list-row-enter"
               style={{
                 display: 'flex',
                 alignItems: 'center',

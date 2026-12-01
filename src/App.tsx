@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, Play, Plus, Upload } from 'lucide-react';
 import {
   AppSettings,
@@ -88,14 +88,23 @@ export const App: React.FC = () => {
     deckTitle: string;
   } | null>(null);
 
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
+  const scrollBodyRef = useRef<HTMLElement | null>(null);
+  const prevThemeRef = useRef<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
-    setToast(msg);
+    const id = Date.now();
+    setToast({ id, message: msg });
     window.setTimeout(() => {
-      setToast((cur) => (cur === msg ? null : cur));
-    }, 2800);
+      setToast((cur) => (cur && cur.id === id ? null : cur));
+    }, 2850);
   }, []);
+
+  // Reset scroll position on every view switch so the entrance animation starts at top
+  useEffect(() => {
+    const el = scrollBodyRef.current;
+    if (el && typeof el.scrollTo === 'function') el.scrollTo({ top: 0 });
+  }, [activeTab]);
 
   // Load initial database & platform metadata
   useEffect(() => {
@@ -113,9 +122,16 @@ export const App: React.FC = () => {
   // Sync theme & typography attributes + auto-save database
   useEffect(() => {
     if (!db) return;
-    document.documentElement.setAttribute('data-theme', db.settings.theme);
-    document.documentElement.setAttribute('data-font-scale', db.settings.fontScale);
-    document.documentElement.setAttribute('data-reader-width', db.settings.readerWidth);
+    const root = document.documentElement;
+    // Cross-fade colors only when the theme actually changes (not on first paint)
+    if (prevThemeRef.current && prevThemeRef.current !== db.settings.theme) {
+      root.classList.add('theme-transitioning');
+      window.setTimeout(() => root.classList.remove('theme-transitioning'), 450);
+    }
+    prevThemeRef.current = db.settings.theme;
+    root.setAttribute('data-theme', db.settings.theme);
+    root.setAttribute('data-font-scale', db.settings.fontScale);
+    root.setAttribute('data-reader-width', db.settings.readerWidth);
     const timer = window.setTimeout(() => {
       saveDMplanDatabase(db).catch((err) =>
         console.error('[DMplan] Auto-save error:', err)
@@ -327,16 +343,11 @@ export const App: React.FC = () => {
 
   if (!db) {
     return (
-      <div
-        style={{
-          height: '100vh',
-          display: 'grid',
-          placeItems: 'center',
-          color: 'var(--text-secondary)',
-          fontWeight: 600,
-        }}
-      >
-        正在加载 DMplan 本地记忆库...
+      <div className="app-splash">
+        <div className="app-splash-inner">
+          <div className="dmplan-logo-badge">DM</div>
+          <span>正在加载 DMplan 本地记忆库...</span>
+        </div>
       </div>
     );
   }
@@ -368,7 +379,9 @@ export const App: React.FC = () => {
       <div className="dmplan-main">
         <header className="dmplan-topbar">
           <div className="dmplan-topbar-title">
-            <h1>{TAB_TITLES[activeTab]}</h1>
+            <h1 key={activeTab} className="topbar-title-enter">
+              {TAB_TITLES[activeTab]}
+            </h1>
           </div>
 
           <div className="dmplan-topbar-actions">
@@ -417,7 +430,8 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        <main className="dmplan-scroll-body">
+        <main className="dmplan-scroll-body" ref={scrollBodyRef}>
+          <div key={activeTab} className="page-transition">
           {activeTab === 'today' && (
             <TodayHub
               db={db}
@@ -948,6 +962,7 @@ export const App: React.FC = () => {
               }}
             />
           )}
+          </div>
         </main>
       </div>
 
@@ -1013,7 +1028,12 @@ export const App: React.FC = () => {
         />
       )}
 
-      {toast && <div className="toast-banner">{toast}</div>}
+      {toast && (
+        <div key={toast.id} className="toast-banner" role="status">
+          <span className="toast-dot" />
+          <span>{toast.message}</span>
+        </div>
+      )}
     </div>
   );
 };

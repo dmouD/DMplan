@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
@@ -46,6 +46,26 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const globalStats = computeDeckStats(db, null);
   const totalActionable = globalStats.dueCount + globalStats.newAvailableCount;
   const deckTree = buildDeckTree(db.decks);
+
+  // Sliding active-tab indicator measured from the real DOM position
+  const navRef = useRef<HTMLElement | null>(null);
+  const [indicator, setIndicator] = useState({ top: 0, height: 0 });
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const nav = navRef.current;
+      const activeBtn = nav?.querySelector<HTMLElement>(`[data-nav-id="${activeTab}"]`);
+      if (!nav || !activeBtn) return;
+      setIndicator((prev) =>
+        prev.top === activeBtn.offsetTop && prev.height === activeBtn.offsetHeight
+          ? prev
+          : { top: activeBtn.offsetTop, height: activeBtn.offsetHeight }
+      );
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [activeTab]);
 
   const navItems: {
     id: NavTab;
@@ -153,12 +173,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </button>
       </div>
 
-      <nav className="dmplan-nav-group" aria-label="主功能导航">
+      <nav className="dmplan-nav-group has-indicator" aria-label="主功能导航" ref={navRef}>
         <div className="dmplan-nav-label">核心工作流</div>
+        <span
+          className="dmplan-nav-indicator"
+          aria-hidden="true"
+          style={{
+            height: indicator.height,
+            transform: `translateY(${indicator.top}px)`,
+            opacity: indicator.height > 0 ? 1 : 0,
+          }}
+        />
         {navItems.map((item) => (
           <button
             key={item.id}
             type="button"
+            data-nav-id={item.id}
             className={`dmplan-nav-btn ${activeTab === item.id ? 'is-active' : ''}`}
             onClick={() => onSelectTab(item.id)}
           >
