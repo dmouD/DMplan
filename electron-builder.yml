@@ -1,0 +1,59 @@
+appId: com.dmplan.studyapp
+productName: DMplan
+copyright: Copyright © 2026 DMplan Studio
+asar: true
+directories:
+  output: dist-release
+  buildResources: build
+files:
+  - dist/**/*
+  - electron/**/*
+  - build/icons/512x512.png
+  - package.json
+  - "!*.apk"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: portable
+      arch:
+        - x64
+  icon: build/icon.ico
+  executableName: DMplan
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: DMplan
+  artifactName: DMplan-Setup-${version}.${ext}
+portable:
+  artifactName: DMplan-Portable-${version}.${ext}
+linux:
+  target:
+    - target: AppImage
+      arch:
+        - x64
+    - target: deb
+      arch:
+        - x64
+  icon: build/icons
+  category: Education
+  executableName: dmplan
+  synopsis: Cross-platform Spaced Repetition & Incremental Reading Study App
+  description: DMplan combines SSP-MMC and FSRS spaced-repetition scheduling, clean modern study UI, Markdown + KaTeX long-form incremental reading, and daily study planning for Windows and Ubuntu.
+  desktop:
+    StartupWMClass: DMplan
+    Keywords: study;flashcards;fsrs;ssp-mmc;markdown;review;dmplan;
+deb:
+  depends:
+    - libgtk-3-0
+    - libnotify4
+    - libnss3
+    - libxss1
+    - libxtst6
+    - xdg-utils
+    - libatspi2.0-0
+    - libuuid1

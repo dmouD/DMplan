@@ -1,0 +1,86 @@
+# DMplan — 跨平台抗遗忘学习与长文精读复习软件（Windows & Ubuntu）
+
+**DMplan** 是一款离线优先（Offline-First）、原生支持 **Windows** 与 **Ubuntu Linux** 的现代化学习规划、闪卡记忆与长文渐进精读工作台：
+
+- **清爽现代双主题视觉设计**：采用薄荷青绿主色调与高留白卡片排版，支持**清爽白昼模式**与**夜间护眼深色模式**一键切换，配备人体工学四档直觉反馈底栏（`认识 / 模糊 / 忘记 / 熟知`）、答案解析分隔线、一键标熟与 `Ctrl+Z` 评分撤回。
+- **点击「开始学习」后双版式自适应（闪卡模式 + 宽屏学术精读版式）**：
+  - 针对词汇、简答、选择题与图片遮罩卡，采用居中高专注度闪卡视图；
+  - 针对长篇定理推导、代码讲义与 `README.md` 章节，进入学习后自动切换为**宽屏学术精读版式 + 右侧浮动目录大纲（TOC）+ 自检通关核对表 + 正文划词一键提炼挖空卡**。
+- **双引擎科学抗遗忘调度内核（SSP-MMC + DHP 动态规划 / FSRS v5 自由切换）**：
+  - **DHP 记忆动力学模型**（Difficulty - Halflife - P(recall)）：基于半衰期指数遗忘方程 $p(\Delta t, h) = 2^{-\Delta t / h}$ 与 18 级难度分层，动态追踪每张卡片的**记忆半衰期 $h$** 与 **0%–100% 记忆持久度（Memory Persistence）**。
+  - **SSP-MMC 贝尔曼最优控制调度**（Stochastic-Shortest-Path Minimize-Memorization-Cost）：通过贝尔曼值迭代求解状态 $(d, h)$ 到长效记忆终点（$h_{\text{target}} = 360\text{ 天}$）的**最小总记忆时间成本**，个性化锁定每张卡片的**最佳遗忘临界点 $r^*(d, h)$**，并结合历史复习日志自动校准**个人记忆体质系数 $\eta$** 与**智能削峰负载均衡**。
+  - **「首评定长期、重现固当日」短时巩固闭环**：当天首次遇到卡片时，点击「认识」直接进入跨天最优周期；点击「模糊」或「忘记」自动排入当日队列后部进行 1～2 轮短时回炉巩固，且当日重现点击「认识」仅确认短时闭环，绝不虚增长期跨天间隔。
+- **五大核心卡片题型与全离线公式渲染**：内置本地打包 KaTeX 字体与渲染管线，无需联网即可渲染行内/独立 LaTeX 数学公式、代码块、GitHub 风格提示框（`[!NOTE]` / `[!TIP]` / `[!IMPORTANT]`），支持**问答题、填空挖空题、多选辨析题、图片拖拽框选遮罩题、长文精读题**。
+- **渐进精读与多格式导入导出**：支持直接导入任意 `README.md` / Markdown 笔记自动拆分为精读章节与概念挖空卡，支持 CSV / TSV 批量导入导出以及 `.dmplan.json` 全量跨平台备份迁移。
+
+---
+
+## 一、 快速运行与打包指南
+
+### 1. Windows 平台（`.exe` 安装包与免安装便携版）
+
+- **标准安装向导版（含桌面与开始菜单快捷方式）**：
+  运行 `dist-release/DMplan-Setup-1.0.0.exe`。
+- **单文件免安装便携版**：
+  直接双击运行 `dist-release/DMplan-Portable-1.0.0.exe`（或运行解压版 `dist-release/win-unpacked/DMplan.exe`）。
+- **源码开发与一键双平台打包**：
+  ```powershell
+  pnpm install
+  pnpm dev:desktop   # 启动开发热更新桌面窗口
+  pnpm run dist:all  # 同时生成 Windows (.exe) 与 Ubuntu (.deb) 安装包
+  ```
+- **Windows 本地数据目录**：`%APPDATA%\DMplan\dmplan-store.json`（自动维护每日快照至 `backups/`）。
+
+### 2. Ubuntu Linux 平台（`.deb` 安装包，兼容 20.04 / 22.04 / 24.04 及 X11 / Wayland）
+
+- **直接安装已生成的 `.deb` 软件包**：
+  将 `dist-release/dmplan_1.0.0_amd64.deb` 拷贝至 Ubuntu 系统后执行：
+  ```bash
+  sudo apt install ./dmplan_1.0.0_amd64.deb
+  # 安装后可直接在系统应用启动器点击 DMplan 图标，或在终端执行：
+  dmplan
+  ```
+- **从源码直接启动或原生打包**：
+  ```bash
+  chmod +x scripts/*.sh
+  ./scripts/run-ubuntu.sh     # 源码直接启动
+  ./scripts/install-ubuntu.sh # 注册 GNOME 桌面启动器图标
+  ./scripts/build-ubuntu.sh   # 在 Linux 本机打包 AppImage 与 .deb
+  ```
+- **Ubuntu 本地数据目录**：`~/.config/DMplan/dmplan-store.json`。
+
+---
+
+## 二、 常用快捷键一览
+
+| 快捷键 | 作用域 | 功能说明 |
+| :--- | :--- | :--- |
+| `Space` / `Enter` | 沉浸学习复习中 | 揭晓当前卡片答案、解析与遮罩 |
+| `1` / `2` / `3` / `4` | 揭晓答案后 | 默认 SSP-MMC 模式下依次对应左起 **认识 (1) / 模糊 (2) / 忘记 (3) / 熟知 (4)** |
+| `Ctrl + Z` | 沉浸学习复习中 | 撤回上一张卡片的评分并回退状态 |
+| `Esc` | 沉浸学习复习中 | 保存本次专注时长并退出学习屏 |
+| `Ctrl + N` | 主工作台 | 快速打开五题型富文本制卡器 |
+| `Ctrl + I` | 主工作台 | 快速打开 `README.md` / Markdown / TSV 批量导入器 |
+
+---
+
+## 三、 工程目录结构
+
+```text
+├── electron/
+│   ├── main.cjs              # Electron 跨平台主进程（原子化存储、自动备份、原生文件对话框、Wayland适配）
+│   └── preload.cjs           # 安全隔离 IPC 桥接层
+├── src/
+│   ├── core/
+│   │   ├── sspMmc.ts         # SSP-MMC 随机最短路径贝尔曼规划与 DHP 半衰期核心引擎
+│   │   ├── fsrs.ts           # FSRS v5 间隔重复调度引擎与假期顺延算法
+│   │   ├── markdown.ts       # 代码/公式保护 + KaTeX + 交互挖空 + GitHub Callout + TOC 管线
+│   │   ├── importer.ts       # README/Markdown 自动章节拆解、概念提炼与 CSV/TSV 导入导出
+│   │   ├── analytics.ts      # 多级牌组树统计、智能交错队列、24周热力图与遗忘曲线计算
+│   │   ├── storage.ts        # 桌面端 IPC 与 Web 端双模存储适配器
+│   │   └── seedData.ts       # 开箱即用的强化学习/C++/学术词汇多题型示例知识库
+│   ├── components/           # 今日看板、牌组管理、沉浸学习/宽屏精读双模界面、制卡器、统计与番茄钟
+│   └── styles/app.css        # 明暗双主题视觉设计系统与学术阅读排版样式
+├── scripts/                  # Windows (.ps1 / .py) 与 Ubuntu (.sh) 构建、启动、DEB 封装脚本
+└── tests/                    # 核心算法、Markdown 公式解析与端到端 UI 集成测试套件
+```

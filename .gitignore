@@ -1,0 +1,57 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build & Packaging Outputs
+dist/
+dist-release/
+out/
+build-tmp/
+*.exe
+*.deb
+*.AppImage
+*.rpm
+*.snap
+*.dmg
+*.blockmap
+*.asar
+
+# Local Reference Mobile / Archive Packages
+*.apk
+*.aab
+*.ipa
+
+# Tooling, Test Coverage & Runtime Caches
+.cache/
+.vite/
+coverage/
+*.tsbuildinfo
+.eslintcache
+
+# Environment & Secrets
+.env
+.env.local
+.env.*.local
+
+# Logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Editor & IDE Directories
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# OS Metadata
+.DS_Store
+Thumbs.db
+Desktop.ini

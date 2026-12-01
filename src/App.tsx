@@ -1,0 +1,954 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { BookOpen, Play, Plus, Upload } from 'lucide-react';
+import {
+  AppSettings,
+  Deck,
+  DMplanDatabase,
+  PlanTask,
+  PlatformInfo,
+  Rating,
+  ReadingDocument,
+  ReviewLogEntry,
+  StudyCard,
+  StudySessionMode,
+} from './types/models';
+import {
+  createInitialFSRSState,
+  postponeCardDue,
+  scheduleFSRS,
+  toLocalDateKey,
+} from './core/fsrs';
+import {
+  estimatePersonalMemoryFactor,
+  getTodayFirstReviewedCardIds,
+  scheduleSspMmc,
+} from './core/sspMmc';
+import {
+  buildStudyQueue,
+  computeStreakSummary,
+  getDescendantDeckIds,
+} from './core/analytics';
+import {
+  exportDeckToMarkdown,
+  exportDeckToTSV,
+  validateImportedDatabase,
+} from './core/importer';
+import {
+  fetchPlatformInfo,
+  loadDMplanDatabase,
+  saveDMplanDatabase,
+} from './core/storage';
+import { createEmptyDatabase, createSeedDatabase } from './core/seedData';
+import { NavTab, Sidebar } from './components/Sidebar';
+import { TodayHub } from './components/TodayHub';
+import { DecksView } from './components/DecksView';
+import { StudySessionModal } from './components/StudySessionModal';
+import { ReaderStudio } from './components/ReaderStudio';
+import { CardEditorStudio } from './components/CardEditorStudio';
+import { StatsView } from './components/StatsView';
+import { PlannerFocusView } from './components/PlannerFocusView';
+import { SettingsDataView } from './components/SettingsDataView';
+
+function downloadTextFallback(filename: string, content: string) {
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+const TAB_TITLES: Record<NavTab, string> = {
+  today: '今日学习与抗遗忘规划',
+  decks: '知识牌组与卡片管理',
+  reader: 'README / 长文渐进精读工作台',
+  editor: '富文本制卡与批量导入',
+  stats: '记忆曲线与学习统计看板',
+  planner: '日程规划与番茄专注',
+  settings: '跨平台存储与偏好设置',
+};
+
+export const App: React.FC = () => {
+  const [db, setDb] = useState<DMplanDatabase | null>(null);
+  const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
+  const [activeTab, setActiveTab] = useState<NavTab>('today');
+  const [selectedDeckId, setSelectedDeckId] = useState<string | null>(null);
+  const [readerDocId, setReaderDocId] = useState<string | null>(null);
+  const [editingCard, setEditingCard] = useState<StudyCard | null>(null);
+  const [editorDefaultDeckId, setEditorDefaultDeckId] = useState<string | null>(null);
+  const [editorSubTab, setEditorSubTab] = useState<'create' | 'import'>('create');
+
+  // Active Study Session
+  const [activeSession, setActiveSession] = useState<{
+    queue: StudyCard[];
+    mode: StudySessionMode;
+    deckTitle: string;
+  } | null>(null);
+
+  const [toast, setToast] = useState<string | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((cur) => (cur === msg ? null : cur));
+    }, 2800);
+  }, []);
+
+  // Load initial database & platform metadata
+  useEffect(() => {
+    let mounted = true;
+    Promise.all([loadDMplanDatabase(), fetchPlatformInfo()]).then(([loadedDb, pInfo]) => {
+      if (!mounted) return;
+      setDb(loadedDb);
+      setPlatformInfo(pInfo);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  // Sync theme & typography attributes + auto-save database
+  useEffect(() => {
+    if (!db) return;
+    document.documentElement.setAttribute('data-theme', db.settings.theme);
+    document.documentElement.setAttribute('data-font-scale', db.settings.fontScale);
+    document.documentElement.setAttribute('data-reader-width', db.settings.readerWidth);
+    const timer = window.setTimeout(() => {
+      saveDMplanDatabase(db).catch((err) =>
+        console.error('[DMplan] Auto-save error:', err)
+      );
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [db]);
+
+  // Global desktop shortcuts (Ctrl+N new card, Ctrl+I import Markdown)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (activeSession) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
+        e.preventDefault();
+        setEditingCard(null);
+        setEditorSubTab('create');
+        setActiveTab('editor');
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'i') {
+        e.preventDefault();
+        setEditingCard(null);
+        setEditorSubTab('import');
+        setActiveTab('editor');
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [activeSession]);
+
+  const streak = useMemo(
+    () =>
+      db
+        ? computeStreakSummary(db.reviewLogs, db.focusSessions)
+        : {
+            currentStreak: 0,
+            longestStreak: 0,
+            totalActiveDays: 0,
+            todayCards: 0,
+            todayMinutes: 0,
+          },
+    [db]
+  );
+
+  const handleStartSession = useCallback(
+    (deckId: string | null, mode: StudySessionMode) => {
+      if (!db) return;
+      let queue = buildStudyQueue(db, deckId, mode, new Date());
+      let effectiveMode = mode;
+      if (queue.length === 0 && mode === 'smart') {
+        // Offer active practice if today's scheduled queue is already done
+        queue = buildStudyQueue(db, deckId, 'cram', new Date());
+        effectiveMode = 'cram';
+      }
+      const deckName = deckId
+        ? db.decks.find((d) => d.id === deckId)?.name || '知识牌组'
+        : '全部牌组智能联学';
+      setActiveSession({
+        queue,
+        mode: effectiveMode,
+        deckTitle: deckName,
+      });
+    },
+    [db]
+  );
+
+  const handleRateCard = useCallback(
+    (
+      card: StudyCard,
+      rating: Rating,
+      durationMs: number,
+      isSameDayRepeat = false
+    ) => {
+      const now = new Date();
+      const deck = db?.decks.find((d) => d.id === card.deckId);
+      const retention = deck?.desiredRetention ?? 0.9;
+      const useSspMmc = (db?.settings.schedulerAlgorithm || 'ssp-mmc') === 'ssp-mmc';
+
+      let nextState = card.fsrs;
+      let sameDayConsolidations = 0;
+
+      if (useSspMmc) {
+        const personalFactor = estimatePersonalMemoryFactor(db?.reviewLogs || []);
+        const outcome = scheduleSspMmc({
+          current: card.fsrs,
+          rating,
+          desiredRetention: retention,
+          personalFactor,
+          isSameDayRepeat,
+          allCardsForBalance: db?.cards || [],
+          now,
+        });
+        nextState = outcome.next;
+        sameDayConsolidations = outcome.sameDayConsolidations;
+      } else {
+        nextState = scheduleFSRS(card.fsrs, rating, retention, now).next;
+        sameDayConsolidations = rating === 1 ? 1 : 0;
+      }
+
+      const updatedCard: StudyCard = {
+        ...card,
+        updatedAt: now.toISOString(),
+        fsrs: nextState,
+      };
+      const logId = `log_${Date.now().toString(36)}_${Math.random()
+        .toString(36)
+        .slice(2, 6)}`;
+      const logEntry: ReviewLogEntry = {
+        id: logId,
+        cardId: card.id,
+        deckId: card.deckId,
+        rating,
+        stateBefore: card.fsrs.state,
+        stateAfter: nextState.state,
+        stabilityBefore: card.fsrs.stability,
+        stabilityAfter: nextState.stability,
+        difficultyAfter: nextState.difficulty,
+        scheduledDays: nextState.scheduledDays,
+        durationMs,
+        reviewedAt: now.toISOString(),
+        dateKey: toLocalDateKey(now),
+        isSameDayConsolidation: isSameDayRepeat,
+      };
+
+      setDb((prev) =>
+        prev
+          ? {
+              ...prev,
+              cards: prev.cards.map((c) => (c.id === card.id ? updatedCard : c)),
+              reviewLogs: [...prev.reviewLogs, logEntry],
+            }
+          : prev
+      );
+      return { updatedCard, logId, sameDayConsolidations };
+    },
+    [db?.decks, db?.settings.schedulerAlgorithm, db?.reviewLogs, db?.cards]
+  );
+
+  const handleUndoRating = useCallback((cardSnapshot: StudyCard, logId: string) => {
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            cards: prev.cards.map((c) =>
+              c.id === cardSnapshot.id ? cardSnapshot : c
+            ),
+            reviewLogs: prev.reviewLogs.filter((l) => l.id !== logId),
+          }
+        : prev
+    );
+    showToast('已撤回上一题评分');
+  }, [showToast]);
+
+  const handleQuickExtractFromSelection = useCallback(
+    ({
+      deckId,
+      selectedText,
+      sourceTitle,
+    }: {
+      deckId: string;
+      selectedText: string;
+      sourceTitle: string;
+    }) => {
+      const now = new Date();
+      // Turn key phrase or middle clause into Cloze automatically
+      const trimmed = selectedText.trim();
+      const colonIdx = trimmed.search(/[：:]/);
+      const frontText =
+        colonIdx > 1 && colonIdx < 36
+          ? `{{c1::${trimmed.slice(0, colonIdx)}::核心概念}}${trimmed.slice(colonIdx)}`
+          : `来自《${sourceTitle}》：\n\n{{c1::${trimmed}::关键结论}}`;
+
+      const newCard: StudyCard = {
+        id: `card_${Date.now().toString(36)}`,
+        deckId,
+        cardType: 'cloze',
+        title: `划词制卡 · ${trimmed.slice(0, 22)}`,
+        front: frontText,
+        back: `摘自精读章节：**${sourceTitle}**`,
+        tags: ['划词提炼'],
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        fsrs: createInitialFSRSState(now),
+      };
+
+      setDb((prev) =>
+        prev ? { ...prev, cards: [newCard, ...prev.cards] } : prev
+      );
+      showToast('已提炼为新的间隔重复挖空卡！');
+    },
+    [showToast]
+  );
+
+  const handleExportText = async (
+    defaultName: string,
+    content: string,
+    ext: string
+  ) => {
+    if (window.dmplanAPI) {
+      const res = await window.dmplanAPI.exportFile({
+        defaultName,
+        content,
+        filters: [{ name: `${ext.toUpperCase()} File`, extensions: [ext] }],
+      });
+      if (!res.canceled) showToast(`已导出至 ${res.filePath}`);
+    } else {
+      downloadTextFallback(defaultName, content);
+      showToast(`已触发浏览器下载 ${defaultName}`);
+    }
+  };
+
+  if (!db) {
+    return (
+      <div
+        style={{
+          height: '100vh',
+          display: 'grid',
+          placeItems: 'center',
+          color: 'var(--text-secondary)',
+          fontWeight: 600,
+        }}
+      >
+        正在加载 DMplan 本地记忆库...
+      </div>
+    );
+  }
+
+  return (
+    <div className="dmplan-shell">
+      <Sidebar
+        db={db}
+        activeTab={activeTab}
+        selectedDeckId={selectedDeckId}
+        streak={streak}
+        onSelectTab={setActiveTab}
+        onSelectDeck={setSelectedDeckId}
+        onToggleTheme={() =>
+          setDb((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  settings: {
+                    ...prev.settings,
+                    theme: prev.settings.theme === 'dark' ? 'light' : 'dark',
+                  },
+                }
+              : prev
+          )
+        }
+      />
+
+      <div className="dmplan-main">
+        <header className="dmplan-topbar">
+          <div className="dmplan-topbar-title">
+            <h1>{TAB_TITLES[activeTab]}</h1>
+          </div>
+
+          <div className="dmplan-topbar-actions">
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setEditingCard(null);
+                setEditorSubTab('import');
+                setActiveTab('editor');
+              }}
+              title="导入 README.md 或词库 (Ctrl+I)"
+            >
+              <Upload size={15} />
+              <span>导入 README</span>
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setEditingCard(null);
+                setEditorSubTab('create');
+                setActiveTab('editor');
+              }}
+              title="新建卡片 (Ctrl+N)"
+            >
+              <Plus size={15} />
+              <span>制卡</span>
+            </button>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => setActiveTab('reader')}
+            >
+              <BookOpen size={15} />
+              <span>长文精读</span>
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => handleStartSession(selectedDeckId, 'smart')}
+            >
+              <Play size={14} fill="currentColor" />
+              <span>开始学习</span>
+            </button>
+          </div>
+        </header>
+
+        <main className="dmplan-scroll-body">
+          {activeTab === 'today' && (
+            <TodayHub
+              db={db}
+              streak={streak}
+              onStartSession={handleStartSession}
+              onOpenReaderDoc={(docId) => {
+                if (docId) setReaderDocId(docId);
+                setActiveTab('reader');
+              }}
+              onOpenImporter={() => {
+                setEditingCard(null);
+                setEditorSubTab('import');
+                setActiveTab('editor');
+              }}
+              onOpenNewCard={(dId) => {
+                setEditingCard(null);
+                setEditorDefaultDeckId(dId || null);
+                setEditorSubTab('create');
+                setActiveTab('editor');
+              }}
+              onToggleTask={(taskId) =>
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        tasks: prev.tasks.map((t) =>
+                          t.id === taskId ? { ...t, completed: !t.completed } : t
+                        ),
+                      }
+                    : prev
+                )
+              }
+            />
+          )}
+
+          {activeTab === 'decks' && (
+            <DecksView
+              db={db}
+              selectedDeckId={selectedDeckId}
+              onSelectDeck={setSelectedDeckId}
+              onStartSession={handleStartSession}
+              onCreateDeck={(deckInput) => {
+                const nowIso = new Date().toISOString();
+                const created: Deck = {
+                  ...deckInput,
+                  id: `deck_${Date.now().toString(36)}`,
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                };
+                setDb((prev) =>
+                  prev ? { ...prev, decks: [...prev.decks, created] } : prev
+                );
+                setSelectedDeckId(created.id);
+                showToast(`已创建牌组「${created.name}」`);
+              }}
+              onUpdateDeck={(dId, patch) =>
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        decks: prev.decks.map((d) =>
+                          d.id === dId
+                            ? { ...d, ...patch, updatedAt: new Date().toISOString() }
+                            : d
+                        ),
+                      }
+                    : prev
+                )
+              }
+              onDeleteDeck={(dId) => {
+                const toRemove = getDescendantDeckIds(db.decks, dId);
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        decks: prev.decks.filter((d) => !toRemove.has(d.id)),
+                        cards: prev.cards.filter((c) => !toRemove.has(c.deckId)),
+                      }
+                    : prev
+                );
+                setSelectedDeckId(null);
+                showToast('已删除该牌组及其下属卡片');
+              }}
+              onEditCard={(card) => {
+                setEditingCard(card);
+                setEditorSubTab('create');
+                setActiveTab('editor');
+              }}
+              onNewCard={(dId) => {
+                setEditingCard(null);
+                setEditorDefaultDeckId(dId || null);
+                setEditorSubTab('create');
+                setActiveTab('editor');
+              }}
+              onToggleStarCard={(cId) =>
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        cards: prev.cards.map((c) =>
+                          c.id === cId ? { ...c, starred: !c.starred } : c
+                        ),
+                      }
+                    : prev
+                )
+              }
+              onToggleMasterCard={(cId) =>
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        cards: prev.cards.map((c) =>
+                          c.id === cId
+                            ? {
+                                ...c,
+                                fsrs: { ...c.fsrs, mastered: !c.fsrs.mastered },
+                              }
+                            : c
+                        ),
+                      }
+                    : prev
+                )
+              }
+              onToggleSuspendCard={(cId) =>
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        cards: prev.cards.map((c) =>
+                          c.id === cId
+                            ? {
+                                ...c,
+                                fsrs: { ...c.fsrs, suspended: !c.fsrs.suspended },
+                              }
+                            : c
+                        ),
+                      }
+                    : prev
+                )
+              }
+              onDeleteCard={(cId) =>
+                setDb((prev) =>
+                  prev
+                    ? { ...prev, cards: prev.cards.filter((c) => c.id !== cId) }
+                    : prev
+                )
+              }
+              onExportDeck={(dId, fmt) => {
+                const deck = db.decks.find((d) => d.id === dId);
+                if (!deck) return;
+                const ids = getDescendantDeckIds(db.decks, dId);
+                const cards = db.cards.filter((c) => ids.has(c.deckId));
+                if (fmt === 'md') {
+                  handleExportText(
+                    `${deck.name}.md`,
+                    exportDeckToMarkdown(deck, cards),
+                    'md'
+                  );
+                } else {
+                  handleExportText(
+                    `${deck.name}.tsv`,
+                    exportDeckToTSV(cards),
+                    'tsv'
+                  );
+                }
+              }}
+            />
+          )}
+
+          {activeTab === 'reader' && (
+            <ReaderStudio
+              db={db}
+              initialDocId={readerDocId}
+              onToggleSectionDone={(docId, secId) =>
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        documents: prev.documents.map((doc) =>
+                          doc.id === docId
+                            ? {
+                                ...doc,
+                                lastSectionId: secId,
+                                sections: doc.sections.map((s) =>
+                                  s.id === secId
+                                    ? { ...s, completed: !s.completed }
+                                    : s
+                                ),
+                              }
+                            : doc
+                        ),
+                      }
+                    : prev
+                )
+              }
+              onAddHighlightCard={({
+                docId,
+                sectionId,
+                deckId,
+                quote,
+                note,
+                makeCloze,
+              }) => {
+                const now = new Date();
+                const hlId = `hl_${Date.now().toString(36)}`;
+                let createdCard: StudyCard | null = null;
+                if (makeCloze) {
+                  createdCard = {
+                    id: `card_${Date.now().toString(36)}`,
+                    deckId,
+                    cardType: 'cloze',
+                    title: `精读摘录 · ${quote.slice(0, 22)}`,
+                    front: `{{c1::${quote}::核心要点}}`,
+                    back: note || '源自长文精读工作台重点摘录',
+                    tags: ['精读摘录'],
+                    sourceDocId: docId,
+                    createdAt: now.toISOString(),
+                    updatedAt: now.toISOString(),
+                    fsrs: createInitialFSRSState(now),
+                  };
+                }
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        cards: createdCard ? [createdCard, ...prev.cards] : prev.cards,
+                        documents: prev.documents.map((d) =>
+                          d.id === docId
+                            ? {
+                                ...d,
+                                sections: d.sections.map((s) =>
+                                  s.id === sectionId
+                                    ? {
+                                        ...s,
+                                        highlights: [
+                                          ...s.highlights,
+                                          {
+                                            id: hlId,
+                                            quote,
+                                            note,
+                                            color: 'emerald',
+                                            createdCardId: createdCard?.id,
+                                          },
+                                        ],
+                                      }
+                                    : s
+                                ),
+                              }
+                            : d
+                        ),
+                      }
+                    : prev
+                );
+                showToast(
+                  makeCloze ? '已保存批注并生成复习挖空卡！' : '已保存重点批注'
+                );
+              }}
+              onDeleteDocument={(docId) =>
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        documents: prev.documents.filter((d) => d.id !== docId),
+                      }
+                    : prev
+                )
+              }
+              onOpenMarkdownImporter={() => {
+                setEditingCard(null);
+                setEditorSubTab('import');
+                setActiveTab('editor');
+              }}
+              onStartPassageSession={(dId, mode) => handleStartSession(dId, mode)}
+            />
+          )}
+
+          {activeTab === 'editor' && (
+            <CardEditorStudio
+              db={db}
+              editingCard={editingCard}
+              defaultDeckId={editorDefaultDeckId || selectedDeckId}
+              initialSubTab={editorSubTab}
+              onSaveCard={(card, isEdit) => {
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        cards: isEdit
+                          ? prev.cards.map((c) => (c.id === card.id ? card : c))
+                          : [card, ...prev.cards],
+                      }
+                    : prev
+                );
+                setEditingCard(null);
+                showToast(isEdit ? '卡片更新已保存' : '新卡已加入记忆规划队列！');
+              }}
+              onCancelEdit={() => {
+                setEditingCard(null);
+                setActiveTab('decks');
+              }}
+              onImportMarkdownPack={(doc: ReadingDocument, cards: StudyCard[]) => {
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        documents: [doc, ...prev.documents],
+                        cards: [...cards, ...prev.cards],
+                      }
+                    : prev
+                );
+                setReaderDocId(doc.id);
+                setActiveTab('reader');
+                showToast(
+                  `导入成功：《${doc.title}》及 ${cards.length} 张配套记忆卡片！`
+                );
+              }}
+              onImportBatchCards={(cards) => {
+                setDb((prev) =>
+                  prev ? { ...prev, cards: [...cards, ...prev.cards] } : prev
+                );
+                setActiveTab('decks');
+                showToast(`成功批量导入 ${cards.length} 张闪卡！`);
+              }}
+            />
+          )}
+
+          {activeTab === 'stats' && <StatsView db={db} streak={streak} />}
+
+          {activeTab === 'planner' && (
+            <PlannerFocusView
+              db={db}
+              onAddTask={(taskInput: Omit<PlanTask, 'id' | 'createdAt'>) => {
+                const task: PlanTask = {
+                  ...taskInput,
+                  id: `task_${Date.now().toString(36)}`,
+                  createdAt: new Date().toISOString(),
+                };
+                setDb((prev) =>
+                  prev ? { ...prev, tasks: [task, ...prev.tasks] } : prev
+                );
+                showToast('已添加学习日程任务');
+              }}
+              onToggleTask={(taskId) =>
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        tasks: prev.tasks.map((t) =>
+                          t.id === taskId ? { ...t, completed: !t.completed } : t
+                        ),
+                      }
+                    : prev
+                )
+              }
+              onDeleteTask={(taskId) =>
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        tasks: prev.tasks.filter((t) => t.id !== taskId),
+                      }
+                    : prev
+                )
+              }
+              onRecordFocusSession={({ minutes, mode, linkedDeckId, note }) => {
+                const now = new Date();
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        focusSessions: [
+                          {
+                            id: `focus_${Date.now().toString(36)}`,
+                            startedAt: now.toISOString(),
+                            dateKey: toLocalDateKey(now),
+                            minutes,
+                            mode,
+                            linkedDeckId,
+                            note,
+                          },
+                          ...prev.focusSessions,
+                        ],
+                      }
+                    : prev
+                );
+                showToast(`太棒了！已记录 ${minutes} 分钟专注时长`);
+              }}
+              onPostponeAllDue={(days) => {
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        cards: prev.cards.map((c) => ({
+                          ...c,
+                          fsrs: postponeCardDue(c.fsrs, days),
+                        })),
+                      }
+                    : prev
+                );
+                showToast(`已将所有在学卡片复习日期顺延 ${days} 天`);
+              }}
+            />
+          )}
+
+          {activeTab === 'settings' && (
+            <SettingsDataView
+              db={db}
+              platformInfo={platformInfo}
+              onUpdateSettings={(patch: Partial<AppSettings>) =>
+                setDb((prev) =>
+                  prev
+                    ? { ...prev, settings: { ...prev.settings, ...patch } }
+                    : prev
+                )
+              }
+              onExportFullBackup={() => {
+                const stamp = toLocalDateKey(new Date());
+                handleExportText(
+                  `dmplan-backup-${stamp}.dmplan.json`,
+                  JSON.stringify(db, null, 2),
+                  'json'
+                );
+              }}
+              onImportFullBackup={(jsonText) => {
+                try {
+                  const parsed = validateImportedDatabase(JSON.parse(jsonText));
+                  if (!parsed) {
+                    showToast('备份文件结构无效，请检查文件格式');
+                    return;
+                  }
+                  setDb(parsed);
+                  showToast('已成功从全量备份恢复所有学习数据！');
+                } catch {
+                  showToast('JSON 解析失败，请选择有效的 .dmplan.json 备份');
+                }
+              }}
+              onResetToSeed={() => {
+                const seeded = createSeedDatabase(new Date());
+                setDb(seeded);
+                setSelectedDeckId(null);
+                showToast('已恢复精选示例知识库');
+              }}
+              onClearAllData={() => {
+                const empty = createEmptyDatabase();
+                // Create one default deck so user can immediately add cards
+                const nowIso = new Date().toISOString();
+                empty.decks.push({
+                  id: 'deck_default',
+                  name: '我的默认知识牌组',
+                  parentId: null,
+                  description: '点击右上角导入 README.md 或新建第一张卡片开始学习',
+                  icon: 'Layers',
+                  accentColor: '#14B886',
+                  dailyNewLimit: 20,
+                  dailyReviewLimit: 120,
+                  desiredRetention: 0.9,
+                  createdAt: nowIso,
+                  updatedAt: nowIso,
+                });
+                setDb(empty);
+                setSelectedDeckId(null);
+                showToast('已初始化为全新空白工作区');
+              }}
+            />
+          )}
+        </main>
+      </div>
+
+      {/* Immersive Full-Screen Study & README Reader Overlay ("开始后...") */}
+      {activeSession && (
+        <StudySessionModal
+          db={db}
+          initialQueue={activeSession.queue}
+          mode={activeSession.mode}
+          deckTitle={activeSession.deckTitle}
+          onRateCard={handleRateCard}
+          onUndoLastRating={handleUndoRating}
+          onToggleStar={(cId) =>
+            setDb((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    cards: prev.cards.map((c) =>
+                      c.id === cId ? { ...c, starred: !c.starred } : c
+                    ),
+                  }
+                : prev
+            )
+          }
+          onMasterCard={(cId) => {
+            setDb((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    cards: prev.cards.map((c) =>
+                      c.id === cId
+                        ? { ...c, fsrs: { ...c.fsrs, mastered: true } }
+                        : c
+                    ),
+                  }
+                : prev
+            );
+            showToast('已将该卡片标记为熟知掌握');
+          }}
+          onQuickExtractCard={handleQuickExtractFromSelection}
+          onRecordFocusMinutes={(mins) => {
+            const now = new Date();
+            setDb((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    focusSessions: [
+                      {
+                        id: `focus_${Date.now().toString(36)}`,
+                        startedAt: now.toISOString(),
+                        dateKey: toLocalDateKey(now),
+                        minutes: mins,
+                        mode: 'immersive',
+                        note: `完成「${activeSession.deckTitle}」学习复习`,
+                      },
+                      ...prev.focusSessions,
+                    ],
+                  }
+                : prev
+            );
+          }}
+          onClose={() => setActiveSession(null)}
+        />
+      )}
+
+      {toast && <div className="toast-banner">{toast}</div>}
+    </div>
+  );
+};

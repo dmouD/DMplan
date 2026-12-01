@@ -1,0 +1,206 @@
+export type CardType = 'basic' | 'cloze' | 'choice' | 'occlusion' | 'passage';
+
+export type MemoryState = 'new' | 'learning' | 'review' | 'relearning';
+
+/** 1 = 忘记 (Again), 2 = 模糊 (Hard), 3 = 认识 (Good), 4 = 熟知 (Easy) */
+export type Rating = 1 | 2 | 3 | 4;
+
+export interface FSRSCardState {
+  state: MemoryState;
+  stability: number;        // S_90 equivalent stability (days)
+  halflife?: number;        // DHP memory half-life h (days to 50% recall probability)
+  optimalRetention?: number;// SSP-MMC Bellman optimal forgetting critical point r*(d, h)
+  difficulty: number;       // [1.0, 10.0] (bijective with DHP 1..18 difficulty tier)
+  elapsedDays: number;
+  scheduledDays: number;
+  reps: number;
+  lapses: number;
+  due: string;              // ISO timestamp
+  lastReview: string | null;
+  mastered?: boolean;       // Marked "标熟" (100% persistence, permanently mastered)
+  suspended?: boolean;      // Temporarily paused
+}
+
+export interface ChoiceOption {
+  id: string;
+  label: string;          // e.g. 'A', 'B', 'C', 'D'
+  text: string;           // Markdown + KaTeX supported
+  isCorrect: boolean;
+}
+
+export interface OcclusionMask {
+  id: string;
+  x: number;              // Normalized 0..1
+  y: number;              // Normalized 0..1
+  width: number;          // Normalized 0..1
+  height: number;         // Normalized 0..1
+  label: string;          // Answer text / hint inside mask
+}
+
+export interface PassageHighlight {
+  id: string;
+  quote: string;
+  note?: string;
+  color: 'emerald' | 'amber' | 'sky' | 'rose';
+  createdCardId?: string;
+}
+
+export interface StudyCard {
+  id: string;
+  deckId: string;
+  cardType: CardType;
+  title?: string;                   // Used especially for 'passage' or structured cards
+  front: string;                    // Question / Cloze source / Passage Markdown
+  back: string;                     // Answer / Detailed analysis / Key takeaways
+  mnemonic?: string;                // 助记 / 拓展笔记
+  options?: ChoiceOption[];         // For 'choice' cards
+  imageDataUrl?: string;            // For 'occlusion' cards (SVG/PNG data URL)
+  masks?: OcclusionMask[];          // For 'occlusion' cards
+  highlights?: PassageHighlight[];  // For 'passage' cards
+  checkpoints?: string[];           // Self-check bullet points for long-form passages
+  tags: string[];
+  starred?: boolean;
+  sourceDocId?: string;
+  createdAt: string;
+  updatedAt: string;
+  fsrs: FSRSCardState;
+}
+
+export interface Deck {
+  id: string;
+  name: string;
+  parentId: string | null;
+  description: string;
+  icon: string;
+  accentColor: string;
+  dailyNewLimit: number;
+  dailyReviewLimit: number;
+  desiredRetention: number; // 0.80 .. 0.97 (default 0.90)
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReadingSection {
+  id: string;
+  heading: string;
+  level: number;
+  content: string;
+  completed: boolean;
+  highlights: PassageHighlight[];
+}
+
+export interface ReadingDocument {
+  id: string;
+  title: string;
+  deckId: string;
+  sourceFileName?: string;
+  markdown: string;
+  sections: ReadingSection[];
+  lastSectionId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReviewLogEntry {
+  id: string;
+  cardId: string;
+  deckId: string;
+  rating: Rating;
+  stateBefore: MemoryState;
+  stateAfter: MemoryState;
+  stabilityBefore: number;
+  stabilityAfter: number;
+  difficultyAfter: number;
+  scheduledDays: number;
+  durationMs: number;
+  reviewedAt: string;
+  dateKey: string; // Local YYYY-MM-DD
+  isSameDayConsolidation?: boolean;
+}
+
+export interface PlanTask {
+  id: string;
+  title: string;
+  dueDate: string; // YYYY-MM-DD
+  priority: 'high' | 'medium' | 'low';
+  completed: boolean;
+  estimatedMinutes: number;
+  linkedDeckId?: string;
+  linkedDocId?: string;
+  note?: string;
+  createdAt: string;
+}
+
+export interface FocusSession {
+  id: string;
+  startedAt: string;
+  dateKey: string;
+  minutes: number;
+  mode: 'pomodoro' | 'immersive' | 'reading';
+  linkedDeckId?: string;
+  note?: string;
+}
+
+export type SchedulerAlgorithm = 'ssp-mmc' | 'fsrs';
+
+export interface AppSettings {
+  theme: 'light' | 'dark';
+  fontScale: 'compact' | 'normal' | 'comfortable';
+  readerWidth: 'standard' | 'wide';
+  schedulerAlgorithm: SchedulerAlgorithm;
+  autoStartFocusOnStudy: boolean;
+  focusDurationMinutes: number;
+  showKeyboardHints: boolean;
+  vacationPostponeDays: number;
+}
+
+export interface DMplanDatabase {
+  schemaVersion: number;
+  decks: Deck[];
+  cards: StudyCard[];
+  documents: ReadingDocument[];
+  reviewLogs: ReviewLogEntry[];
+  tasks: PlanTask[];
+  focusSessions: FocusSession[];
+  settings: AppSettings;
+}
+
+export type StudySessionMode =
+  | 'smart'       // Due reviews + Today's remaining new cards
+  | 'review-only' // Only due reviews
+  | 'new-only'    // Only new cards
+  | 'passage'     // Long-form incremental reading & passage mastery
+  | 'cram';       // Extra practice (starred / lapsed / all cards in deck)
+
+export interface PlatformInfo {
+  platform: string;
+  arch: string;
+  userDataPath: string;
+  storeFilePath: string;
+  appVersion: string;
+  isElectron: boolean;
+}
+
+declare global {
+  interface Window {
+    dmplanAPI?: {
+      getPlatformInfo: () => Promise<PlatformInfo>;
+      loadDatabase: () => Promise<string | null>;
+      saveDatabase: (jsonString: string) => Promise<{ ok: boolean; path: string }>;
+      openDataFolder: () => Promise<string>;
+      exportFile: (options: {
+        title?: string;
+        defaultName?: string;
+        content: string;
+        filters?: { name: string; extensions: string[] }[];
+      }) => Promise<{ canceled: boolean; filePath?: string }>;
+      importFile: (options?: {
+        title?: string;
+        filters?: { name: string; extensions: string[] }[];
+      }) => Promise<{
+        canceled: boolean;
+        files: { name: string; path: string; content: string }[];
+      }>;
+    };
+  }
+}

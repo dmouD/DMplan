@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <defs>
+    <linearGradient id="dmplanGrad" x1="48" y1="32" x2="464" y2="480" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14B886" />
+      <stop offset="55%" stop-color="#0EA57A" />
+      <stop offset="100%" stop-color="#0D9488" />
+    </linearGradient>
+    <linearGradient id="cardGlow" x1="110" y1="108" x2="402" y2="404" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" />
+      <stop offset="100%" stop-color="#ECFDF5" />
+    </linearGradient>
+  </defs>
+  <rect x="28" y="28" width="456" height="456" rx="112" fill="url(#dmplanGrad)" />
+  <rect x="142" y="104" width="262" height="292" rx="34" transform="rotate(7 273 250)" fill="#FFFFFF" fill-opacity="0.24" />
+  <rect x="108" y="114" width="284" height="292" rx="34" fill="url(#cardGlow)" />
+  <!-- 'D' -->
+  <path d="M138 202H184C217.137 202 242 227.52 242 262C242 296.48 217.137 322 184 322H138V202ZM166 227V297H183C201.225 297 214 282.225 214 262C214 241.775 201.225 227 183 227H166Z" fill="#0F766E" />
+  <!-- 'M' -->
+  <path d="M256 322V202H283L309 258L335 202H362V322H336V250L314 295H304L282 250V322H256Z" fill="#0F766E" />
+  <circle cx="352" cy="160" r="14" fill="#14B886" />
+</svg>
