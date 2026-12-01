@@ -109,16 +109,17 @@ export function computeDeckStats(
 
   // Aggregate daily limits across leaf/target decks
   const rootDeck = deckId ? db.decks.find((d) => d.id === deckId) : null;
+  const topDecks = db.decks.filter((d) => !d.parentId);
   const dailyNewLimit = rootDeck
     ? rootDeck.dailyNewLimit
-    : db.decks
-        .filter((d) => !d.parentId)
-        .reduce((acc, d) => acc + d.dailyNewLimit, 0) || 30;
+    : topDecks.length > 0
+    ? topDecks.reduce((acc, d) => acc + d.dailyNewLimit, 0)
+    : 30;
   const dailyReviewLimit = rootDeck
     ? rootDeck.dailyReviewLimit
-    : db.decks
-        .filter((d) => !d.parentId)
-        .reduce((acc, d) => acc + d.dailyReviewLimit, 0) || 200;
+    : topDecks.length > 0
+    ? topDecks.reduce((acc, d) => acc + d.dailyReviewLimit, 0)
+    : 200;
 
   const unseenCards = cards.filter((c) => c.fsrs.state === 'new' && !c.fsrs.mastered);
   const dueCards = cards.filter((c) => isCardDue(c.fsrs, now));

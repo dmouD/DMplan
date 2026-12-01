@@ -115,14 +115,34 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
   const [navDirection, setNavDirection] = useState<'forward' | 'back'>('forward');
   const [isClosing, setIsClosing] = useState(false);
+  const closingRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
   const stageRef = useRef<HTMLElement | null>(null);
 
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
+
   // Play a short exit animation before unmounting the overlay
-  const closeWithAnimation = useCallback(() => {
-    if (isClosing) return;
-    setIsClosing(true);
-    window.setTimeout(onClose, 190);
-  }, [isClosing, onClose]);
+  const closeWithAnimation = useCallback(
+    (recordFocus = false) => {
+      if (closingRef.current) return;
+      closingRef.current = true;
+      if (recordFocus) {
+        const elapsed = sessionSecondsRef.current;
+        if (elapsed >= 60) {
+          onRecordFocusMinutes(Math.round(elapsed / 60));
+        }
+      }
+      setIsClosing(true);
+      closeTimerRef.current = window.setTimeout(onClose, 190);
+    },
+    [onClose, onRecordFocusMinutes]
+  );
 
   // Each new card starts at the top of the stage
   useEffect(() => {
@@ -315,11 +335,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        const elapsed = sessionSecondsRef.current;
-        if (elapsed >= 60) {
-          onRecordFocusMinutes(Math.round(elapsed / 60));
-        }
-        closeWithAnimation();
+        closeWithAnimation(true);
         return;
       }
 
@@ -356,14 +372,10 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     handleRate,
     handleUndo,
     closeWithAnimation,
-    onRecordFocusMinutes,
   ]);
 
   const handleCloseWithFocusSave = () => {
-    if (sessionSeconds >= 60) {
-      onRecordFocusMinutes(Math.round(sessionSeconds / 60));
-    }
-    closeWithAnimation();
+    closeWithAnimation(true);
   };
 
   const handleTextMouseUp = () => {

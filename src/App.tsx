@@ -1017,6 +1017,8 @@ export const App: React.FC = () => {
                     return;
                   }
                   setDb(parsed);
+                  setSelectedDeckId(null);
+                  setReaderDocId(null);
                   showToast('已成功从全量备份恢复所有学习数据！');
                 } catch {
                   showToast('JSON 解析失败，请选择有效的 .dmplan.json 备份');

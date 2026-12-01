@@ -7,6 +7,7 @@ import { StudySessionModal } from '../src/components/StudySessionModal';
 import { PlannerFocusView } from '../src/components/PlannerFocusView';
 import { SettingsDataView } from '../src/components/SettingsDataView';
 import { CardEditorStudio } from '../src/components/CardEditorStudio';
+import { DecksView } from '../src/components/DecksView';
 import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
 import { createInitialFSRSState } from '../src/core/fsrs';
 import type { DMplanDesktopAPI, StudyCard } from '../src/types/models';
@@ -418,5 +419,273 @@ describe('DMplan End-to-End UI Integration', () => {
 
     expect(recordSpy).toHaveBeenCalledTimes(1);
     vi.useRealTimers();
+  });
+
+  it('restores legacy/partial JSON backups via Settings without crashing and shows success toast', async () => {
+    const legacyBackup = JSON.stringify({
+      schemaVersion: 1,
+      decks: [
+        {
+          id: 'd_legacy',
+          name: 'Legacy Backup Deck',
+          parentId: null,
+          description: 'Restored',
+          icon: 'Layers',
+          accentColor: '#14B886',
+          dailyNewLimit: 20,
+          dailyReviewLimit: 120,
+          desiredRetention: 0.9,
+          createdAt: '2026-12-01T00:00:00Z',
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+      ],
+      cards: [],
+    });
+    const partialBackup = JSON.stringify({
+      decks: [],
+      cards: [],
+      settings: {},
+    });
+
+    const importMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        canceled: false,
+        files: [{ name: 'legacy.json', path: 'C:\\legacy.json', content: legacyBackup }],
+      })
+      .mockResolvedValueOnce({
+        canceled: false,
+        files: [{ name: 'partial.json', path: 'C:\\partial.json', content: partialBackup }],
+      });
+
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.0.2',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => null),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async () => ({ canceled: true })),
+      importFile: importMock,
+    };
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    const settingsNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+    ).find((b) => b.textContent?.includes('数据与设置'));
+    await act(async () => {
+      settingsNav!.click();
+    });
+
+    const restoreBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('从备份文件恢复')
+    );
+    expect(restoreBtn).toBeTruthy();
+
+    // 1. Restore legacy backup missing documents/reviewLogs/tasks/focusSessions/settings
+    await act(async () => {
+      restoreBtn!.click();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('已成功从全量备份恢复所有学习数据！');
+    expect(container.textContent).toContain('Legacy Backup Deck');
+
+    // 2. Restore partial backup with settings: {}
+    await act(async () => {
+      restoreBtn!.click();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('已成功从全量备份恢复所有学习数据！');
+  });
+
+  it('records StudySessionModal focus minutes at most once on rapid double-click or double-Escape', async () => {
+    vi.useFakeTimers();
+    const recordFocusSpy = vi.fn();
+    const closeSpy = vi.fn();
+    const db = createEmptyDatabase();
+
+    await act(async () => {
+      root.render(
+        <StudySessionModal
+          db={db}
+          initialQueue={[]}
+          mode="smart"
+          deckTitle="Empty Deck"
+          onRateCard={() => {
+            throw new Error('unexpected');
+          }}
+          onUndoLastRating={() => {}}
+          onToggleStar={() => {}}
+          onMasterCard={() => {}}
+          onQuickExtractCard={() => {}}
+          onRecordFocusMinutes={recordFocusSpy}
+          onClose={closeSpy}
+        />
+      );
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(65_000);
+    });
+
+    const finishBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('完成并返回看板')
+    );
+    expect(finishBtn).toBeTruthy();
+
+    await act(async () => {
+      finishBtn!.click();
+      finishBtn!.click();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(recordFocusSpy).toHaveBeenCalledTimes(1);
+    expect(recordFocusSpy).toHaveBeenCalledWith(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(220);
+    });
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+
+    // Also test double Escape when a card is active
+    const now = new Date('2026-12-01T10:00:00Z');
+    const seed = createSeedDatabase(now);
+    const recordEscSpy = vi.fn();
+    const closeEscSpy = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <StudySessionModal
+          key="esc-session"
+          db={seed}
+          initialQueue={[seed.cards[0]]}
+          mode="smart"
+          deckTitle="Active Deck"
+          onRateCard={(card) => ({
+            updatedCard: card,
+            logId: 'log_esc',
+            sameDayConsolidations: 0,
+          })}
+          onUndoLastRating={() => {}}
+          onToggleStar={() => {}}
+          onMasterCard={() => {}}
+          onQuickExtractCard={() => {}}
+          onRecordFocusMinutes={recordEscSpy}
+          onClose={closeEscSpy}
+        />
+      );
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(125_000);
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      vi.advanceTimersByTime(50);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(recordEscSpy).toHaveBeenCalledTimes(1);
+    expect(recordEscSpy).toHaveBeenCalledWith(2);
+
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(closeEscSpy).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it('renders depth>=2 grandchild decks and includes child decks in DecksView parent <select>', async () => {
+    const nowIso = '2026-12-01T10:00:00Z';
+    const db = createEmptyDatabase();
+    db.decks = [
+      {
+        id: 'd_root',
+        name: 'Root Deck',
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_child',
+        name: 'Child Deck',
+        parentId: 'd_root',
+        description: '',
+        icon: 'Layers',
+        accentColor: '#10B981',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_grandchild',
+        name: 'Grandchild Deck',
+        parentId: 'd_child',
+        description: '',
+        icon: 'Layers',
+        accentColor: '#3B82F6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    const onCreateDeck = vi.fn();
+    await act(async () => {
+      root.render(
+        <DecksView
+          db={db}
+          selectedDeckId="d_child"
+          onSelectDeck={() => {}}
+          onStartSession={() => {}}
+          onCreateDeck={onCreateDeck}
+          onUpdateDeck={() => {}}
+          onDeleteDeck={() => {}}
+          onEditCard={() => {}}
+          onNewCard={() => {}}
+          onToggleStarCard={() => {}}
+          onToggleMasterCard={() => {}}
+          onToggleSuspendCard={() => {}}
+          onDeleteCard={() => {}}
+          onExportDeck={() => {}}
+        />
+      );
+    });
+
+    expect(container.textContent).toContain('Grandchild Deck');
+
+    const newDeckBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('新建牌组/子章节')
+    );
+    expect(newDeckBtn).toBeTruthy();
+    await act(async () => {
+      newDeckBtn!.click();
+    });
+
+    const parentSelect = Array.from(
+      container.querySelectorAll<HTMLSelectElement>('select')
+    ).find((s) => Array.from(s.options).some((o) => o.value === 'd_child'));
+    expect(parentSelect).toBeTruthy();
+    expect(parentSelect!.value).toBe('d_child');
   });
 });

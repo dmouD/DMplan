@@ -20,6 +20,7 @@ import {
   exportDeckToTSV,
   parseDelimitedCards,
   parseMarkdownToStudyPack,
+  validateImportedDatabase,
 } from '../src/core/importer';
 import {
   buildDeckTree,
@@ -37,6 +38,7 @@ import {
   initMyGoBridge,
   loadDMplanDatabase,
   loadDMplanDatabaseWithStatus,
+  migrateDatabaseIfNeeded,
   saveDMplanDatabase,
 } from '../src/core/storage';
 import type { DMplanDesktopAPI } from '../src/types/models';
@@ -125,6 +127,41 @@ describe('Rich Markdown + KaTeX + Cloze Pipeline', () => {
     const revealed = renderRichMarkdown(mathClozeMd, { revealAllCloze: true });
     expect(revealed.html).not.toContain('has-masked-cloze');
     expect(revealed.html).not.toContain('c1::');
+  });
+
+  it('preserves cloze answers containing balanced braces ending in } with or without hints', () => {
+    const cases = [
+      '{{c1::\\frac{1}{2}}}',
+      '{{c1::\\frac{1}{2}::分式}}',
+      '{{c1::a{b}}}',
+    ];
+    expect(extractClozeItems(cases[0])[0]).toMatchObject({
+      groupIndex: 1,
+      answer: '\\frac{1}{2}',
+      hint: undefined,
+    });
+    expect(extractClozeItems(cases[1])[0]).toMatchObject({
+      groupIndex: 1,
+      answer: '\\frac{1}{2}',
+      hint: '分式',
+    });
+    expect(extractClozeItems(cases[2])[0]).toMatchObject({
+      groupIndex: 1,
+      answer: 'a{b}',
+      hint: undefined,
+    });
+
+    const mathRes = renderRichMarkdown('$$\\frac{1}{2} = {{c1::\\frac{1}{2}}}$$', {
+      revealAllCloze: true,
+    });
+    expect(mathRes.clozes).toHaveLength(1);
+    expect(mathRes.clozes[0].answer).toBe('\\frac{1}{2}');
+    expect(mathRes.html).not.toContain('katex-error');
+
+    const multi = extractClozeItems('{{c1::\\frac{1}{2}}} + {{c2::\\frac{3}{4}::第二项}}');
+    expect(multi).toHaveLength(2);
+    expect(multi[0].answer).toBe('\\frac{1}{2}');
+    expect(multi[1]).toMatchObject({ answer: '\\frac{3}{4}', hint: '第二项' });
   });
 });
 
@@ -548,5 +585,127 @@ describe('Adversarial Analytics & FSRS Edge Cases', () => {
     };
     const result = postponeCardDue(invalidState, 3);
     expect(result).toEqual(invalidState);
+  });
+
+  it('migrates legacy/partial JSON backups in validateImportedDatabase and migrateDatabaseIfNeeded', () => {
+    expect(validateImportedDatabase(null)).toBeNull();
+    expect(validateImportedDatabase([])).toBeNull();
+    expect(validateImportedDatabase([{ decks: [], cards: [] }])).toBeNull();
+    expect(validateImportedDatabase({})).toBeNull();
+
+    const legacy = validateImportedDatabase({
+      schemaVersion: 1,
+      decks: [
+        {
+          id: 'd1',
+          name: 'Legacy',
+          parentId: null,
+          description: '',
+          icon: 'Layers',
+          accentColor: '#14B886',
+          dailyNewLimit: 20,
+          dailyReviewLimit: 120,
+          desiredRetention: 0.9,
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+      cards: [],
+    });
+    expect(legacy).not.toBeNull();
+    expect(legacy!.documents).toEqual([]);
+    expect(legacy!.reviewLogs).toEqual([]);
+    expect(legacy!.tasks).toEqual([]);
+    expect(legacy!.focusSessions).toEqual([]);
+    expect(legacy!.settings.theme).toBe('light');
+    expect(legacy!.settings.schedulerAlgorithm).toBe('ssp-mmc');
+
+    const partialSettings = validateImportedDatabase({
+      decks: [],
+      cards: [],
+      settings: {},
+    });
+    expect(partialSettings).not.toBeNull();
+    expect(partialSettings!.schemaVersion).toBe(1);
+    expect(partialSettings!.settings).toEqual({
+      theme: 'light',
+      fontScale: 'normal',
+      readerWidth: 'standard',
+      schedulerAlgorithm: 'ssp-mmc',
+      autoStartFocusOnStudy: true,
+      focusDurationMinutes: 25,
+      showKeyboardHints: true,
+      vacationPostponeDays: 0,
+    });
+
+    const malformedFields = migrateDatabaseIfNeeded({
+      decks: [],
+      cards: [],
+      documents: null as unknown as [],
+      reviewLogs: 'bad' as unknown as [],
+      tasks: {} as unknown as [],
+      focusSessions: 123 as unknown as [],
+      settings: [] as unknown as ReturnType<typeof createEmptyDatabase>['settings'],
+    });
+    expect(malformedFields.documents).toEqual([]);
+    expect(malformedFields.reviewLogs).toEqual([]);
+    expect(malformedFields.tasks).toEqual([]);
+    expect(malformedFields.focusSessions).toEqual([]);
+    expect(malformedFields.settings.theme).toBe('light');
+  });
+
+  it('respects explicit dailyNewLimit=0 and dailyReviewLimit=0 in computeDeckStats for all decks', () => {
+    const now = new Date('2026-12-01T10:00:00Z');
+    const db = createEmptyDatabase();
+    db.decks.push({
+      id: 'd_zero',
+      name: 'Zero Quota',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 0,
+      dailyReviewLimit: 0,
+      desiredRetention: 0.9,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+    const pastDue = new Date(now.getTime() - 86_400_000).toISOString();
+    db.cards.push(
+      {
+        id: 'c_new',
+        deckId: 'd_zero',
+        cardType: 'basic',
+        front: 'New Q',
+        back: 'New A',
+        tags: [],
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        fsrs: createInitialFSRSState(now),
+      },
+      {
+        id: 'c_due',
+        deckId: 'd_zero',
+        cardType: 'basic',
+        front: 'Due Q',
+        back: 'Due A',
+        tags: [],
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'review',
+          stability: 5,
+          difficulty: 5,
+          due: pastDue,
+          lastReview: pastDue,
+        },
+      }
+    );
+
+    const allStats = computeDeckStats(db, null, now);
+    expect(allStats.newAvailableCount).toBe(0);
+    expect(allStats.dueCount).toBe(0);
+    expect(buildStudyQueue(db, null, 'smart', now)).toEqual([]);
   });
 });

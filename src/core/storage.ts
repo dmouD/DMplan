@@ -156,24 +156,64 @@ export async function saveDMplanDatabase(db: DMplanDatabase): Promise<void> {
   }
 }
 
-function migrateDatabaseIfNeeded(db: DMplanDatabase): DMplanDatabase {
+export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanDatabase {
+  const rawSettings: Partial<DMplanDatabase['settings']> =
+    db.settings && typeof db.settings === 'object' && !Array.isArray(db.settings)
+      ? db.settings
+      : {};
   return {
-    schemaVersion: db.schemaVersion || 1,
-    decks: db.decks || [],
-    cards: db.cards || [],
-    documents: db.documents || [],
-    reviewLogs: db.reviewLogs || [],
-    tasks: db.tasks || [],
-    focusSessions: db.focusSessions || [],
+    schemaVersion:
+      typeof db.schemaVersion === 'number' &&
+      Number.isFinite(db.schemaVersion) &&
+      db.schemaVersion > 0
+        ? db.schemaVersion
+        : 1,
+    decks: Array.isArray(db.decks) ? db.decks || [] : [],
+    cards: Array.isArray(db.cards) ? db.cards || [] : [],
+    documents: Array.isArray(db.documents) ? db.documents || [] : [],
+    reviewLogs: Array.isArray(db.reviewLogs) ? db.reviewLogs || [] : [],
+    tasks: Array.isArray(db.tasks) ? db.tasks || [] : [],
+    focusSessions: Array.isArray(db.focusSessions) ? db.focusSessions || [] : [],
     settings: {
-      theme: db.settings?.theme || 'light',
-      fontScale: db.settings?.fontScale || 'normal',
-      readerWidth: db.settings?.readerWidth || 'standard',
-      schedulerAlgorithm: db.settings?.schedulerAlgorithm || 'ssp-mmc',
-      autoStartFocusOnStudy: db.settings?.autoStartFocusOnStudy ?? true,
-      focusDurationMinutes: db.settings?.focusDurationMinutes || 25,
-      showKeyboardHints: db.settings?.showKeyboardHints ?? true,
-      vacationPostponeDays: db.settings?.vacationPostponeDays || 0,
+      theme:
+        rawSettings.theme === 'dark' || rawSettings.theme === 'light'
+          ? rawSettings.theme
+          : 'light',
+      fontScale:
+        rawSettings.fontScale === 'compact' ||
+        rawSettings.fontScale === 'normal' ||
+        rawSettings.fontScale === 'comfortable'
+          ? rawSettings.fontScale
+          : 'normal',
+      readerWidth:
+        rawSettings.readerWidth === 'standard' || rawSettings.readerWidth === 'wide'
+          ? rawSettings.readerWidth
+          : 'standard',
+      schedulerAlgorithm:
+        rawSettings.schedulerAlgorithm === 'ssp-mmc' ||
+        rawSettings.schedulerAlgorithm === 'fsrs'
+          ? rawSettings.schedulerAlgorithm
+          : 'ssp-mmc',
+      autoStartFocusOnStudy:
+        typeof rawSettings.autoStartFocusOnStudy === 'boolean'
+          ? rawSettings.autoStartFocusOnStudy
+          : true,
+      focusDurationMinutes:
+        typeof rawSettings.focusDurationMinutes === 'number' &&
+        Number.isFinite(rawSettings.focusDurationMinutes) &&
+        rawSettings.focusDurationMinutes > 0
+          ? rawSettings.focusDurationMinutes
+          : 25,
+      showKeyboardHints:
+        typeof rawSettings.showKeyboardHints === 'boolean'
+          ? rawSettings.showKeyboardHints
+          : true,
+      vacationPostponeDays:
+        typeof rawSettings.vacationPostponeDays === 'number' &&
+        Number.isFinite(rawSettings.vacationPostponeDays) &&
+        rawSettings.vacationPostponeDays >= 0
+          ? rawSettings.vacationPostponeDays
+          : 0,
     },
   };
 }
