@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   Database,
   Download,
@@ -14,28 +14,45 @@ import {
   PlatformInfo,
   SchedulerAlgorithm,
 } from '../types/models';
+import { getDesktopAPI, hasDesktopAPI } from '../core/storage';
 
 interface SettingsDataViewProps {
   db: DMplanDatabase;
+  theme?: 'light' | 'dark';
   platformInfo: PlatformInfo | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onExportFullBackup: () => void;
   onImportFullBackup: (jsonText: string) => void;
   onResetToSeed: () => void;
   onClearAllData: () => void;
+  onNotifyError?: (message: string) => void;
 }
 
 export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
   db,
+  theme,
   platformInfo,
   onUpdateSettings,
   onExportFullBackup,
   onImportFullBackup,
   onResetToSeed,
   onClearAllData,
+  onNotifyError,
 }) => {
+  const effectiveTheme = theme ?? db.settings.theme;
+  const [inlineError, setInlineError] = useState<string | null>(null);
+
+  const reportError = (msg: string) => {
+    if (onNotifyError) {
+      onNotifyError(msg);
+    } else {
+      setInlineError(msg);
+    }
+  };
+
   const handlePickBackupWeb = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
@@ -47,14 +64,32 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
   };
 
   const handleImportBackupSystem = async () => {
-    if (window.dmplanAPI) {
-      const res = await window.dmplanAPI.importFile({
+    const desktopAPI = getDesktopAPI();
+    if (!desktopAPI) return;
+    setInlineError(null);
+    try {
+      const res = await desktopAPI.importFile({
         title: '导入 DMplan 全量备份 (.json)',
         filters: [{ name: 'DMplan JSON Backup', extensions: ['json'] }],
       });
       if (!res.canceled && res.files[0]) {
         onImportFullBackup(res.files[0].content);
       }
+    } catch (err) {
+      console.error('[DMplan] Import backup failed:', err);
+      reportError('导入备份文件失败，请检查文件权限或编码');
+    }
+  };
+
+  const handleOpenDataFolder = async () => {
+    const desktopAPI = getDesktopAPI();
+    if (!desktopAPI) return;
+    setInlineError(null);
+    try {
+      await desktopAPI.openDataFolder();
+    } catch (err) {
+      console.error('[DMplan] Open data folder failed:', err);
+      reportError('打开本地数据目录失败，请检查系统文件管理器权限');
     }
   };
 
@@ -79,7 +114,7 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
             </div>
             <select
               className="select-field"
-              value={db.settings.theme}
+              value={effectiveTheme}
               onChange={(e) =>
                 onUpdateSettings({ theme: e.target.value as 'light' | 'dark' })
               }
@@ -203,17 +238,34 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
             </div>
           </div>
 
-          {window.dmplanAPI && (
+          {hasDesktopAPI() && (
             <button
               type="button"
               className="btn"
-              onClick={() => window.dmplanAPI?.openDataFolder()}
+              onClick={handleOpenDataFolder}
             >
               <FolderOpen size={15} />
               <span>打开本地数据目录</span>
             </button>
           )}
         </div>
+
+        {inlineError && (
+          <div
+            role="alert"
+            style={{
+              marginBottom: 14,
+              padding: '10px 14px',
+              borderRadius: 10,
+              background: 'var(--rate-again-soft, rgba(244,63,94,0.12))',
+              color: 'var(--rate-again, #e11d48)',
+              fontSize: 13,
+              fontWeight: 600,
+            }}
+          >
+            {inlineError}
+          </div>
+        )}
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
           <button
@@ -225,7 +277,7 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
             <span>导出全量备份 (.dmplan.json)</span>
           </button>
 
-          {window.dmplanAPI ? (
+          {hasDesktopAPI() ? (
             <button
               type="button"
               className="btn"

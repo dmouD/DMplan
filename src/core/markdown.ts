@@ -45,22 +45,121 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+interface ParsedClozeMatch {
+  groupIndex: number;
+  answer: string;
+  hint?: string;
+}
+
+function isEscapedAt(str: string, idx: number): boolean {
+  let backslashes = 0;
+  for (let i = idx - 1; i >= 0 && str[i] === '\\'; i--) {
+    backslashes += 1;
+  }
+  return backslashes % 2 === 1;
+}
+
+function replaceClozeTokens(
+  source: string,
+  replacer: (match: ParsedClozeMatch) => string
+): string {
+  let out = '';
+  let cursor = 0;
+
+  while (cursor < source.length) {
+    const start = source.indexOf('{{', cursor);
+    if (start === -1) {
+      out += source.slice(cursor);
+      break;
+    }
+
+    out += source.slice(cursor, start);
+
+    const afterOpen = source.slice(start + 2);
+    const prefixMatch = /^c(\d+)::/.exec(afterOpen);
+    const groupIndex = prefixMatch ? parseInt(prefixMatch[1], 10) : 1;
+    const bodyStart = start + 2 + (prefixMatch ? prefixMatch[0].length : 0);
+
+    let i = bodyStart;
+    let braceDepth = 0;
+    let lastTopLevelSep = -1;
+    let closeEnd = -1;
+
+    while (i < source.length) {
+      const ch = source[i];
+      if (!isEscapedAt(source, i)) {
+        if (ch === '{') {
+          braceDepth += 1;
+          i += 1;
+          continue;
+        }
+        if (ch === '}') {
+          if (braceDepth > 0) {
+            braceDepth -= 1;
+            i += 1;
+            continue;
+          }
+          if (source[i + 1] === '}') {
+            closeEnd = i + 2;
+            break;
+          }
+        }
+        if (braceDepth === 0 && ch === ':' && source[i + 1] === ':') {
+          lastTopLevelSep = i;
+          i += 2;
+          continue;
+        }
+      }
+      i += 1;
+    }
+
+    if (closeEnd === -1) {
+      out += '{{';
+      cursor = start + 2;
+      continue;
+    }
+
+    const closeStart = closeEnd - 2;
+    const ansRaw =
+      lastTopLevelSep !== -1
+        ? source.slice(bodyStart, lastTopLevelSep)
+        : source.slice(bodyStart, closeStart);
+    const hintRaw =
+      lastTopLevelSep !== -1
+        ? source.slice(lastTopLevelSep + 2, closeStart)
+        : undefined;
+
+    if (!ansRaw) {
+      out += source.slice(start, closeEnd);
+      cursor = closeEnd;
+      continue;
+    }
+
+    out += replacer({
+      groupIndex,
+      answer: ansRaw.trim(),
+      hint: hintRaw !== undefined && hintRaw.trim() !== '' ? hintRaw.trim() : undefined,
+    });
+    cursor = closeEnd;
+  }
+
+  return out;
+}
+
 /** Extract all cloze tokens from source text without full HTML render. */
 export function extractClozeItems(source: string): ClozeTokenInfo[] {
   const items: ClozeTokenInfo[] = [];
-  const regex = /\{\{(?:c(\d+)::)?([\s\S]+?)(?:::([^}]+))?\}\}/g;
-  let match: RegExpExecArray | null;
   let seq = 0;
-  while ((match = regex.exec(source)) !== null) {
-    const groupIndex = match[1] ? parseInt(match[1], 10) : 1;
+  replaceClozeTokens(source, ({ groupIndex, answer, hint }) => {
     items.push({
       key: `c${groupIndex}-${seq}`,
       groupIndex,
-      answer: match[2].trim(),
-      hint: match[3]?.trim(),
+      answer,
+      hint,
     });
     seq += 1;
-  }
+    return '';
+  });
   return items;
 }
 
@@ -122,28 +221,22 @@ export function renderRichMarkdown(
     );
 
     // Support {{c1::formula::hint}} written directly inside $...$ or $$...$$ math blocks!
-    const processedTex = tex.replace(
-      /\{\{(?:c(\d+)::)?([\s\S]+?)(?:::([^}]+))?\}\}/g,
-      (_m, grpStr: string | undefined, ansRaw: string, hintRaw: string | undefined) => {
-        const groupIndex = grpStr ? parseInt(grpStr, 10) : 1;
-        const key = `c${groupIndex}-${clozeSeq}`;
-        clozeSeq += 1;
-        const answer = ansRaw.trim();
-        const hint = hintRaw?.trim();
-        clozes.push({ key, groupIndex, answer, hint });
+    const processedTex = replaceClozeTokens(tex, ({ groupIndex, answer, hint }) => {
+      const key = `c${groupIndex}-${clozeSeq}`;
+      clozeSeq += 1;
+      clozes.push({ key, groupIndex, answer, hint });
 
-        const isRevealed =
-          Boolean(options.revealAllCloze) ||
-          Boolean(options.revealedClozeKeys?.has(key));
+      const isRevealed =
+        Boolean(options.revealAllCloze) ||
+        Boolean(options.revealedClozeKeys?.has(key));
 
-        if (isRevealed) {
-          return `{\\color{#14b886}\\underline{${answer}}}`;
-        }
-        if (!firstMaskedKey) firstMaskedKey = key;
-        const safeHint = (hint || '填空').replace(/[{}\\$&#^_%~]/g, '');
-        return `\\boxed{\\color{#14b886}\\text{[ ${safeHint} ]}}`;
+      if (isRevealed) {
+        return `{\\color{#14b886}\\underline{${answer}}}`;
       }
-    );
+      if (!firstMaskedKey) firstMaskedKey = key;
+      const safeHint = (hint || '填空').replace(/[{}\\$&#^_%~]/g, '');
+      return `\\boxed{\\color{#14b886}\\text{[ ${safeHint} ]}}`;
+    });
 
     try {
       const rendered = katex.renderToString(processedTex.trim(), {
@@ -178,41 +271,35 @@ export function renderRichMarkdown(
   );
 
   // 4. Parse Cloze deletions {{c1::answer::hint}} or {{answer}} outside math blocks
-  working = working.replace(
-    /\{\{(?:c(\d+)::)?([\s\S]+?)(?:::([^}]+))?\}\}/g,
-    (_m, grpStr: string | undefined, ansRaw: string, hintRaw: string | undefined) => {
-      const groupIndex = grpStr ? parseInt(grpStr, 10) : 1;
-      const key = `c${groupIndex}-${clozeSeq}`;
-      clozeSeq += 1;
-      const answer = ansRaw.trim();
-      const hint = hintRaw?.trim();
-      clozes.push({ key, groupIndex, answer, hint });
+  working = replaceClozeTokens(working, ({ groupIndex, answer, hint }) => {
+    const key = `c${groupIndex}-${clozeSeq}`;
+    clozeSeq += 1;
+    clozes.push({ key, groupIndex, answer, hint });
 
-      const isRevealed =
-        Boolean(options.revealAllCloze) ||
-        Boolean(options.revealedClozeKeys?.has(key));
-      const isFocusedGroup =
-        options.activeClozeGroup == null || options.activeClozeGroup === groupIndex;
+    const isRevealed =
+      Boolean(options.revealAllCloze) ||
+      Boolean(options.revealedClozeKeys?.has(key));
+    const isFocusedGroup =
+      options.activeClozeGroup == null || options.activeClozeGroup === groupIndex;
 
-      // Render basic inline markdown (bold/italic) inside cloze answer
-      const ansInline = marked.parseInline(answer) as string;
+    // Render basic inline markdown (bold/italic) inside cloze answer
+    const ansInline = marked.parseInline(answer) as string;
 
-      const idx = clozeVault.length;
-      if (isRevealed) {
-        clozeVault.push(
-          `<span class="dmplan-cloze is-revealed" data-cloze-key="${key}" data-cloze-group="${groupIndex}">${ansInline}</span>`
-        );
-      } else {
-        const placeholder = hint ? `[${escapeHtml(hint)}]` : '[ ··· ]';
-        clozeVault.push(
-          `<button type="button" class="dmplan-cloze is-masked ${
-            isFocusedGroup ? 'is-target' : ''
-          }" data-cloze-key="${key}" data-cloze-group="${groupIndex}" title="点击揭晓填空答案">${placeholder}</button>`
-        );
-      }
-      return `@@DMPLAN_CLOZE_${idx}@@`;
+    const idx = clozeVault.length;
+    if (isRevealed) {
+      clozeVault.push(
+        `<span class="dmplan-cloze is-revealed" data-cloze-key="${key}" data-cloze-group="${groupIndex}">${ansInline}</span>`
+      );
+    } else {
+      const placeholder = hint ? `[${escapeHtml(hint)}]` : '[ ··· ]';
+      clozeVault.push(
+        `<button type="button" class="dmplan-cloze is-masked ${
+          isFocusedGroup ? 'is-target' : ''
+        }" data-cloze-key="${key}" data-cloze-group="${groupIndex}" title="点击揭晓填空答案">${placeholder}</button>`
+      );
     }
-  );
+    return `@@DMPLAN_CLOZE_${idx}@@`;
+  });
 
   // 5. Transform GitHub-style Alerts (> [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION])
   working = working.replace(

@@ -181,26 +181,50 @@ export interface PlatformInfo {
   isElectron: boolean;
 }
 
+export interface FileFilter {
+  name: string;
+  extensions: string[];
+}
+
+export interface ExportFileOptions {
+  title?: string;
+  defaultName?: string;
+  content: string;
+  filters?: FileFilter[];
+}
+
+export interface ExportFileResult {
+  canceled: boolean;
+  filePath?: string;
+}
+
+export interface ImportFileOptions {
+  title?: string;
+  filters?: FileFilter[];
+}
+
+export interface ImportedFile {
+  name: string;
+  path: string;
+  content: string;
+}
+
+export interface ImportFileResult {
+  canceled: boolean;
+  files: ImportedFile[];
+}
+
+export interface DMplanDesktopAPI {
+  getPlatformInfo: () => Promise<PlatformInfo>;
+  loadDatabase: () => Promise<string | null>;
+  saveDatabase: (jsonString: string) => Promise<{ ok: boolean; path: string }>;
+  openDataFolder: () => Promise<string>;
+  exportFile: (options: ExportFileOptions) => Promise<ExportFileResult>;
+  importFile: (options?: ImportFileOptions | null) => Promise<ImportFileResult>;
+}
+
 declare global {
   interface Window {
-    dmplanAPI?: {
-      getPlatformInfo: () => Promise<PlatformInfo>;
-      loadDatabase: () => Promise<string | null>;
-      saveDatabase: (jsonString: string) => Promise<{ ok: boolean; path: string }>;
-      openDataFolder: () => Promise<string>;
-      exportFile: (options: {
-        title?: string;
-        defaultName?: string;
-        content: string;
-        filters?: { name: string; extensions: string[] }[];
-      }) => Promise<{ canceled: boolean; filePath?: string }>;
-      importFile: (options?: {
-        title?: string;
-        filters?: { name: string; extensions: string[] }[];
-      }) => Promise<{
-        canceled: boolean;
-        files: { name: string; path: string; content: string }[];
-      }>;
-    };
+    dmplanAPI?: DMplanDesktopAPI;
   }
 }

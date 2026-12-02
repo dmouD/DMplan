@@ -1,0 +1,379 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
+	"dmplan/internal/store"
+
+	"github.com/egoist/mygo"
+)
+
+func registerTempCleanup(t *testing.T, target string) {
+	t.Helper()
+	t.Cleanup(func() {
+		for i := 0; i < 20; i++ {
+			if err := os.RemoveAll(target); err == nil {
+				return
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+	})
+}
+
+type mockDialog struct {
+	openFn func(ctx context.Context, opts mygo.OpenDialogOptions) ([]string, error)
+	saveFn func(ctx context.Context, opts mygo.SaveDialogOptions) (string, error)
+}
+
+func (m mockDialog) Open(ctx context.Context, opts mygo.OpenDialogOptions) ([]string, error) {
+	if m.openFn == nil {
+		return nil, nil
+	}
+	return m.openFn(ctx, opts)
+}
+
+func (m mockDialog) Save(ctx context.Context, opts mygo.SaveDialogOptions) (string, error) {
+	if m.saveFn == nil {
+		return "", nil
+	}
+	return m.saveFn(ctx, opts)
+}
+
+func newTestStore(t *testing.T) *store.Store {
+	t.Helper()
+	base := filepath.Join(t.TempDir(), "DMplan")
+	registerTempCleanup(t, base)
+	st, err := store.New(store.Config{BaseDir: base})
+	if err != nil {
+		t.Fatalf("store.New() error: %v", err)
+	}
+	return st
+}
+
+func TestGetPlatformInfo_MappingsAndJSONTags(t *testing.T) {
+	cases := []struct {
+		goos         string
+		goarch       string
+		wantPlatform string
+		wantArch     string
+	}{
+		{"windows", "amd64", "win32", "x64"},
+		{"windows", "386", "win32", "ia32"},
+		{"linux", "amd64", "linux", "x64"},
+		{"darwin", "arm64", "darwin", "arm64"},
+	}
+
+	for _, tc := range cases {
+		st := newTestStore(t)
+		api, err := NewDMplanAPI(Config{
+			Store:      st,
+			Dialog:     mockDialog{},
+			OpenFolder: func(string) error { return nil },
+			GOOS:       tc.goos,
+			GOARCH:     tc.goarch,
+		})
+		if err != nil {
+			t.Fatalf("NewDMplanAPI() error: %v", err)
+		}
+
+		info := api.GetPlatformInfo()
+		if info.Platform != tc.wantPlatform {
+			t.Fatalf("Platform(%s) = %q, want %q", tc.goos, info.Platform, tc.wantPlatform)
+		}
+		if info.Arch != tc.wantArch {
+			t.Fatalf("Arch(%s) = %q, want %q", tc.goarch, info.Arch, tc.wantArch)
+		}
+		if info.UserDataPath != st.BaseDir() {
+			t.Fatalf("UserDataPath = %q, want %q", info.UserDataPath, st.BaseDir())
+		}
+		if info.StoreFilePath != st.FilePath() {
+			t.Fatalf("StoreFilePath = %q, want %q", info.StoreFilePath, st.FilePath())
+		}
+		if info.AppVersion != "1.0.2" {
+			t.Fatalf("AppVersion = %q, want 1.0.2", info.AppVersion)
+		}
+		if info.IsElectron {
+			t.Fatal("IsElectron = true, want false")
+		}
+
+		raw, err := json.Marshal(info)
+		if err != nil {
+			t.Fatalf("json.Marshal(PlatformInfo) error: %v", err)
+		}
+		var decoded map[string]any
+		if err := json.Unmarshal(raw, &decoded); err != nil {
+			t.Fatalf("json.Unmarshal error: %v", err)
+		}
+		for _, key := range []string{"platform", "arch", "userDataPath", "storeFilePath", "appVersion", "isElectron"} {
+			if _, ok := decoded[key]; !ok {
+				t.Fatalf("missing JSON key %q in %s", key, string(raw))
+			}
+		}
+	}
+}
+
+func TestLoadAndSaveDatabase(t *testing.T) {
+	st := newTestStore(t)
+	api, err := NewDMplanAPI(Config{
+		Store:      st,
+		Dialog:     mockDialog{},
+		OpenFolder: func(string) error { return nil },
+	})
+	if err != nil {
+		t.Fatalf("NewDMplanAPI() error: %v", err)
+	}
+
+	initial, err := api.LoadDatabase()
+	if err != nil {
+		t.Fatalf("initial LoadDatabase() error: %v", err)
+	}
+	if initial != nil {
+		t.Fatalf("initial LoadDatabase() = %q, want nil", *initial)
+	}
+
+	if _, err := api.SaveDatabase("{not-json"); err == nil {
+		t.Fatal("SaveDatabase with invalid JSON expected error, got nil")
+	}
+
+	payload := `{"schemaVersion":1,"decks":[{"id":"deck-1"}],"cards":[]}`
+	res, err := api.SaveDatabase(payload)
+	if err != nil {
+		t.Fatalf("SaveDatabase() error: %v", err)
+	}
+	if !res.Ok || res.Path != st.FilePath() {
+		t.Fatalf("SaveResult = %+v, want Ok=true Path=%q", res, st.FilePath())
+	}
+
+	loaded, err := api.LoadDatabase()
+	if err != nil {
+		t.Fatalf("LoadDatabase() error: %v", err)
+	}
+	if loaded == nil || *loaded != payload {
+		t.Fatalf("LoadDatabase() = %v, want %q", loaded, payload)
+	}
+}
+
+func TestOpenDataFolder(t *testing.T) {
+	nestedRoot := filepath.Join(t.TempDir(), "nested")
+	registerTempCleanup(t, nestedRoot)
+	base := filepath.Join(nestedRoot, "DMplan")
+	st, err := store.New(store.Config{BaseDir: base})
+	if err != nil {
+		t.Fatalf("store.New() error: %v", err)
+	}
+
+	var openedDir string
+	api, err := NewDMplanAPI(Config{
+		Store:  st,
+		Dialog: mockDialog{},
+		OpenFolder: func(path string) error {
+			openedDir = path
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDMplanAPI() error: %v", err)
+	}
+
+	got, err := api.OpenDataFolder()
+	if err != nil {
+		t.Fatalf("OpenDataFolder() error: %v", err)
+	}
+	if got != base || openedDir != base {
+		t.Fatalf("OpenDataFolder() = %q (opened %q), want %q", got, openedDir, base)
+	}
+	info, err := os.Stat(base)
+	if err != nil || !info.IsDir() {
+		t.Fatalf("expected directory %q to exist, stat=(%v, %v)", base, info, err)
+	}
+
+	// Propagates opener errors
+	wantErr := errors.New("opener failed")
+	apiErr, _ := NewDMplanAPI(Config{
+		Store:      st,
+		Dialog:     mockDialog{},
+		OpenFolder: func(string) error { return wantErr },
+	})
+	if _, err := apiErr.OpenDataFolder(); !errors.Is(err, wantErr) {
+		t.Fatalf("OpenDataFolder() error = %v, want %v", err, wantErr)
+	}
+}
+
+func TestExportFile_DefaultsCancelAndWrite(t *testing.T) {
+	st := newTestStore(t)
+	var capturedOpts mygo.SaveDialogOptions
+
+	// 1. Cancel case with defaults
+	apiCancel, err := NewDMplanAPI(Config{
+		Store:      st,
+		OpenFolder: func(string) error { return nil },
+		Dialog: mockDialog{
+			saveFn: func(_ context.Context, opts mygo.SaveDialogOptions) (string, error) {
+				capturedOpts = opts
+				return "", nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDMplanAPI() error: %v", err)
+	}
+
+	resCancel, err := apiCancel.ExportFile(context.Background(), ExportFileOptions{
+		Content: `{"hello":"world"}`,
+	})
+	if err != nil {
+		t.Fatalf("ExportFile(cancel) error: %v", err)
+	}
+	if !resCancel.Canceled || resCancel.FilePath != "" {
+		t.Fatalf("ExportFile(cancel) = %+v", resCancel)
+	}
+	if capturedOpts.Title != "导出 DMplan 数据" {
+		t.Fatalf("default Title = %q, want 导出 DMplan 数据", capturedOpts.Title)
+	}
+	if capturedOpts.DefaultPath != "dmplan-backup.json" {
+		t.Fatalf("default DefaultPath = %q, want dmplan-backup.json", capturedOpts.DefaultPath)
+	}
+	wantFilters := []mygo.FileFilter{{Name: "JSON / Markdown / CSV", Extensions: []string{"json", "md", "csv", "tsv"}}}
+	if !reflect.DeepEqual(capturedOpts.Filters, wantFilters) {
+		t.Fatalf("default Filters = %+v, want %+v", capturedOpts.Filters, wantFilters)
+	}
+
+	rawCancel, err := json.Marshal(resCancel)
+	if err != nil {
+		t.Fatalf("json.Marshal error: %v", err)
+	}
+	if string(rawCancel) != `{"canceled":true}` {
+		t.Fatalf("canceled JSON = %s, want {\"canceled\":true}", string(rawCancel))
+	}
+
+	// 2. Confirm write case with custom options
+	targetPath := filepath.Join(t.TempDir(), "custom-export.md")
+	apiSave, _ := NewDMplanAPI(Config{
+		Store:      st,
+		OpenFolder: func(string) error { return nil },
+		Dialog: mockDialog{
+			saveFn: func(_ context.Context, opts mygo.SaveDialogOptions) (string, error) {
+				capturedOpts = opts
+				return targetPath, nil
+			},
+		},
+	})
+	resSave, err := apiSave.ExportFile(context.Background(), ExportFileOptions{
+		Title:       "导出牌组",
+		DefaultName: "deck.md",
+		Content:     "# 数学公式\n\n$$E=mc^2$$\n",
+		Filters:     []FileFilter{{Name: "Markdown", Extensions: []string{"md"}}},
+	})
+	if err != nil {
+		t.Fatalf("ExportFile(save) error: %v", err)
+	}
+	if resSave.Canceled || resSave.FilePath != targetPath {
+		t.Fatalf("ExportFile(save) = %+v", resSave)
+	}
+	if capturedOpts.Title != "导出牌组" || capturedOpts.DefaultPath != "deck.md" {
+		t.Fatalf("custom SaveDialogOptions not forwarded: %+v", capturedOpts)
+	}
+	written, err := os.ReadFile(targetPath)
+	if err != nil {
+		t.Fatalf("ReadFile(%q) error: %v", targetPath, err)
+	}
+	if string(written) != "# 数学公式\n\n$$E=mc^2$$\n" {
+		t.Fatalf("exported content = %q", string(written))
+	}
+}
+
+func TestImportFile_NilOptsCancelAndMultiFileRead(t *testing.T) {
+	st := newTestStore(t)
+	var capturedOpts mygo.OpenDialogOptions
+
+	// 1. nil opts + cancel -> Files must marshal as [] not null
+	apiCancel, err := NewDMplanAPI(Config{
+		Store:      st,
+		OpenFolder: func(string) error { return nil },
+		Dialog: mockDialog{
+			openFn: func(_ context.Context, opts mygo.OpenDialogOptions) ([]string, error) {
+				capturedOpts = opts
+				return nil, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDMplanAPI() error: %v", err)
+	}
+
+	resCancel, err := apiCancel.ImportFile(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ImportFile(nil, cancel) error: %v", err)
+	}
+	if !resCancel.Canceled || resCancel.Files == nil || len(resCancel.Files) != 0 {
+		t.Fatalf("ImportFile(cancel) = %+v", resCancel)
+	}
+	if capturedOpts.Title != "导入学习资料或牌组" {
+		t.Fatalf("default Title = %q", capturedOpts.Title)
+	}
+	if !capturedOpts.Multiple {
+		t.Fatal("expected Multiple=true")
+	}
+	wantFilters := []mygo.FileFilter{{
+		Name:       "支持的学习文件 (.md, .json, .csv, .tsv, .txt)",
+		Extensions: []string{"md", "markdown", "json", "csv", "tsv", "txt"},
+	}}
+	if !reflect.DeepEqual(capturedOpts.Filters, wantFilters) {
+		t.Fatalf("default Filters = %+v, want %+v", capturedOpts.Filters, wantFilters)
+	}
+	rawCancel, err := json.Marshal(resCancel)
+	if err != nil {
+		t.Fatalf("json.Marshal error: %v", err)
+	}
+	if string(rawCancel) != `{"canceled":true,"files":[]}` {
+		t.Fatalf("canceled JSON = %s, want {\"canceled\":true,\"files\":[]}", string(rawCancel))
+	}
+
+	// 2. Multi-file read + custom filters
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "notes.md")
+	f2 := filepath.Join(dir, "cards.csv")
+	if err := os.WriteFile(f1, []byte("# 标题\n内容"), 0o644); err != nil {
+		t.Fatalf("write f1: %v", err)
+	}
+	if err := os.WriteFile(f2, []byte("front,back\na,b\n"), 0o644); err != nil {
+		t.Fatalf("write f2: %v", err)
+	}
+
+	apiImport, _ := NewDMplanAPI(Config{
+		Store:      st,
+		OpenFolder: func(string) error { return nil },
+		Dialog: mockDialog{
+			openFn: func(_ context.Context, opts mygo.OpenDialogOptions) ([]string, error) {
+				capturedOpts = opts
+				return []string{f1, f2}, nil
+			},
+		},
+	})
+	res, err := apiImport.ImportFile(context.Background(), &ImportFileOptions{
+		Title:   "选择牌组文件",
+		Filters: []FileFilter{{Name: "CSV", Extensions: []string{"csv"}}},
+	})
+	if err != nil {
+		t.Fatalf("ImportFile(multi) error: %v", err)
+	}
+	if res.Canceled || len(res.Files) != 2 {
+		t.Fatalf("ImportFile(multi) = %+v", res)
+	}
+	if capturedOpts.Title != "选择牌组文件" {
+		t.Fatalf("custom Title = %q", capturedOpts.Title)
+	}
+	if res.Files[0].Name != "notes.md" || res.Files[0].Path != f1 || res.Files[0].Content != "# 标题\n内容" {
+		t.Fatalf("Files[0] = %+v", res.Files[0])
+	}
+	if res.Files[1].Name != "cards.csv" || res.Files[1].Path != f2 || res.Files[1].Content != "front,back\na,b\n" {
+		t.Fatalf("Files[1] = %+v", res.Files[1])
+	}
+}

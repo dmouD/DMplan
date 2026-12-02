@@ -24,6 +24,7 @@ import {
   parseDelimitedCards,
   parseMarkdownToStudyPack,
 } from '../core/importer';
+import { getDesktopAPI, hasDesktopAPI } from '../core/storage';
 import { RichContent } from './RichContent';
 
 interface CardEditorStudioProps {
@@ -35,6 +36,7 @@ interface CardEditorStudioProps {
   onCancelEdit: () => void;
   onImportMarkdownPack: (doc: ReadingDocument, cards: StudyCard[]) => void;
   onImportBatchCards: (cards: StudyCard[]) => void;
+  onNotifyError?: (message: string) => void;
 }
 
 export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
@@ -46,8 +48,18 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
   onCancelEdit,
   onImportMarkdownPack,
   onImportBatchCards,
+  onNotifyError,
 }) => {
   const [subTab, setSubTab] = useState<'create' | 'import'>(initialSubTab);
+  const [inlineError, setInlineError] = useState<string | null>(null);
+
+  const reportError = (msg: string) => {
+    if (onNotifyError) {
+      onNotifyError(msg);
+    } else {
+      setInlineError(msg);
+    }
+  };
 
   // Card Editor State
   const [deckId, setDeckId] = useState<string>(
@@ -85,6 +97,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
   // Dragging occlusion rectangle state
   const imgWrapRef = useRef<HTMLDivElement | null>(null);
   const frontTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const prevEditingCardRef = useRef<StudyCard | null>(editingCard);
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragCurrent, setDragCurrent] = useState<{ x: number; y: number } | null>(
     null
@@ -118,8 +131,27 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
       if (editingCard.options) setOptions(editingCard.options);
       setImageDataUrl(editingCard.imageDataUrl || '');
       setMasks(editingCard.masks || []);
+    } else if (prevEditingCardRef.current) {
+      setDeckId(defaultDeckId || db.decks[0]?.id || '');
+      setCardType('basic');
+      setTitle('');
+      setFront('');
+      setBack('');
+      setMnemonic('');
+      setTagsInput('');
+      setCheckpointsInput('');
+      setOptions([
+        { id: 'opt_1', label: 'A', text: '', isCorrect: true },
+        { id: 'opt_2', label: 'B', text: '', isCorrect: false },
+        { id: 'opt_3', label: 'C', text: '', isCorrect: false },
+        { id: 'opt_4', label: 'D', text: '', isCorrect: false },
+      ]);
+      setImageDataUrl('');
+      setMasks([]);
+      setPreviewReveal(false);
     }
-  }, [editingCard]);
+    prevEditingCardRef.current = editingCard;
+  }, [editingCard, defaultDeckId, db.decks]);
 
   const insertAroundSelection = (prefix: string, suffix: string, fallback: string) => {
     const el = frontTextareaRef.current;
@@ -154,6 +186,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
@@ -284,8 +317,11 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
   ]);
 
   const handleOpenSystemFile = async () => {
-    if (window.dmplanAPI) {
-      const res = await window.dmplanAPI.importFile({
+    const desktopAPI = getDesktopAPI();
+    if (!desktopAPI) return;
+    setInlineError(null);
+    try {
+      const res = await desktopAPI.importFile({
         title: '选择 README.md / Markdown 教程或 CSV/TSV 词库',
       });
       if (!res.canceled && res.files.length > 0) {
@@ -298,11 +334,15 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
           setImportMode('markdown');
         }
       }
+    } catch (err) {
+      console.error('[DMplan] Import file failed:', err);
+      reportError('读取本地文件失败，请检查文件权限或 UTF-8 编码');
     }
   };
 
   const handleWebFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setImportFileName(file.name);
     if (/\.(csv|tsv)$/i.test(file.name)) setImportMode('tsv');
@@ -784,7 +824,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
             </div>
 
             <div style={{ display: 'flex', gap: 8 }}>
-              {window.dmplanAPI ? (
+              {hasDesktopAPI() ? (
                 <button
                   type="button"
                   className="btn btn-primary"
@@ -876,6 +916,22 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                 />
                 <span>自动识别 `- **术语**：定义` 生成「概念挖空闪卡」</span>
               </label>
+            </div>
+          )}
+
+          {inlineError && (
+            <div
+              role="alert"
+              style={{
+                padding: '10px 14px',
+                borderRadius: 10,
+                background: 'var(--rate-again-soft, rgba(244,63,94,0.12))',
+                color: 'var(--rate-again, #e11d48)',
+                fontSize: 13,
+                fontWeight: 600,
+              }}
+            >
+              {inlineError}
             </div>
           )}
 

@@ -31,18 +31,38 @@ export function buildDeckTree(decks: Deck[]): DeckNode[] {
   for (const d of decks) {
     map.set(d.id, { ...d, children: [], depth: 0 });
   }
+  const attachedParent = new Map<string, string>();
+  const createsCycle = (childId: string, parentId: string): boolean => {
+    if (childId === parentId) return true;
+    const visited = new Set<string>([childId]);
+    let curr: string | undefined = parentId;
+    while (curr !== undefined) {
+      if (visited.has(curr)) return true;
+      visited.add(curr);
+      curr = attachedParent.get(curr);
+    }
+    return false;
+  };
   const roots: DeckNode[] = [];
   for (const node of map.values()) {
-    if (node.parentId && map.has(node.parentId)) {
+    if (
+      node.parentId &&
+      map.has(node.parentId) &&
+      !createsCycle(node.id, node.parentId)
+    ) {
       const parent = map.get(node.parentId)!;
+      attachedParent.set(node.id, node.parentId);
       node.depth = parent.depth + 1;
       parent.children.push(node);
     } else {
       roots.push(node);
     }
   }
+  const visited = new Set<string>();
   const fixDepth = (nodes: DeckNode[], depth: number) => {
     for (const n of nodes) {
+      if (visited.has(n.id)) continue;
+      visited.add(n.id);
       n.depth = depth;
       fixDepth(n.children, depth + 1);
     }
@@ -89,16 +109,17 @@ export function computeDeckStats(
 
   // Aggregate daily limits across leaf/target decks
   const rootDeck = deckId ? db.decks.find((d) => d.id === deckId) : null;
+  const topDecks = db.decks.filter((d) => !d.parentId);
   const dailyNewLimit = rootDeck
     ? rootDeck.dailyNewLimit
-    : db.decks
-        .filter((d) => !d.parentId)
-        .reduce((acc, d) => acc + d.dailyNewLimit, 0) || 30;
+    : topDecks.length > 0
+    ? topDecks.reduce((acc, d) => acc + d.dailyNewLimit, 0)
+    : 30;
   const dailyReviewLimit = rootDeck
     ? rootDeck.dailyReviewLimit
-    : db.decks
-        .filter((d) => !d.parentId)
-        .reduce((acc, d) => acc + d.dailyReviewLimit, 0) || 200;
+    : topDecks.length > 0
+    ? topDecks.reduce((acc, d) => acc + d.dailyReviewLimit, 0)
+    : 200;
 
   const unseenCards = cards.filter((c) => c.fsrs.state === 'new' && !c.fsrs.mastered);
   const dueCards = cards.filter((c) => isCardDue(c.fsrs, now));
@@ -185,7 +206,7 @@ export function buildStudyQueue(
       if (aUrgent !== bUrgent) return aUrgent - bUrgent;
       return new Date(a.fsrs.due).getTime() - new Date(b.fsrs.due).getTime();
     })
-    .slice(0, Math.max(stats.dueCount, 15));
+    .slice(0, stats.dueCount);
 
   const newCards = eligible
     .filter((c) => c.fsrs.state === 'new')

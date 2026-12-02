@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# Build & Package DMplan for Ubuntu Linux (AppImage + .deb)
+# Build & Package DMplan for Ubuntu Linux (MyGo amd64 binary + .deb + .tar.gz)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}/.."
 
-export ELECTRON_MIRROR="${ELECTRON_MIRROR:-https://npmmirror.com/mirrors/electron/}"
-export ELECTRON_BUILDER_BINARIES_MIRROR="${ELECTRON_BUILDER_BINARIES_MIRROR:-https://npmmirror.com/mirrors/electron-builder-binaries/}"
+export PATH="${HOME}/.local/go/bin:${HOME}/go/bin:${PATH}"
+export CGO_ENABLED=0
+export GOPROXY="${GOPROXY:-https://mirrors.aliyun.com/goproxy/,direct}"
 
 echo "[1/4] Installing dependencies with pnpm..."
 if ! command -v pnpm >/dev/null 2>&1; then
@@ -14,12 +15,12 @@ if ! command -v pnpm >/dev/null 2>&1; then
 fi
 pnpm install
 
-echo "[2/4] Running unit tests and building production frontend..."
-pnpm test
-pnpm run build:web
+echo "[2/4] Running frontend and Go unit tests..."
+pnpm test -- --run
+go test -count=1 ./...
 
-echo "[3/4] Packaging Ubuntu Linux AppImage and Debian (.deb) installer..."
-pnpm exec electron-builder --linux AppImage deb --x64
+echo "[3/4] Building MyGo Linux amd64 binary, .deb, and .tar.gz..."
+pnpm run build:linux
 
-echo "[4/4] Build complete! Artifacts available in ./dist-release/:"
-ls -lh ./dist-release/*.AppImage ./dist-release/*.deb 2>/dev/null || ls -lh ./dist-release/
+echo "[4/4] Build complete! Artifacts available in ./build/linux-amd64/:"
+ls -lh ./build/linux-amd64/

@@ -6,6 +6,7 @@ import {
   StudyCard,
 } from '../types/models';
 import { createInitialFSRSState } from './fsrs';
+import { migrateDatabaseIfNeeded } from './storage';
 
 function uid(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -330,10 +331,10 @@ export function exportDeckToMarkdown(deck: Deck, cards: StudyCard[]): string {
 }
 
 export function validateImportedDatabase(raw: unknown): DMplanDatabase | null {
-  if (!raw || typeof raw !== 'object') return null;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Partial<DMplanDatabase>;
   if (!Array.isArray(obj.decks) || !Array.isArray(obj.cards)) {
     return null;
   }
-  return obj as DMplanDatabase;
+  return migrateDatabaseIfNeeded(obj);
 }

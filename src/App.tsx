@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { BookOpen, Play, Plus, Upload } from 'lucide-react';
 import {
   AppSettings,
@@ -35,7 +36,8 @@ import {
 } from './core/importer';
 import {
   fetchPlatformInfo,
-  loadDMplanDatabase,
+  getDesktopAPI,
+  loadDMplanDatabaseWithStatus,
   saveDMplanDatabase,
 } from './core/storage';
 import { createEmptyDatabase, createSeedDatabase } from './core/seedData';
@@ -89,8 +91,13 @@ export const App: React.FC = () => {
   } | null>(null);
 
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const scrollBodyRef = useRef<HTMLElement | null>(null);
-  const prevThemeRef = useRef<string | null>(null);
+  const themeSwitchCleanupRef = useRef<number | null>(null);
+  const dbRef = useRef<DMplanDatabase | null>(null);
+  const skipAutoSaveDbRef = useRef<DMplanDatabase | null>(null);
+  const pendingSaveTimerRef = useRef<number | null>(null);
+  const hasPendingSaveRef = useRef(false);
 
   const showToast = useCallback((msg: string) => {
     const id = Date.now();
@@ -99,6 +106,19 @@ export const App: React.FC = () => {
       setToast((cur) => (cur && cur.id === id ? null : cur));
     }, 2850);
   }, []);
+
+  const flushPendingSave = useCallback(() => {
+    if (!hasPendingSaveRef.current || !dbRef.current) return;
+    if (pendingSaveTimerRef.current !== null) {
+      window.clearTimeout(pendingSaveTimerRef.current);
+      pendingSaveTimerRef.current = null;
+    }
+    hasPendingSaveRef.current = false;
+    saveDMplanDatabase(dbRef.current).catch((err) => {
+      console.error('[DMplan] Auto-save error:', err);
+      showToast('自动保存失败，请检查磁盘权限或空间');
+    });
+  }, [showToast]);
 
   // Reset scroll position on every view switch so the entrance animation starts at top
   useEffect(() => {
@@ -109,36 +129,171 @@ export const App: React.FC = () => {
   // Load initial database & platform metadata
   useEffect(() => {
     let mounted = true;
-    Promise.all([loadDMplanDatabase(), fetchPlatformInfo()]).then(([loadedDb, pInfo]) => {
-      if (!mounted) return;
-      setDb(loadedDb);
-      setPlatformInfo(pInfo);
-    });
+    Promise.all([loadDMplanDatabaseWithStatus(), fetchPlatformInfo()]).then(
+      ([{ db: loadedDb, warning }, pInfo]) => {
+        if (!mounted) return;
+        skipAutoSaveDbRef.current = loadedDb;
+        setTheme(loadedDb.settings.theme);
+        document.documentElement.setAttribute('data-theme', loadedDb.settings.theme);
+        setDb(loadedDb);
+        setPlatformInfo(pInfo);
+        if (warning) {
+          showToast(warning);
+        }
+      }
+    );
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [showToast]);
 
-  // Sync theme & typography attributes + auto-save database
+  const applyThemeSmoothly = useCallback((nextTheme: 'light' | 'dark') => {
+    const root = document.documentElement;
+    if (root.getAttribute('data-theme') === nextTheme && theme === nextTheme) {
+      return;
+    }
+
+    if (themeSwitchCleanupRef.current !== null) {
+      window.clearTimeout(themeSwitchCleanupRef.current);
+      themeSwitchCleanupRef.current = null;
+    }
+
+    const clearSwitchingClass = () => {
+      if (themeSwitchCleanupRef.current !== null) {
+        window.clearTimeout(themeSwitchCleanupRef.current);
+        themeSwitchCleanupRef.current = null;
+      }
+      root.classList.remove('theme-switching');
+    };
+
+    const commitDomTheme = () => {
+      root.setAttribute('data-theme', nextTheme);
+      flushSync(() => {
+        setTheme(nextTheme);
+      });
+    };
+
+    type ViewTransitionDoc = Document & {
+      startViewTransition?: (cb: () => void) => {
+        ready: Promise<void>;
+        finished: Promise<void>;
+      };
+    };
+    const vtDoc = document as ViewTransitionDoc;
+    const prefersReducedMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    root.classList.add('theme-switching');
+    themeSwitchCleanupRef.current = window.setTimeout(clearSwitchingClass, 320);
+
+    if (typeof vtDoc.startViewTransition === 'function' && !prefersReducedMotion) {
+      try {
+        const vt = vtDoc.startViewTransition(commitDomTheme);
+        vt.ready.then(clearSwitchingClass, clearSwitchingClass);
+        vt.finished.catch(() => {});
+      } catch {
+        commitDomTheme();
+        clearSwitchingClass();
+      }
+    } else {
+      root.setAttribute('data-theme', nextTheme);
+      setTheme(nextTheme);
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(clearSwitchingClass);
+        });
+      } else {
+        clearSwitchingClass();
+      }
+    }
+
+    // Immediately keep dbRef in sync so pagehide/beforeunload never loses the theme change,
+    // while deferring full React state reconciliation so the GPU cross-fade stays 120fps.
+    if (dbRef.current) {
+      dbRef.current = {
+        ...dbRef.current,
+        settings: { ...dbRef.current.settings, theme: nextTheme },
+      };
+      hasPendingSaveRef.current = true;
+    }
+
+    startTransition(() => {
+      setDb((prev) =>
+        prev
+          ? {
+              ...prev,
+              settings: {
+                ...prev.settings,
+                theme: nextTheme,
+              },
+            }
+          : prev
+      );
+    });
+  }, [theme]);
+
+  // Sync theme & typography attributes + debounced auto-save database
   useEffect(() => {
+    dbRef.current = db;
     if (!db) return;
     const root = document.documentElement;
-    // Cross-fade colors only when the theme actually changes (not on first paint)
-    if (prevThemeRef.current && prevThemeRef.current !== db.settings.theme) {
-      root.classList.add('theme-transitioning');
-      window.setTimeout(() => root.classList.remove('theme-transitioning'), 450);
+    if (root.getAttribute('data-theme') !== db.settings.theme) {
+      root.setAttribute('data-theme', db.settings.theme);
     }
-    prevThemeRef.current = db.settings.theme;
-    root.setAttribute('data-theme', db.settings.theme);
+    if (theme !== db.settings.theme) {
+      setTheme(db.settings.theme);
+    }
     root.setAttribute('data-font-scale', db.settings.fontScale);
     root.setAttribute('data-reader-width', db.settings.readerWidth);
-    const timer = window.setTimeout(() => {
-      saveDMplanDatabase(db).catch((err) =>
-        console.error('[DMplan] Auto-save error:', err)
-      );
+
+    if (skipAutoSaveDbRef.current === db) {
+      skipAutoSaveDbRef.current = null;
+      return;
+    }
+
+    hasPendingSaveRef.current = true;
+    if (pendingSaveTimerRef.current !== null) {
+      window.clearTimeout(pendingSaveTimerRef.current);
+    }
+    pendingSaveTimerRef.current = window.setTimeout(() => {
+      pendingSaveTimerRef.current = null;
+      if (!hasPendingSaveRef.current) return;
+      hasPendingSaveRef.current = false;
+      saveDMplanDatabase(db).catch((err) => {
+        console.error('[DMplan] Auto-save error:', err);
+        showToast('自动保存失败，请检查磁盘权限或空间');
+      });
     }, 180);
-    return () => window.clearTimeout(timer);
-  }, [db]);
+
+    return () => {
+      if (pendingSaveTimerRef.current !== null) {
+        window.clearTimeout(pendingSaveTimerRef.current);
+        pendingSaveTimerRef.current = null;
+      }
+    };
+  }, [db, showToast]);
+
+  // Flush pending debounced save on hide/unload/unmount so mutations <180ms are never lost
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        flushPendingSave();
+      }
+    };
+    const onPageHide = () => flushPendingSave();
+    const onBeforeUnload = () => flushPendingSave();
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      flushPendingSave();
+    };
+  }, [flushPendingSave]);
 
   // Global desktop shortcuts (Ctrl+N new card, Ctrl+I import Markdown)
   useEffect(() => {
@@ -171,7 +326,7 @@ export const App: React.FC = () => {
             todayCards: 0,
             todayMinutes: 0,
           },
-    [db]
+    [db?.reviewLogs, db?.focusSessions]
   );
 
   const handleStartSession = useCallback(
@@ -328,13 +483,19 @@ export const App: React.FC = () => {
     content: string,
     ext: string
   ) => {
-    if (window.dmplanAPI) {
-      const res = await window.dmplanAPI.exportFile({
-        defaultName,
-        content,
-        filters: [{ name: `${ext.toUpperCase()} File`, extensions: [ext] }],
-      });
-      if (!res.canceled) showToast(`已导出至 ${res.filePath}`);
+    const desktopAPI = getDesktopAPI();
+    if (desktopAPI) {
+      try {
+        const res = await desktopAPI.exportFile({
+          defaultName,
+          content,
+          filters: [{ name: `${ext.toUpperCase()} File`, extensions: [ext] }],
+        });
+        if (!res.canceled) showToast(`已导出至 ${res.filePath}`);
+      } catch (err) {
+        console.error('[DMplan] Export file error:', err);
+        showToast('导出文件失败，请检查目标路径或权限');
+      }
     } else {
       downloadTextFallback(defaultName, content);
       showToast(`已触发浏览器下载 ${defaultName}`);
@@ -356,23 +517,14 @@ export const App: React.FC = () => {
     <div className="dmplan-shell">
       <Sidebar
         db={db}
+        theme={theme}
         activeTab={activeTab}
         selectedDeckId={selectedDeckId}
         streak={streak}
         onSelectTab={setActiveTab}
         onSelectDeck={setSelectedDeckId}
         onToggleTheme={() =>
-          setDb((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  settings: {
-                    ...prev.settings,
-                    theme: prev.settings.theme === 'dark' ? 'light' : 'dark',
-                  },
-                }
-              : prev
-          )
+          applyThemeSmoothly(theme === 'dark' ? 'light' : 'dark')
         }
       />
 
@@ -513,6 +665,12 @@ export const App: React.FC = () => {
                     : prev
                 );
                 setSelectedDeckId(null);
+                setEditingCard((cur) =>
+                  cur && toRemove.has(cur.deckId) ? null : cur
+                );
+                setEditorDefaultDeckId((cur) =>
+                  cur && toRemove.has(cur) ? null : cur
+                );
                 showToast('已删除该牌组及其下属卡片');
               }}
               onEditCard={(card) => {
@@ -572,13 +730,14 @@ export const App: React.FC = () => {
                     : prev
                 )
               }
-              onDeleteCard={(cId) =>
+              onDeleteCard={(cId) => {
                 setDb((prev) =>
                   prev
                     ? { ...prev, cards: prev.cards.filter((c) => c.id !== cId) }
                     : prev
-                )
-              }
+                );
+                setEditingCard((cur) => (cur?.id === cId ? null : cur));
+              }}
               onExportDeck={(dId, fmt) => {
                 const deck = db.decks.find((d) => d.id === dId);
                 if (!deck) return;
@@ -714,6 +873,7 @@ export const App: React.FC = () => {
               editingCard={editingCard}
               defaultDeckId={editorDefaultDeckId || selectedDeckId}
               initialSubTab={editorSubTab}
+              onNotifyError={showToast}
               onSaveCard={(card, isEdit) => {
                 setDb((prev) => {
                   if (!prev) return prev;
@@ -739,10 +899,12 @@ export const App: React.FC = () => {
                     ];
                   }
                   const normalizedCard = { ...card, deckId: targetDeckId };
+                  const existsInDb =
+                    isEdit && prev.cards.some((c) => c.id === normalizedCard.id);
                   return {
                     ...prev,
                     decks: nextDecks,
-                    cards: isEdit
+                    cards: existsInDb
                       ? prev.cards.map((c) =>
                           c.id === normalizedCard.id ? normalizedCard : c
                         )
@@ -919,14 +1081,23 @@ export const App: React.FC = () => {
           {activeTab === 'settings' && (
             <SettingsDataView
               db={db}
+              theme={theme}
               platformInfo={platformInfo}
-              onUpdateSettings={(patch: Partial<AppSettings>) =>
+              onNotifyError={showToast}
+              onUpdateSettings={(patch: Partial<AppSettings>) => {
+                if (patch.theme && Object.keys(patch).length === 1) {
+                  applyThemeSmoothly(patch.theme);
+                  return;
+                }
+                if (patch.theme) {
+                  applyThemeSmoothly(patch.theme);
+                }
                 setDb((prev) =>
                   prev
                     ? { ...prev, settings: { ...prev.settings, ...patch } }
                     : prev
-                )
-              }
+                );
+              }}
               onExportFullBackup={() => {
                 const stamp = toLocalDateKey(new Date());
                 handleExportText(
@@ -943,6 +1114,11 @@ export const App: React.FC = () => {
                     return;
                   }
                   setDb(parsed);
+                  setTheme(parsed.settings.theme);
+                  setSelectedDeckId(null);
+                  setReaderDocId(null);
+                  setEditingCard(null);
+                  setEditorDefaultDeckId(null);
                   showToast('已成功从全量备份恢复所有学习数据！');
                 } catch {
                   showToast('JSON 解析失败，请选择有效的 .dmplan.json 备份');
@@ -951,13 +1127,21 @@ export const App: React.FC = () => {
               onResetToSeed={() => {
                 const seeded = createSeedDatabase(new Date());
                 setDb(seeded);
+                setTheme(seeded.settings.theme);
                 setSelectedDeckId(null);
+                setReaderDocId(null);
+                setEditingCard(null);
+                setEditorDefaultDeckId(null);
                 showToast('已加载内置演示示例知识库');
               }}
               onClearAllData={() => {
                 const empty = createEmptyDatabase();
                 setDb(empty);
+                setTheme(empty.settings.theme);
                 setSelectedDeckId(null);
+                setReaderDocId(null);
+                setEditingCard(null);
+                setEditorDefaultDeckId(null);
                 showToast('已清空为纯净空白工作区');
               }}
             />

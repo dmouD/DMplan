@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   CalendarPlus,
   CheckCircle2,
@@ -52,26 +52,33 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
   const [focusDeckId, setFocusDeckId] = useState('');
   const [focusNote, setFocusNote] = useState('');
   const [postponeDays, setPostponeDays] = useState(1);
+  const completedSessionRef = useRef(false);
 
   useEffect(() => {
     if (!running) return;
     const id = window.setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          setRunning(false);
-          onRecordFocusSession({
-            minutes: presetMinutes,
-            mode: 'pomodoro',
-            linkedDeckId: focusDeckId || undefined,
-            note: focusNote || `完成 ${presetMinutes} 分钟番茄专注`,
-          });
-          return presetMinutes * 60;
-        }
-        return prev - 1;
-      });
+      setSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
     return () => window.clearInterval(id);
-  }, [running, presetMinutes, focusDeckId, focusNote, onRecordFocusSession]);
+  }, [running]);
+
+  useEffect(() => {
+    if (secondsLeft > 0) {
+      completedSessionRef.current = false;
+      return;
+    }
+    if (running && !completedSessionRef.current) {
+      completedSessionRef.current = true;
+      setRunning(false);
+      setSecondsLeft(presetMinutes * 60);
+      onRecordFocusSession({
+        minutes: presetMinutes,
+        mode: 'pomodoro',
+        linkedDeckId: focusDeckId || undefined,
+        note: focusNote || `完成 ${presetMinutes} 分钟番茄专注`,
+      });
+    }
+  }, [running, secondsLeft, presetMinutes, focusDeckId, focusNote, onRecordFocusSession]);
 
   const selectPreset = (mins: number) => {
     setRunning(false);

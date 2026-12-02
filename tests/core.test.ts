@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   computeRetrievability,
   createInitialFSRSState,
@@ -20,6 +20,7 @@ import {
   exportDeckToTSV,
   parseDelimitedCards,
   parseMarkdownToStudyPack,
+  validateImportedDatabase,
 } from '../src/core/importer';
 import {
   buildDeckTree,
@@ -29,7 +30,18 @@ import {
   computeMaturityBreakdown,
   computeStreakSummary,
 } from '../src/core/analytics';
-import { createSeedDatabase } from '../src/core/seedData';
+import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
+import {
+  fetchPlatformInfo,
+  getDesktopAPI,
+  hasDesktopAPI,
+  initMyGoBridge,
+  loadDMplanDatabase,
+  loadDMplanDatabaseWithStatus,
+  migrateDatabaseIfNeeded,
+  saveDMplanDatabase,
+} from '../src/core/storage';
+import type { DMplanDesktopAPI } from '../src/types/models';
 
 describe('FSRS v5 Spaced Repetition Engine', () => {
   it('guarantees R(S, S) == 0.90 mathematical identity', () => {
@@ -115,6 +127,41 @@ describe('Rich Markdown + KaTeX + Cloze Pipeline', () => {
     const revealed = renderRichMarkdown(mathClozeMd, { revealAllCloze: true });
     expect(revealed.html).not.toContain('has-masked-cloze');
     expect(revealed.html).not.toContain('c1::');
+  });
+
+  it('preserves cloze answers containing balanced braces ending in } with or without hints', () => {
+    const cases = [
+      '{{c1::\\frac{1}{2}}}',
+      '{{c1::\\frac{1}{2}::分式}}',
+      '{{c1::a{b}}}',
+    ];
+    expect(extractClozeItems(cases[0])[0]).toMatchObject({
+      groupIndex: 1,
+      answer: '\\frac{1}{2}',
+      hint: undefined,
+    });
+    expect(extractClozeItems(cases[1])[0]).toMatchObject({
+      groupIndex: 1,
+      answer: '\\frac{1}{2}',
+      hint: '分式',
+    });
+    expect(extractClozeItems(cases[2])[0]).toMatchObject({
+      groupIndex: 1,
+      answer: 'a{b}',
+      hint: undefined,
+    });
+
+    const mathRes = renderRichMarkdown('$$\\frac{1}{2} = {{c1::\\frac{1}{2}}}$$', {
+      revealAllCloze: true,
+    });
+    expect(mathRes.clozes).toHaveLength(1);
+    expect(mathRes.clozes[0].answer).toBe('\\frac{1}{2}');
+    expect(mathRes.html).not.toContain('katex-error');
+
+    const multi = extractClozeItems('{{c1::\\frac{1}{2}}} + {{c2::\\frac{3}{4}::第二项}}');
+    expect(multi).toHaveLength(2);
+    expect(multi[0].answer).toBe('\\frac{1}{2}');
+    expect(multi[1]).toMatchObject({ answer: '\\frac{3}{4}', hint: '第二项' });
   });
 });
 
@@ -224,5 +271,441 @@ describe('SSP-MMC + DHP Anti-Forgetting Engine', () => {
     });
     expect(firstKnow.sameDayConsolidations).toBe(0);
     expect(computeMemoryPersistence(firstKnow.next)).toBeGreaterThan(0);
+  });
+});
+
+describe('Storage & MyGo Desktop Bridge', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    delete window.dmplanAPI;
+    delete (globalThis as { mygo?: unknown }).mygo;
+  });
+
+  afterEach(() => {
+    window.localStorage.clear();
+    delete window.dmplanAPI;
+    delete (globalThis as { mygo?: unknown }).mygo;
+    vi.restoreAllMocks();
+  });
+
+  it('falls back to browser localStorage and empty workspace when outside MyGo', async () => {
+    expect(getDesktopAPI()).toBeNull();
+    expect(hasDesktopAPI()).toBe(false);
+
+    const info = await fetchPlatformInfo();
+    expect(info.isElectron).toBe(false);
+    expect(info.appVersion).toBe('1.0.2');
+    expect(info.storeFilePath).toBe('dmplan_database_v1');
+
+    const firstDb = await loadDMplanDatabase();
+    expect(firstDb.decks).toEqual([]);
+    expect(firstDb.cards).toEqual([]);
+    expect(firstDb.documents).toEqual([]);
+    expect(window.localStorage.getItem('dmplan_database_v1')).toBeTruthy();
+
+    const seed = createSeedDatabase(new Date('2026-12-01T00:00:00Z'));
+    await saveDMplanDatabase(seed);
+    const reloaded = await loadDMplanDatabase();
+    expect(reloaded.decks.length).toBe(seed.decks.length);
+    expect(reloaded.cards.length).toBe(seed.cards.length);
+  });
+
+  it('routes all 6 DMplanAPI methods through mocked globalThis.mygo.callWith bridge when isMyGo() is true', async () => {
+    let persistedJson: string | null = null;
+    const callWith = vi.fn(async (method: string, args: unknown[]) => {
+      switch (method) {
+        case 'DMplanAPI.GetPlatformInfo':
+          return {
+            platform: 'win32',
+            arch: 'x64',
+            userDataPath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan',
+            storeFilePath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan\\dmplan-store.json',
+            appVersion: '1.0.2',
+            isElectron: false,
+          };
+        case 'DMplanAPI.LoadDatabase':
+          return persistedJson;
+        case 'DMplanAPI.SaveDatabase':
+          persistedJson = String(args[0]);
+          return {
+            ok: true,
+            path: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan\\dmplan-store.json',
+          };
+        case 'DMplanAPI.OpenDataFolder':
+          return 'C:\\Users\\Test\\AppData\\Roaming\\DMplan';
+        case 'DMplanAPI.ExportFile':
+          return { canceled: false, filePath: 'C:\\export.md' };
+        case 'DMplanAPI.ImportFile':
+          return {
+            canceled: false,
+            files: [{ name: 'notes.md', path: 'C:\\notes.md', content: '# Notes' }],
+          };
+        default:
+          throw new Error(`Unexpected IPC method: ${method}`);
+      }
+    });
+
+    (globalThis as { mygo?: unknown }).mygo = { callWith };
+
+    expect(hasDesktopAPI()).toBe(true);
+    expect(getDesktopAPI()).not.toBeNull();
+    initMyGoBridge();
+    expect(window.dmplanAPI).toBeDefined();
+
+    const info = await fetchPlatformInfo();
+    expect(info.isElectron).toBe(false);
+    expect(info.appVersion).toBe('1.0.2');
+    expect(callWith).toHaveBeenCalledWith('DMplanAPI.GetPlatformInfo', [], undefined);
+
+    // Null LoadDatabase triggers empty workspace creation + auto-save via MyGo IPC (not localStorage)
+    const initialDb = await loadDMplanDatabase();
+    expect(initialDb.decks).toEqual([]);
+    expect(initialDb.cards).toEqual([]);
+    expect(window.localStorage.getItem('dmplan_database_v1')).toBeNull();
+    expect(callWith).toHaveBeenCalledWith('DMplanAPI.LoadDatabase', [], undefined);
+    expect(callWith).toHaveBeenCalledWith(
+      'DMplanAPI.SaveDatabase',
+      [expect.any(String)],
+      undefined
+    );
+
+    const seed = createSeedDatabase(new Date('2026-12-01T00:00:00Z'));
+    await saveDMplanDatabase(seed);
+    const reloaded = await loadDMplanDatabase();
+    expect(reloaded.decks.length).toBe(seed.decks.length);
+
+    const api = getDesktopAPI()!;
+    await expect(api.openDataFolder()).resolves.toBe(
+      'C:\\Users\\Test\\AppData\\Roaming\\DMplan'
+    );
+    expect(callWith).toHaveBeenCalledWith('DMplanAPI.OpenDataFolder', [], undefined);
+
+    const exportRes = await api.exportFile({ defaultName: 'out.md', content: '# doc' });
+    expect(exportRes).toEqual({ canceled: false, filePath: 'C:\\export.md' });
+    expect(callWith).toHaveBeenCalledWith(
+      'DMplanAPI.ExportFile',
+      [{ defaultName: 'out.md', content: '# doc' }],
+      undefined
+    );
+
+    const importDefault = await api.importFile();
+    expect(importDefault.files[0].name).toBe('notes.md');
+    expect(callWith).toHaveBeenCalledWith('DMplanAPI.ImportFile', [null], undefined);
+
+    await api.importFile(undefined);
+    expect(callWith).toHaveBeenLastCalledWith('DMplanAPI.ImportFile', [null], undefined);
+
+    await api.importFile({ title: 'Pick' });
+    expect(callWith).toHaveBeenLastCalledWith(
+      'DMplanAPI.ImportFile',
+      [{ title: 'Pick' }],
+      undefined
+    );
+  });
+
+  it('gives window.dmplanAPI override precedence over globalThis.mygo bridge', async () => {
+    const mygoCallWith = vi.fn();
+    (globalThis as { mygo?: unknown }).mygo = { callWith: mygoCallWith };
+
+    const customApi: DMplanDesktopAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'linux',
+        arch: 'x64',
+        userDataPath: '/tmp/dmplan',
+        storeFilePath: '/tmp/dmplan/dmplan-store.json',
+        appVersion: '1.0.2',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => null),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: '/tmp/dmplan/dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => '/tmp/dmplan'),
+      exportFile: vi.fn(async () => ({ canceled: true })),
+      importFile: vi.fn(async () => ({ canceled: true, files: [] })),
+    };
+
+    window.dmplanAPI = customApi;
+    initMyGoBridge();
+    expect(window.dmplanAPI).toBe(customApi);
+    expect(getDesktopAPI()).toBe(customApi);
+
+    const info = await fetchPlatformInfo();
+    expect(info.platform).toBe('linux');
+
+    await loadDMplanDatabase();
+    await getDesktopAPI()!.openDataFolder();
+    await getDesktopAPI()!.exportFile({ content: '{}' });
+    await getDesktopAPI()!.importFile();
+
+    expect(customApi.getPlatformInfo).toHaveBeenCalledTimes(1);
+    expect(customApi.loadDatabase).toHaveBeenCalledTimes(1);
+    expect(customApi.saveDatabase).toHaveBeenCalledTimes(1);
+    expect(customApi.openDataFolder).toHaveBeenCalledTimes(1);
+    expect(customApi.exportFile).toHaveBeenCalledTimes(1);
+    expect(customApi.importFile).toHaveBeenCalledTimes(1);
+    expect(mygoCallWith).not.toHaveBeenCalled();
+  });
+
+  it('does NOT overwrite persisted store on IPC error or corrupt/non-schema payload', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    for (const badPayload of ['null', '[]', '{}', '{corrupt']) {
+      const saveSpy = vi.fn(async () => ({ ok: true, path: '/mock/dmplan-store.json' }));
+      window.dmplanAPI = {
+        getPlatformInfo: vi.fn(),
+        loadDatabase: vi.fn(async () => badPayload),
+        saveDatabase: saveSpy,
+        openDataFolder: vi.fn(),
+        exportFile: vi.fn(),
+        importFile: vi.fn(),
+      };
+      const res = await loadDMplanDatabaseWithStatus();
+      expect(res.db.decks).toEqual([]);
+      expect(res.warning).toBeTruthy();
+      expect(saveSpy).not.toHaveBeenCalled();
+    }
+
+    const rejectSaveSpy = vi.fn(async () => ({ ok: true, path: '/mock/dmplan-store.json' }));
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(),
+      loadDatabase: vi.fn(async () => {
+        throw new Error('transient IPC error');
+      }),
+      saveDatabase: rejectSaveSpy,
+      openDataFolder: vi.fn(),
+      exportFile: vi.fn(),
+      importFile: vi.fn(),
+    };
+    const errRes = await loadDMplanDatabaseWithStatus();
+    expect(errRes.db.decks).toEqual([]);
+    expect(errRes.warning).toBeTruthy();
+    expect(rejectSaveSpy).not.toHaveBeenCalled();
+
+    delete window.dmplanAPI;
+    window.localStorage.setItem('dmplan_database_v1', '{corrupt-local');
+    const webRes = await loadDMplanDatabaseWithStatus();
+    expect(webRes.warning).toBeTruthy();
+    expect(window.localStorage.getItem('dmplan_database_v1')).toBe('{corrupt-local');
+    warnSpy.mockRestore();
+  });
+});
+
+describe('Adversarial Analytics & FSRS Edge Cases', () => {
+  it('enforces dailyReviewLimit=0 in buildStudyQueue when quota is exhausted', () => {
+    const now = new Date('2026-12-01T10:00:00Z');
+    const db = createEmptyDatabase();
+    db.decks.push({
+      id: 'd1',
+      name: 'Quota Deck',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 10,
+      dailyReviewLimit: 1,
+      desiredRetention: 0.9,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+    const pastDue = new Date(now.getTime() - 86_400_000).toISOString();
+    for (let i = 0; i < 5; i++) {
+      db.cards.push({
+        id: `c${i}`,
+        deckId: 'd1',
+        cardType: 'basic',
+        front: `Q${i}`,
+        back: `A${i}`,
+        tags: [],
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'review',
+          stability: 5,
+          difficulty: 5,
+          due: pastDue,
+          lastReview: pastDue,
+        },
+      });
+    }
+    db.reviewLogs.push({
+      id: 'log1',
+      cardId: 'c0',
+      deckId: 'd1',
+      rating: 3,
+      stateBefore: 'review',
+      stateAfter: 'review',
+      stabilityBefore: 3,
+      stabilityAfter: 5,
+      difficultyAfter: 5,
+      scheduledDays: 5,
+      durationMs: 1200,
+      reviewedAt: now.toISOString(),
+      dateKey: '2026-12-01',
+    });
+
+    const stats = computeDeckStats(db, 'd1', now);
+    expect(stats.dueCount).toBe(0);
+    expect(buildStudyQueue(db, 'd1', 'review-only', now)).toEqual([]);
+  });
+
+  it('breaks detached and self-loop parentId cycles in buildDeckTree without losing decks', () => {
+    const nowIso = '2026-12-01T00:00:00Z';
+    const makeDeck = (id: string, parentId: string | null) => ({
+      id,
+      name: id,
+      parentId,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 20,
+      dailyReviewLimit: 120,
+      desiredRetention: 0.9,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    const tree = buildDeckTree([
+      makeDeck('d_self', 'd_self'),
+      makeDeck('d_a', 'd_b'),
+      makeDeck('d_b', 'd_a'),
+      makeDeck('d_child', 'd_a'),
+    ]);
+
+    const collectIds = (nodes: ReturnType<typeof buildDeckTree>): string[] =>
+      nodes.flatMap((n) => [n.id, ...collectIds(n.children)]);
+    const allIds = collectIds(tree);
+    expect(allIds.sort()).toEqual(['d_a', 'd_b', 'd_child', 'd_self']);
+  });
+
+  it('guards postponeCardDue against invalid due timestamps without throwing RangeError', () => {
+    const invalidState = {
+      ...createInitialFSRSState(new Date('2026-12-01T00:00:00Z')),
+      state: 'review' as const,
+      due: 'not-a-valid-iso-date',
+    };
+    const result = postponeCardDue(invalidState, 3);
+    expect(result).toEqual(invalidState);
+  });
+
+  it('migrates legacy/partial JSON backups in validateImportedDatabase and migrateDatabaseIfNeeded', () => {
+    expect(validateImportedDatabase(null)).toBeNull();
+    expect(validateImportedDatabase([])).toBeNull();
+    expect(validateImportedDatabase([{ decks: [], cards: [] }])).toBeNull();
+    expect(validateImportedDatabase({})).toBeNull();
+
+    const legacy = validateImportedDatabase({
+      schemaVersion: 1,
+      decks: [
+        {
+          id: 'd1',
+          name: 'Legacy',
+          parentId: null,
+          description: '',
+          icon: 'Layers',
+          accentColor: '#14B886',
+          dailyNewLimit: 20,
+          dailyReviewLimit: 120,
+          desiredRetention: 0.9,
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z',
+        },
+      ],
+      cards: [],
+    });
+    expect(legacy).not.toBeNull();
+    expect(legacy!.documents).toEqual([]);
+    expect(legacy!.reviewLogs).toEqual([]);
+    expect(legacy!.tasks).toEqual([]);
+    expect(legacy!.focusSessions).toEqual([]);
+    expect(legacy!.settings.theme).toBe('light');
+    expect(legacy!.settings.schedulerAlgorithm).toBe('ssp-mmc');
+
+    const partialSettings = validateImportedDatabase({
+      decks: [],
+      cards: [],
+      settings: {},
+    });
+    expect(partialSettings).not.toBeNull();
+    expect(partialSettings!.schemaVersion).toBe(1);
+    expect(partialSettings!.settings).toEqual({
+      theme: 'light',
+      fontScale: 'normal',
+      readerWidth: 'standard',
+      schedulerAlgorithm: 'ssp-mmc',
+      autoStartFocusOnStudy: true,
+      focusDurationMinutes: 25,
+      showKeyboardHints: true,
+      vacationPostponeDays: 0,
+    });
+
+    const malformedFields = migrateDatabaseIfNeeded({
+      decks: [],
+      cards: [],
+      documents: null as unknown as [],
+      reviewLogs: 'bad' as unknown as [],
+      tasks: {} as unknown as [],
+      focusSessions: 123 as unknown as [],
+      settings: [] as unknown as ReturnType<typeof createEmptyDatabase>['settings'],
+    });
+    expect(malformedFields.documents).toEqual([]);
+    expect(malformedFields.reviewLogs).toEqual([]);
+    expect(malformedFields.tasks).toEqual([]);
+    expect(malformedFields.focusSessions).toEqual([]);
+    expect(malformedFields.settings.theme).toBe('light');
+  });
+
+  it('respects explicit dailyNewLimit=0 and dailyReviewLimit=0 in computeDeckStats for all decks', () => {
+    const now = new Date('2026-12-01T10:00:00Z');
+    const db = createEmptyDatabase();
+    db.decks.push({
+      id: 'd_zero',
+      name: 'Zero Quota',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 0,
+      dailyReviewLimit: 0,
+      desiredRetention: 0.9,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+    const pastDue = new Date(now.getTime() - 86_400_000).toISOString();
+    db.cards.push(
+      {
+        id: 'c_new',
+        deckId: 'd_zero',
+        cardType: 'basic',
+        front: 'New Q',
+        back: 'New A',
+        tags: [],
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        fsrs: createInitialFSRSState(now),
+      },
+      {
+        id: 'c_due',
+        deckId: 'd_zero',
+        cardType: 'basic',
+        front: 'Due Q',
+        back: 'Due A',
+        tags: [],
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'review',
+          stability: 5,
+          difficulty: 5,
+          due: pastDue,
+          lastReview: pastDue,
+        },
+      }
+    );
+
+    const allStats = computeDeckStats(db, null, now);
+    expect(allStats.newAvailableCount).toBe(0);
+    expect(allStats.dueCount).toBe(0);
+    expect(buildStudyQueue(db, null, 'smart', now)).toEqual([]);
   });
 });

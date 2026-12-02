@@ -1,8 +1,16 @@
-import React from 'react';
-import { describe, expect, it, beforeEach } from 'vitest';
+import React, { StrictMode } from 'react';
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest';
 import { act } from 'react';
 import ReactDOM from 'react-dom/client';
 import { App } from '../src/App';
+import { StudySessionModal } from '../src/components/StudySessionModal';
+import { PlannerFocusView } from '../src/components/PlannerFocusView';
+import { SettingsDataView } from '../src/components/SettingsDataView';
+import { CardEditorStudio } from '../src/components/CardEditorStudio';
+import { DecksView } from '../src/components/DecksView';
+import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
+import { createInitialFSRSState } from '../src/core/fsrs';
+import type { DMplanDesktopAPI, StudyCard } from '../src/types/models';
 
 // Enable React 19 act environment
 (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT = true;
@@ -18,9 +26,21 @@ describe('DMplan End-to-End UI Integration', () => {
 
   beforeEach(() => {
     window.localStorage.clear();
+    delete window.dmplanAPI;
     container = document.createElement('div');
     document.body.appendChild(container);
     root = ReactDOM.createRoot(container);
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await act(async () => {
+      root.unmount();
+    });
+    container.remove();
+    window.localStorage.clear();
+    delete window.dmplanAPI;
+    vi.restoreAllMocks();
   });
 
   it('starts as a pure clean empty workspace on first launch, and supports full study workflow when loading cards', async () => {
@@ -127,5 +147,729 @@ describe('DMplan End-to-End UI Integration', () => {
       root.unmount();
     });
     container.remove();
+  });
+
+  it('flushes pending debounced save on beforeunload and visibilitychange without losing <180ms mutations', async () => {
+    const saveSpy = vi.fn(async () => ({ ok: true, path: '/mock/dmplan-store.json' }));
+    const seeded = createEmptyDatabase();
+    const mockApi: DMplanDesktopAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.0.2',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => JSON.stringify(seeded)),
+      saveDatabase: saveSpy,
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async () => ({ canceled: true })),
+      importFile: vi.fn(async () => ({ canceled: true, files: [] })),
+    };
+    window.dmplanAPI = mockApi;
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    const themeBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.getAttribute('title')?.includes('切换')
+    );
+    expect(themeBtn).toBeTruthy();
+
+    await act(async () => {
+      themeBtn!.click();
+    });
+    expect(saveSpy).not.toHaveBeenCalled();
+
+    // Dispatch beforeunload before the 180ms debounce timer fires
+    await act(async () => {
+      window.dispatchEvent(new Event('beforeunload'));
+    });
+    expect(saveSpy).toHaveBeenCalledTimes(1);
+
+    // Mutate again and verify visibilityState === 'hidden' flushes immediately
+    await act(async () => {
+      themeBtn!.click();
+    });
+    Object.defineProperty(document, 'visibilityState', {
+      configurable: true,
+      get: () => 'hidden',
+    });
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(saveSpy).toHaveBeenCalledTimes(2);
+    delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+  });
+
+  it('handles IPC rejections gracefully in SettingsDataView and CardEditorStudio without unhandled rejections', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const notifySpy = vi.fn();
+    const mockApi: DMplanDesktopAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.0.2',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => null),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => {
+        throw new Error('open folder failed');
+      }),
+      exportFile: vi.fn(async () => {
+        throw new Error('export failed');
+      }),
+      importFile: vi.fn(async () => {
+        throw new Error('import failed');
+      }),
+    };
+    window.dmplanAPI = mockApi;
+
+    const db = createEmptyDatabase();
+    await act(async () => {
+      root.render(
+        <SettingsDataView
+          db={db}
+          platformInfo={null}
+          onUpdateSettings={() => {}}
+          onExportFullBackup={() => {}}
+          onImportFullBackup={() => {}}
+          onResetToSeed={() => {}}
+          onClearAllData={() => {}}
+          onNotifyError={notifySpy}
+        />
+      );
+    });
+
+    const openDirBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('打开本地数据目录')
+    );
+    const importBackupBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('从备份文件恢复')
+    );
+    await act(async () => {
+      openDirBtn!.click();
+      importBackupBtn!.click();
+      await Promise.resolve();
+    });
+    expect(notifySpy).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      root.render(
+        <CardEditorStudio
+          db={db}
+          editingCard={null}
+          initialSubTab="import"
+          onSaveCard={() => {}}
+          onCancelEdit={() => {}}
+          onImportMarkdownPack={() => {}}
+          onImportBatchCards={() => {}}
+          onNotifyError={notifySpy}
+        />
+      );
+    });
+    const pickFileBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('选择本地文件')
+    );
+    await act(async () => {
+      pickFileBtn!.click();
+      await Promise.resolve();
+    });
+    expect(notifySpy).toHaveBeenCalledTimes(3);
+
+    // Also verify App-level exportFile rejection displays error toast without throwing
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+    const settingsNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+    ).find((b) => b.textContent?.includes('数据与设置'));
+    await act(async () => {
+      settingsNav!.click();
+    });
+    const exportBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('导出全量备份')
+    );
+    expect(exportBtn).toBeTruthy();
+    await act(async () => {
+      exportBtn!.click();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('导出文件失败');
+    errSpy.mockRestore();
+  });
+
+  it('preserves <=100% session accuracy in StudySessionModal after Undo', async () => {
+    const now = new Date('2026-12-01T10:00:00Z');
+    const db = createSeedDatabase(now);
+    const twoCards: StudyCard[] = [
+      {
+        id: 'card_u1',
+        deckId: db.decks[0].id,
+        cardType: 'basic',
+        front: 'Question 1',
+        back: 'Answer 1',
+        tags: [],
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        fsrs: createInitialFSRSState(now),
+      },
+      {
+        id: 'card_u2',
+        deckId: db.decks[0].id,
+        cardType: 'basic',
+        front: 'Question 2',
+        back: 'Answer 2',
+        tags: [],
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        fsrs: createInitialFSRSState(now),
+      },
+    ];
+
+    let logSeq = 0;
+    await act(async () => {
+      root.render(
+        <StudySessionModal
+          db={db}
+          initialQueue={twoCards}
+          mode="smart"
+          deckTitle="Test Deck"
+          onRateCard={(card) => ({
+            updatedCard: card,
+            logId: `log_${++logSeq}`,
+            sameDayConsolidations: 0,
+          })}
+          onUndoLastRating={() => {}}
+          onToggleStar={() => {}}
+          onMasterCard={() => {}}
+          onQuickExtractCard={() => {}}
+          onRecordFocusMinutes={() => {}}
+          onClose={() => {}}
+        />
+      );
+    });
+
+    const clickBtn = async (label: string) => {
+      const btn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes(label)
+      );
+      expect(btn).toBeTruthy();
+      await act(async () => {
+        btn!.click();
+      });
+    };
+
+    // Rate Card 1 "认识" -> Undo -> Rate Card 1 "认识" -> Rate Card 2 "认识"
+    await clickBtn('显示答案与解析');
+    await clickBtn('认识');
+    await clickBtn('撤回');
+    await clickBtn('显示答案与解析');
+    await clickBtn('认识');
+    await clickBtn('显示答案与解析');
+    await clickBtn('认识');
+
+    expect(container.textContent).toContain('100%');
+    expect(container.textContent).not.toContain('150%');
+  });
+
+  it('records focus session exactly once under React.StrictMode when timer completes', async () => {
+    vi.useFakeTimers();
+    const recordSpy = vi.fn();
+    const db = createEmptyDatabase();
+
+    await act(async () => {
+      root.render(
+        <StrictMode>
+          <PlannerFocusView
+            db={db}
+            onAddTask={() => {}}
+            onToggleTask={() => {}}
+            onDeleteTask={() => {}}
+            onRecordFocusSession={recordSpy}
+            onPostponeAllDue={() => {}}
+          />
+        </StrictMode>
+      );
+    });
+
+    const startFocusBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('开始专注')
+    );
+    expect(startFocusBtn).toBeTruthy();
+    await act(async () => {
+      startFocusBtn!.click();
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(25 * 60 * 1000 + 1000);
+    });
+
+    expect(recordSpy).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it('restores legacy/partial JSON backups via Settings without crashing and shows success toast', async () => {
+    const legacyBackup = JSON.stringify({
+      schemaVersion: 1,
+      decks: [
+        {
+          id: 'd_legacy',
+          name: 'Legacy Backup Deck',
+          parentId: null,
+          description: 'Restored',
+          icon: 'Layers',
+          accentColor: '#14B886',
+          dailyNewLimit: 20,
+          dailyReviewLimit: 120,
+          desiredRetention: 0.9,
+          createdAt: '2026-12-01T00:00:00Z',
+          updatedAt: '2026-12-01T00:00:00Z',
+        },
+      ],
+      cards: [],
+    });
+    const partialBackup = JSON.stringify({
+      decks: [],
+      cards: [],
+      settings: {},
+    });
+
+    const importMock = vi
+      .fn()
+      .mockResolvedValueOnce({
+        canceled: false,
+        files: [{ name: 'legacy.json', path: 'C:\\legacy.json', content: legacyBackup }],
+      })
+      .mockResolvedValueOnce({
+        canceled: false,
+        files: [{ name: 'partial.json', path: 'C:\\partial.json', content: partialBackup }],
+      });
+
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.0.2',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => null),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async () => ({ canceled: true })),
+      importFile: importMock,
+    };
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    const settingsNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+    ).find((b) => b.textContent?.includes('数据与设置'));
+    await act(async () => {
+      settingsNav!.click();
+    });
+
+    const restoreBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('从备份文件恢复')
+    );
+    expect(restoreBtn).toBeTruthy();
+
+    // 1. Restore legacy backup missing documents/reviewLogs/tasks/focusSessions/settings
+    await act(async () => {
+      restoreBtn!.click();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('已成功从全量备份恢复所有学习数据！');
+    expect(container.textContent).toContain('Legacy Backup Deck');
+
+    // 2. Restore partial backup with settings: {}
+    await act(async () => {
+      restoreBtn!.click();
+      await Promise.resolve();
+    });
+    expect(container.textContent).toContain('已成功从全量备份恢复所有学习数据！');
+  });
+
+  it('records StudySessionModal focus minutes at most once on rapid double-click or double-Escape', async () => {
+    vi.useFakeTimers();
+    const recordFocusSpy = vi.fn();
+    const closeSpy = vi.fn();
+    const db = createEmptyDatabase();
+
+    await act(async () => {
+      root.render(
+        <StudySessionModal
+          db={db}
+          initialQueue={[]}
+          mode="smart"
+          deckTitle="Empty Deck"
+          onRateCard={() => {
+            throw new Error('unexpected');
+          }}
+          onUndoLastRating={() => {}}
+          onToggleStar={() => {}}
+          onMasterCard={() => {}}
+          onQuickExtractCard={() => {}}
+          onRecordFocusMinutes={recordFocusSpy}
+          onClose={closeSpy}
+        />
+      );
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(65_000);
+    });
+
+    const finishBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('完成并返回看板')
+    );
+    expect(finishBtn).toBeTruthy();
+
+    await act(async () => {
+      finishBtn!.click();
+      finishBtn!.click();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(recordFocusSpy).toHaveBeenCalledTimes(1);
+    expect(recordFocusSpy).toHaveBeenCalledWith(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(220);
+    });
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+
+    // Also test double Escape when a card is active + Escape followed immediately by Space/1
+    const now = new Date('2026-12-01T10:00:00Z');
+    const seed = createSeedDatabase(now);
+    const recordEscSpy = vi.fn();
+    const closeEscSpy = vi.fn();
+    const rateDuringCloseSpy = vi.fn((card: StudyCard) => ({
+      updatedCard: card,
+      logId: 'log_esc',
+      sameDayConsolidations: 0,
+    }));
+
+    await act(async () => {
+      root.render(
+        <StudySessionModal
+          key="esc-session"
+          db={seed}
+          initialQueue={[seed.cards[0]]}
+          mode="smart"
+          deckTitle="Active Deck"
+          onRateCard={rateDuringCloseSpy}
+          onUndoLastRating={() => {}}
+          onToggleStar={() => {}}
+          onMasterCard={() => {}}
+          onQuickExtractCard={() => {}}
+          onRecordFocusMinutes={recordEscSpy}
+          onClose={closeEscSpy}
+        />
+      );
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(125_000);
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ' }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '1' }));
+      vi.advanceTimersByTime(50);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    });
+    expect(rateDuringCloseSpy).not.toHaveBeenCalled();
+    expect(recordEscSpy).toHaveBeenCalledTimes(1);
+    expect(recordEscSpy).toHaveBeenCalledWith(2);
+
+    await act(async () => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(closeEscSpy).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+  });
+
+  it('renders depth>=2 grandchild decks and includes child decks in DecksView parent <select>', async () => {
+    const nowIso = '2026-12-01T10:00:00Z';
+    const db = createEmptyDatabase();
+    db.decks = [
+      {
+        id: 'd_root',
+        name: 'Root Deck',
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_child',
+        name: 'Child Deck',
+        parentId: 'd_root',
+        description: '',
+        icon: 'Layers',
+        accentColor: '#10B981',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_grandchild',
+        name: 'Grandchild Deck',
+        parentId: 'd_child',
+        description: '',
+        icon: 'Layers',
+        accentColor: '#3B82F6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    const onCreateDeck = vi.fn();
+    await act(async () => {
+      root.render(
+        <DecksView
+          db={db}
+          selectedDeckId="d_child"
+          onSelectDeck={() => {}}
+          onStartSession={() => {}}
+          onCreateDeck={onCreateDeck}
+          onUpdateDeck={() => {}}
+          onDeleteDeck={() => {}}
+          onEditCard={() => {}}
+          onNewCard={() => {}}
+          onToggleStarCard={() => {}}
+          onToggleMasterCard={() => {}}
+          onToggleSuspendCard={() => {}}
+          onDeleteCard={() => {}}
+          onExportDeck={() => {}}
+        />
+      );
+    });
+
+    expect(container.textContent).toContain('Grandchild Deck');
+
+    const newDeckBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('新建牌组/子章节')
+    );
+    expect(newDeckBtn).toBeTruthy();
+    await act(async () => {
+      newDeckBtn!.click();
+    });
+
+    const parentSelect = Array.from(
+      container.querySelectorAll<HTMLSelectElement>('select')
+    ).find((s) => Array.from(s.options).some((o) => o.value === 'd_child'));
+    expect(parentSelect).toBeTruthy();
+    expect(parentSelect!.value).toBe('d_child');
+  });
+
+  it('clears stale editingCard on clear/delete and resets CardEditorStudio when clicking + 制卡', async () => {
+    const seeded = createSeedDatabase(new Date('2026-12-01T10:00:00Z'));
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.0.2',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => JSON.stringify(seeded)),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async () => ({ canceled: true })),
+      importFile: vi.fn(async () => ({ canceled: true, files: [] })),
+    };
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    const clickNav = async (label: string) => {
+      const navBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes(label));
+      expect(navBtn).toBeTruthy();
+      await act(async () => {
+        navBtn!.click();
+      });
+    };
+
+    // 1. Go to 知识牌组 and click 编辑卡片 on the first card
+    await clickNav('知识牌组');
+    const editBtn = container.querySelector<HTMLButtonElement>('button[title="编辑卡片"]');
+    expect(editBtn).toBeTruthy();
+    await act(async () => {
+      editBtn!.click();
+    });
+    expect(container.textContent).toContain('编辑现有卡片');
+    expect(container.textContent).toContain('保存卡片修改');
+
+    const getEditorFields = () => {
+      const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('form input.input-field'));
+      const textareas = Array.from(container.querySelectorAll<HTMLTextAreaElement>('form textarea.textarea-field'));
+      const selects = Array.from(container.querySelectorAll<HTMLSelectElement>('form select.select-field'));
+      return {
+        titleInput: inputs[0],
+        tagsInput: inputs[inputs.length - 1],
+        frontTextarea: textareas[0],
+        backTextarea: textareas[textareas.length - 1],
+        cardTypeSelect: selects[1],
+      };
+    };
+
+    const editedFields = getEditorFields();
+    expect(editedFields.frontTextarea.value.length).toBeGreaterThan(0);
+
+    // 2. While on the editor tab, clicking topbar "+ 制卡" resets all prior editing form fields
+    const newCardTopbarBtn = container.querySelector<HTMLButtonElement>('button[title="新建卡片 (Ctrl+N)"]');
+    expect(newCardTopbarBtn).toBeTruthy();
+    await act(async () => {
+      newCardTopbarBtn!.click();
+    });
+    expect(container.textContent).not.toContain('编辑现有卡片');
+    expect(container.textContent).toContain('保存并加入记忆规划');
+
+    const clearedFields = getEditorFields();
+    expect(clearedFields.titleInput.value).toBe('');
+    expect(clearedFields.frontTextarea.value).toBe('');
+    expect(clearedFields.backTextarea.value).toBe('');
+    expect(clearedFields.tagsInput.value).toBe('');
+    expect(clearedFields.cardTypeSelect.value).toBe('basic');
+
+    // 3. Edit first card -> delete that card -> return to 制卡与导入 via Sidebar
+    await clickNav('知识牌组');
+    const editBtn2 = container.querySelector<HTMLButtonElement>('button[title="编辑卡片"]');
+    expect(editBtn2).toBeTruthy();
+    await act(async () => {
+      editBtn2!.click();
+    });
+    expect(container.textContent).toContain('编辑现有卡片');
+
+    await clickNav('知识牌组');
+    const deleteBtn = container.querySelector<HTMLButtonElement>('button[title="删除卡片"]');
+    expect(deleteBtn).toBeTruthy();
+    await act(async () => {
+      deleteBtn!.click();
+    });
+
+    await clickNav('制卡与导入');
+    expect(container.textContent).not.toContain('编辑现有卡片');
+    expect(container.textContent).toContain('保存并加入记忆规划');
+
+    // 4. Edit card -> Clear all data -> Sidebar back to 制卡与导入 -> must be clean new-card mode & save without drop
+    await clickNav('知识牌组');
+    const editBtn3 = container.querySelector<HTMLButtonElement>('button[title="编辑卡片"]');
+    expect(editBtn3).toBeTruthy();
+    await act(async () => {
+      editBtn3!.click();
+    });
+    expect(container.textContent).toContain('编辑现有卡片');
+
+    await clickNav('数据与设置');
+    const clearBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('清空为纯净空白工作区')
+    );
+    expect(clearBtn).toBeTruthy();
+    await act(async () => {
+      clearBtn!.click();
+    });
+
+    await clickNav('制卡与导入');
+    expect(container.textContent).not.toContain('编辑现有卡片');
+    expect(container.textContent).toContain('保存并加入记忆规划');
+
+    const afterClearFields = getEditorFields();
+    expect(afterClearFields.titleInput.value).toBe('');
+    expect(afterClearFields.frontTextarea.value).toBe('');
+    expect(afterClearFields.backTextarea.value).toBe('');
+    expect(afterClearFields.tagsInput.value).toBe('');
+
+    // Verify creating & saving a card inserts it cleanly (count badge becomes 1, no silent drop)
+    const setNativeValue = (el: HTMLInputElement | HTMLTextAreaElement, val: string) => {
+      const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      const setter = Object.getOwnPropertyDescriptor(proto, 'value')?.set;
+      setter?.call(el, val);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+
+    await act(async () => {
+      setNativeValue(afterClearFields.frontTextarea, 'Fresh Question After Clear');
+      setNativeValue(afterClearFields.backTextarea, 'Fresh Answer After Clear');
+    });
+
+    const saveBtn = container.querySelector<HTMLButtonElement>('form button[type="submit"]');
+    expect(saveBtn).toBeTruthy();
+    await act(async () => {
+      saveBtn!.click();
+    });
+
+    const decksNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+    ).find((b) => b.textContent?.includes('知识牌组'));
+    expect(decksNav?.textContent).toContain('1');
+  });
+
+  it('switches light/dark theme instantaneously without legacy universal transition class and persists preference', async () => {
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+
+    const toggleBtn = container.querySelector<HTMLButtonElement>('.theme-toggle-btn');
+    expect(toggleBtn).toBeTruthy();
+
+    await act(async () => {
+      toggleBtn!.click();
+    });
+
+    // Flips immediately on click without applying the old expensive theme-transitioning class
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    expect(document.documentElement.classList.contains('theme-transitioning')).toBe(false);
+    expect(toggleBtn!.title).toContain('浅色');
+
+    // Wait past 180ms auto-save debounce to verify persistence
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 220));
+    });
+    const saved = JSON.parse(window.localStorage.getItem('dmplan_database_v1') || '{}');
+    expect(saved.settings?.theme).toBe('dark');
   });
 });

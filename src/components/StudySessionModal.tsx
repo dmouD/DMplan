@@ -42,6 +42,7 @@ interface UndoSnapshot {
   queueIndex: number;
   queueSnapshot: SessionQueueItem[];
   logId: string;
+  rating: Rating;
 }
 
 interface StudySessionModalProps {
@@ -108,19 +109,40 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
 
   const [cardStartedAt, setCardStartedAt] = useState<number>(() => Date.now());
   const [sessionSeconds, setSessionSeconds] = useState(0);
+  const sessionSecondsRef = useRef(0);
   const [completedCount, setCompletedCount] = useState(0);
   const [goodOrEasyCount, setGoodOrEasyCount] = useState(0);
   const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
   const [navDirection, setNavDirection] = useState<'forward' | 'back'>('forward');
   const [isClosing, setIsClosing] = useState(false);
+  const closingRef = useRef(false);
+  const closeTimerRef = useRef<number | null>(null);
   const stageRef = useRef<HTMLElement | null>(null);
 
+  useEffect(() => {
+    return () => {
+      if (closeTimerRef.current !== null) {
+        window.clearTimeout(closeTimerRef.current);
+      }
+    };
+  }, []);
+
   // Play a short exit animation before unmounting the overlay
-  const closeWithAnimation = useCallback(() => {
-    if (isClosing) return;
-    setIsClosing(true);
-    window.setTimeout(onClose, 190);
-  }, [isClosing, onClose]);
+  const closeWithAnimation = useCallback(
+    (recordFocus = false) => {
+      if (closingRef.current) return;
+      closingRef.current = true;
+      if (recordFocus) {
+        const elapsed = sessionSecondsRef.current;
+        if (elapsed >= 60) {
+          onRecordFocusMinutes(Math.round(elapsed / 60));
+        }
+      }
+      setIsClosing(true);
+      closeTimerRef.current = window.setTimeout(onClose, 190);
+    },
+    [onClose, onRecordFocusMinutes]
+  );
 
   // Each new card starts at the top of the stage
   useEffect(() => {
@@ -139,7 +161,11 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   // Live session timer
   useEffect(() => {
     const id = window.setInterval(() => {
-      setSessionSeconds((s) => s + 1);
+      setSessionSeconds((s) => {
+        const next = s + 1;
+        sessionSecondsRef.current = next;
+        return next;
+      });
     }, 1000);
     return () => window.clearInterval(id);
   }, []);
@@ -230,6 +256,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
           queueIndex: index,
           queueSnapshot: queue,
           logId,
+          rating,
         },
       ]);
 
@@ -294,21 +321,22 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     setNavDirection('back');
     setIndex(last.queueIndex);
     setCompletedCount((c) => Math.max(0, c - 1));
+    if (last.rating >= 3) {
+      setGoodOrEasyCount((c) => Math.max(0, c - 1));
+    }
     resetCardView();
   }, [undoStack, onUndoLastRating, resetCardView]);
 
   // Keyboard shortcuts: Space/Enter to reveal, 1..4 mapped to dock buttons left-to-right!
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (closingRef.current) return;
       const tag = (e.target as HTMLElement)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
       if (e.key === 'Escape') {
         e.preventDefault();
-        if (sessionSeconds >= 60) {
-          onRecordFocusMinutes(Math.round(sessionSeconds / 60));
-        }
-        closeWithAnimation();
+        closeWithAnimation(true);
         return;
       }
 
@@ -345,15 +373,10 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     handleRate,
     handleUndo,
     closeWithAnimation,
-    onRecordFocusMinutes,
-    sessionSeconds,
   ]);
 
   const handleCloseWithFocusSave = () => {
-    if (sessionSeconds >= 60) {
-      onRecordFocusMinutes(Math.round(sessionSeconds / 60));
-    }
-    closeWithAnimation();
+    closeWithAnimation(true);
   };
 
   const handleTextMouseUp = () => {

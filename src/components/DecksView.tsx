@@ -85,6 +85,17 @@ export const DecksView: React.FC<DecksViewProps> = ({
     ? db.decks.find((d) => d.id === selectedDeckId) || null
     : null;
   const deckTree = useMemo(() => buildDeckTree(db.decks), [db.decks]);
+  const flattenedDecks = useMemo(() => {
+    const out: { id: string; name: string; depth: number }[] = [];
+    const walk = (nodes: ReturnType<typeof buildDeckTree>) => {
+      for (const n of nodes) {
+        out.push({ id: n.id, name: n.name, depth: n.depth });
+        if (n.children.length > 0) walk(n.children);
+      }
+    };
+    walk(deckTree);
+    return out;
+  }, [deckTree]);
   const scopeIds = useMemo(
     () => getDescendantDeckIds(db.decks, selectedDeckId),
     [db.decks, selectedDeckId]
@@ -139,6 +150,40 @@ export const DecksView: React.FC<DecksViewProps> = ({
     setNewDeckDesc('');
     setShowCreateModal(false);
   };
+
+  const renderDeckTreeNodes = (nodes: ReturnType<typeof buildDeckTree>): React.ReactNode =>
+    nodes.map((node) => (
+      <React.Fragment key={node.id}>
+        <button
+          type="button"
+          className={`dmplan-nav-btn ${selectedDeckId === node.id ? 'is-active' : ''}`}
+          style={node.depth > 0 ? { paddingLeft: 12 + node.depth * 16 } : undefined}
+          onClick={() => onSelectDeck(node.id)}
+        >
+          <span className="dmplan-nav-btn-left">
+            {node.depth === 0 ? (
+              <>
+                <span
+                  style={{
+                    width: 8,
+                    height: 8,
+                    borderRadius: 99,
+                    background: node.accentColor,
+                  }}
+                />
+                <span>{node.name}</span>
+              </>
+            ) : (
+              <span>└ {node.name}</span>
+            )}
+          </span>
+          <span className="dmplan-pill-badge">
+            {computeDeckStats(db, node.id).totalCards}
+          </span>
+        </button>
+        {node.children.length > 0 && renderDeckTreeNodes(node.children)}
+      </React.Fragment>
+    ));
 
   return (
     <div className="dmplan-container">
@@ -249,46 +294,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
             <span>全部牌组汇总</span>
             <span className="dmplan-pill-badge">{db.cards.length}</span>
           </button>
-          {deckTree.map((root) => (
-            <React.Fragment key={root.id}>
-              <button
-                type="button"
-                className={`dmplan-nav-btn ${selectedDeckId === root.id ? 'is-active' : ''}`}
-                onClick={() => onSelectDeck(root.id)}
-              >
-                <span className="dmplan-nav-btn-left">
-                  <span
-                    style={{
-                      width: 8,
-                      height: 8,
-                      borderRadius: 99,
-                      background: root.accentColor,
-                    }}
-                  />
-                  <span>{root.name}</span>
-                </span>
-                <span className="dmplan-pill-badge">
-                  {computeDeckStats(db, root.id).totalCards}
-                </span>
-              </button>
-              {root.children.map((ch) => (
-                <button
-                  key={ch.id}
-                  type="button"
-                  className={`dmplan-nav-btn ${selectedDeckId === ch.id ? 'is-active' : ''}`}
-                  style={{ paddingLeft: 28 }}
-                  onClick={() => onSelectDeck(ch.id)}
-                >
-                  <span className="dmplan-nav-btn-left">
-                    <span>└ {ch.name}</span>
-                  </span>
-                  <span className="dmplan-pill-badge">
-                    {computeDeckStats(db, ch.id).totalCards}
-                  </span>
-                </button>
-              ))}
-            </React.Fragment>
-          ))}
+          {renderDeckTreeNodes(deckTree)}
         </div>
 
         {/* Right Card Browser */}
@@ -611,13 +617,11 @@ export const DecksView: React.FC<DecksViewProps> = ({
                   onChange={(e) => setNewDeckParent(e.target.value)}
                 >
                   <option value="">作为顶级牌组</option>
-                  {db.decks
-                    .filter((d) => !d.parentId)
-                    .map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {d.name}
-                      </option>
-                    ))}
+                  {flattenedDecks.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.depth > 0 ? `${'— '.repeat(d.depth)}${d.name}` : d.name}
+                    </option>
+                  ))}
                 </select>
               </label>
 
