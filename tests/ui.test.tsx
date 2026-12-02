@@ -1194,6 +1194,65 @@ describe('DMplan End-to-End UI Integration', () => {
         todayNav!.click();
       });
       expect(container.textContent).toContain('今日学习与抗遗忘规划');
+
+      // 9. Without strict lock, starting Pomodoro persists across tab switches & flashcard study modal
+      await act(async () => {
+        plannerNav!.click();
+      });
+      const lockSwitchOff = container.querySelector<HTMLButtonElement>(
+        '[data-testid="pomodoro-strict-lock"]'
+      );
+      expect(lockSwitchOff).toBeTruthy();
+      await act(async () => {
+        lockSwitchOff!.click(); // disable strictLock
+      });
+      const startFreeBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="pomodoro-start-btn"]'
+      );
+      expect(startFreeBtn).toBeTruthy();
+      await act(async () => {
+        startFreeBtn!.click();
+      });
+      expect(startFreeBtn!.textContent).toContain('暂停计时');
+
+      // Switch to Today tab -> topbar live Pomodoro pill appears
+      await act(async () => {
+        todayNav!.click();
+      });
+      expect(container.querySelector('[data-testid="topbar-pomodoro-pill"]')).toBeTruthy();
+
+      // Open flashcard study session -> live Pomodoro badge persists inside StudySessionModal
+      const startStudyHeaderBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('header button')
+      ).find((b) => b.textContent?.includes('开始学习'));
+      expect(startStudyHeaderBtn).toBeTruthy();
+      await act(async () => {
+        startStudyHeaderBtn!.click();
+      });
+      expect(container.querySelector('[data-testid="study-pomodoro-badge"]')).toBeTruthy();
+
+      // Exit study session and return to Planner -> timer is STILL running (not reset/stopped!)
+      const exitStudyBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button')
+      ).find((b) => b.textContent?.includes('退出'));
+      expect(exitStudyBtn).toBeTruthy();
+      await act(async () => {
+        exitStudyBtn!.click();
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 260));
+      });
+      await act(async () => {
+        plannerNav!.click();
+      });
+      const stillRunningBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="pomodoro-start-btn"]'
+      );
+      expect(stillRunningBtn?.textContent).toContain('暂停计时');
+      // Pause timer cleanly before teardown
+      await act(async () => {
+        stillRunningBtn!.click();
+      });
     } finally {
       delete window.dmplanAPI;
     }

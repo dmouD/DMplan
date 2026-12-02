@@ -1,6 +1,6 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { BookOpen, ExternalLink, Play, Plus, Sparkles, Upload } from 'lucide-react';
+import { BookOpen, ExternalLink, Pause, Play, Plus, Sparkles, Timer, Upload } from 'lucide-react';
 import {
   AppSettings,
   Deck,
@@ -46,6 +46,7 @@ import {
   saveDMplanDatabase,
 } from './core/storage';
 import { createEmptyDatabase, createSeedDatabase } from './core/seedData';
+import { usePomodoro } from './core/usePomodoro';
 import { NavTab, Sidebar } from './components/Sidebar';
 import { TodayHub } from './components/TodayHub';
 import { DecksView } from './components/DecksView';
@@ -101,7 +102,6 @@ export const App: React.FC = () => {
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('today');
   const [lastWorkspaceTab, setLastWorkspaceTab] = useState<NavTab>('today');
-  const [pomodoroLocked, setPomodoroLocked] = useState(false);
   const [selectedDeckId, setSelectedDeckId] = useState<string | null>(null);
   const [readerDocId, setReaderDocId] = useState<string | null>(null);
   const [editingCard, setEditingCard] = useState<StudyCard | null>(null);
@@ -133,6 +133,50 @@ export const App: React.FC = () => {
       setToast((cur) => (cur && cur.id === id ? null : cur));
     }, 2850);
   }, []);
+
+  const recordFocusSession = useCallback(
+    ({
+      minutes,
+      mode,
+      linkedDeckId,
+      note,
+    }: {
+      minutes: number;
+      mode: 'pomodoro' | 'immersive' | 'reading';
+      linkedDeckId?: string;
+      note?: string;
+    }) => {
+      const now = new Date();
+      setDb((prev) =>
+        prev
+          ? {
+              ...prev,
+              focusSessions: [
+                {
+                  id: `focus_${Date.now().toString(36)}`,
+                  startedAt: now.toISOString(),
+                  dateKey: toLocalDateKey(now),
+                  minutes,
+                  mode,
+                  linkedDeckId,
+                  note,
+                },
+                ...prev.focusSessions,
+              ],
+            }
+          : prev
+      );
+      showToast(`太棒了！已完成 ${minutes} 分钟专注并记入今日打卡`);
+    },
+    [showToast]
+  );
+
+  const pomodoro = usePomodoro({
+    defaultDurationMinutes: db?.settings.focusDurationMinutes || 25,
+    resolveDeckName: (deckId) => db?.decks.find((d) => d.id === deckId)?.name,
+    onComplete: recordFocusSession,
+  });
+  const pomodoroLocked = pomodoro.isStrictlyLocked;
 
   const handleSelectTab = useCallback(
     (tab: NavTab) => {
@@ -614,6 +658,44 @@ export const App: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
+            {pomodoro.isActiveSession && activeTab !== 'planner' && !pomodoroLocked && (
+              <div
+                data-testid="topbar-pomodoro-pill"
+                className="flex items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 py-1 pr-1.5 pl-3 text-xs font-semibold text-brand-ink"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('planner')}
+                  className="inline-flex items-center gap-1.5 outline-none hover:text-primary"
+                  title="返回番茄专注钟"
+                >
+                  <span
+                    className={
+                      pomodoro.running
+                        ? 'size-2 animate-pulse rounded-full bg-primary'
+                        : 'size-2 rounded-full bg-amber-500'
+                    }
+                  />
+                  <Timer className="size-3.5" />
+                  <span className="font-mono tabular-nums">
+                    {String(Math.floor(pomodoro.secondsLeft / 60)).padStart(2, '0')}:
+                    {String(pomodoro.secondsLeft % 60).padStart(2, '0')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={pomodoro.toggleRunning}
+                  title={pomodoro.running ? '暂停番茄钟' : '继续番茄钟'}
+                  className="grid size-6 place-items-center rounded-full bg-background/80 text-foreground transition-colors hover:bg-background"
+                >
+                  {pomodoro.running ? (
+                    <Pause className="size-3" />
+                  ) : (
+                    <Play className="size-3" fill="currentColor" />
+                  )}
+                </button>
+              </div>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -1098,7 +1180,7 @@ export const App: React.FC = () => {
           {activeTab === 'planner' && (
             <PlannerFocusView
               db={db}
-              onFocusLockChange={setPomodoroLocked}
+              pomodoro={pomodoro}
               onStartDeckStudy={(dId) => handleStartSession(dId, 'smart')}
               onAddTask={(taskInput: Omit<PlanTask, 'id' | 'createdAt'>) => {
                 const task: PlanTask = {
@@ -1133,29 +1215,6 @@ export const App: React.FC = () => {
                     : prev
                 )
               }
-              onRecordFocusSession={({ minutes, mode, linkedDeckId, note }) => {
-                const now = new Date();
-                setDb((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        focusSessions: [
-                          {
-                            id: `focus_${Date.now().toString(36)}`,
-                            startedAt: now.toISOString(),
-                            dateKey: toLocalDateKey(now),
-                            minutes,
-                            mode,
-                            linkedDeckId,
-                            note,
-                          },
-                          ...prev.focusSessions,
-                        ],
-                      }
-                    : prev
-                );
-                showToast(`太棒了！已记录 ${minutes} 分钟专注时长`);
-              }}
               onPostponeAllDue={(days) => {
                 setDb((prev) =>
                   prev
@@ -1277,6 +1336,7 @@ export const App: React.FC = () => {
           initialQueue={activeSession.queue}
           mode={activeSession.mode}
           deckTitle={activeSession.deckTitle}
+          pomodoro={pomodoro}
           onRateCard={handleRateCard}
           onUndoLastRating={handleUndoRating}
           onToggleStar={(cId) =>

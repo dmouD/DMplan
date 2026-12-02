@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
@@ -19,6 +19,7 @@ import {
 import { DMplanDatabase, PlanTask } from '../types/models';
 import { computeDeckStats } from '../core/analytics';
 import { toLocalDateKey } from '../core/fsrs';
+import { PomodoroController, usePomodoro } from '../core/usePomodoro';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -50,31 +51,39 @@ import { cn } from '@/lib/utils';
 
 interface PlannerFocusViewProps {
   db: DMplanDatabase;
+  pomodoro?: PomodoroController;
   onAddTask: (task: Omit<PlanTask, 'id' | 'createdAt'>) => void;
   onToggleTask: (taskId: string) => void;
   onDeleteTask: (taskId: string) => void;
-  onRecordFocusSession: (params: {
+  onRecordFocusSession?: (params: {
     minutes: number;
     mode: 'pomodoro' | 'immersive' | 'reading';
     linkedDeckId?: string;
     note?: string;
   }) => void;
   onPostponeAllDue: (days: number) => void;
-  onFocusLockChange?: (locked: boolean) => void;
   onStartDeckStudy?: (deckId: string) => void;
 }
 
 export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
   db,
+  pomodoro: externalPomodoro,
   onAddTask,
   onToggleTask,
   onDeleteTask,
   onRecordFocusSession,
   onPostponeAllDue,
-  onFocusLockChange,
   onStartDeckStudy,
 }) => {
   const todayKey = toLocalDateKey(new Date());
+
+  // Fallback local Pomodoro controller when mounted standalone (e.g. unit tests)
+  const fallbackPomodoro = usePomodoro({
+    defaultDurationMinutes: db.settings.focusDurationMinutes || 25,
+    resolveDeckName: (deckId) => db.decks.find((d) => d.id === deckId)?.name,
+    onComplete: (params) => onRecordFocusSession?.(params),
+  });
+  const pomodoro = externalPomodoro ?? fallbackPomodoro;
 
   // Task creation state
   const [title, setTitle] = useState('');
@@ -83,41 +92,27 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
   const [estimatedMinutes] = useState(25);
   const [linkedDeckId, setLinkedDeckId] = useState('');
 
-  // Pomodoro Timer state
-  const [presetMinutes, setPresetMinutes] = useState(
-    db.settings.focusDurationMinutes || 25
-  );
-  const [secondsLeft, setSecondsLeft] = useState(presetMinutes * 60);
-  const [running, setRunning] = useState(false);
-  const [strictLock, setStrictLock] = useState(false);
+  // Local UI state for emergency exit dialog & vacation postpone selector
   const [abandonDialogOpen, setAbandonDialogOpen] = useState(false);
-  const [lastCompletedSummary, setLastCompletedSummary] = useState<{
-    minutes: number;
-    deckId?: string;
-    deckName?: string;
-  } | null>(null);
-  const [focusDeckId, setFocusDeckId] = useState('');
-  const [focusNote, setFocusNote] = useState('');
   const [postponeDays, setPostponeDays] = useState(1);
-  const completedSessionRef = useRef(false);
 
-  const isStrictlyLocked = running && strictLock;
-
-  // Propagate strict focus lock to App shell so all navigation/shortcuts are hard-blocked
-  useEffect(() => {
-    onFocusLockChange?.(isStrictlyLocked);
-    return () => {
-      onFocusLockChange?.(false);
-    };
-  }, [isStrictlyLocked, onFocusLockChange]);
-
-  useEffect(() => {
-    if (!running) return;
-    const id = window.setInterval(() => {
-      setSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [running]);
+  const {
+    presetMinutes,
+    secondsLeft,
+    running,
+    strictLock,
+    isStrictlyLocked,
+    focusDeckId,
+    focusNote,
+    lastCompletedSummary,
+    selectPreset,
+    toggleRunning,
+    reset,
+    abandon,
+    setStrictLock,
+    setFocusDeckId,
+    setFocusNote,
+  } = pomodoro;
 
   const selectedFocusDeck = useMemo(
     () => db.decks.find((d) => d.id === focusDeckId) ?? null,
@@ -129,49 +124,9 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
     return computeDeckStats(db, selectedFocusDeck.id);
   }, [db, selectedFocusDeck]);
 
-  useEffect(() => {
-    if (secondsLeft > 0) {
-      completedSessionRef.current = false;
-      return;
-    }
-    if (running && !completedSessionRef.current) {
-      completedSessionRef.current = true;
-      setRunning(false);
-      setAbandonDialogOpen(false);
-      setSecondsLeft(presetMinutes * 60);
-      setLastCompletedSummary({
-        minutes: presetMinutes,
-        deckId: focusDeckId || undefined,
-        deckName: selectedFocusDeck?.name,
-      });
-      onRecordFocusSession({
-        minutes: presetMinutes,
-        mode: 'pomodoro',
-        linkedDeckId: focusDeckId || undefined,
-        note: focusNote || `完成 ${presetMinutes} 分钟番茄专注`,
-      });
-    }
-  }, [
-    running,
-    secondsLeft,
-    presetMinutes,
-    focusDeckId,
-    focusNote,
-    selectedFocusDeck?.name,
-    onRecordFocusSession,
-  ]);
-
-  const selectPreset = (mins: number) => {
-    if (isStrictlyLocked) return;
-    setRunning(false);
-    setPresetMinutes(mins);
-    setSecondsLeft(mins * 60);
-  };
-
   const handleConfirmAbandon = () => {
     setAbandonDialogOpen(false);
-    setRunning(false);
-    setSecondsLeft(presetMinutes * 60);
+    abandon();
   };
 
   const handleCreateTask = (e: React.FormEvent) => {
@@ -335,7 +290,10 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                 )}
               </div>
 
-              <div className="mt-4 mb-4 text-[54px] leading-none font-extrabold tracking-[0.03em] tabular-nums">
+              <div
+                data-testid="pomodoro-clock"
+                className="mt-4 mb-4 text-[54px] leading-none font-extrabold tracking-[0.03em] tabular-nums"
+              >
                 {mm}:{ss}
               </div>
 
@@ -452,10 +410,7 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                   type="button"
                   size="xl"
                   data-testid="pomodoro-start-btn"
-                  onClick={() => {
-                    setLastCompletedSummary(null);
-                    setRunning((r) => !r);
-                  }}
+                  onClick={toggleRunning}
                 >
                   {running ? (
                     <Pause />
@@ -477,15 +432,18 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                   size="xl"
                   variant="outline"
                   disabled={isStrictlyLocked}
-                  onClick={() => {
-                    setRunning(false);
-                    setSecondsLeft(presetMinutes * 60);
-                  }}
+                  onClick={reset}
                 >
                   <RotateCcw />
                   <span>重置</span>
                 </Button>
               </div>
+
+              {running && !strictLock && (
+                <p className="mt-3 text-xs text-muted-foreground">
+                  后台持续计时中 · 可自由切换去复习卡片或精读，倒计时不会中断
+                </p>
+              )}
 
               {lastCompletedSummary && (
                 <div className="mt-4 flex w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-left text-xs">
