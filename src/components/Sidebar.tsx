@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   BookOpen,
@@ -26,6 +26,7 @@ export type NavTab =
 
 interface SidebarProps {
   db: DMplanDatabase;
+  theme?: 'light' | 'dark';
   activeTab: NavTab;
   selectedDeckId: string | null;
   streak: StreakSummary;
@@ -36,6 +37,7 @@ interface SidebarProps {
 
 export const Sidebar: React.FC<SidebarProps> = ({
   db,
+  theme,
   activeTab,
   selectedDeckId,
   streak,
@@ -43,9 +45,24 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectDeck,
   onToggleTheme,
 }) => {
-  const globalStats = computeDeckStats(db, null);
+  const effectiveTheme = theme ?? db.settings.theme;
+  const { globalStats, deckTree, dueByDeckId } = useMemo(() => {
+    const viewDb = {
+      decks: db.decks,
+      cards: db.cards,
+      reviewLogs: db.reviewLogs,
+    } as DMplanDatabase;
+    const dueMap = new Map<string, number>();
+    for (const d of db.decks) {
+      dueMap.set(d.id, computeDeckStats(viewDb, d.id).dueCount);
+    }
+    return {
+      globalStats: computeDeckStats(viewDb, null),
+      deckTree: buildDeckTree(db.decks),
+      dueByDeckId: dueMap,
+    };
+  }, [db.decks, db.cards, db.reviewLogs]);
   const totalActionable = globalStats.dueCount + globalStats.newAvailableCount;
-  const deckTree = buildDeckTree(db.decks);
 
   // Sliding active-tab indicator measured from the real DOM position
   const navRef = useRef<HTMLElement | null>(null);
@@ -118,7 +135,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const renderDeckNodes = (nodes: ReturnType<typeof buildDeckTree>) =>
     nodes.map((node) => {
-      const st = computeDeckStats(db, node.id);
+      const dueCount = dueByDeckId.get(node.id) ?? 0;
       const isSelected = activeTab === 'decks' && selectedDeckId === node.id;
       return (
         <React.Fragment key={node.id}>
@@ -143,8 +160,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               />
               <span>{node.name}</span>
             </span>
-            {st.dueCount > 0 && (
-              <span className="dmplan-pill-badge is-due">{st.dueCount}</span>
+            {dueCount > 0 && (
+              <span className="dmplan-pill-badge is-due">{dueCount}</span>
             )}
           </button>
           {node.children.length > 0 && renderDeckNodes(node.children)}
@@ -164,12 +181,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
         </div>
         <button
           type="button"
-          className="btn btn-ghost"
-          style={{ padding: '7px' }}
+          className="btn btn-ghost theme-toggle-btn"
           onClick={onToggleTheme}
-          title={db.settings.theme === 'dark' ? '切换清爽浅色' : '切换夜间护眼深色'}
+          title={effectiveTheme === 'dark' ? '切换清爽浅色' : '切换夜间护眼深色'}
         >
-          {db.settings.theme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
+          {effectiveTheme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
         </button>
       </div>
 

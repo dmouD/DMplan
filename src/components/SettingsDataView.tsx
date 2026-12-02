@@ -18,6 +18,7 @@ import { getDesktopAPI, hasDesktopAPI } from '../core/storage';
 
 interface SettingsDataViewProps {
   db: DMplanDatabase;
+  theme?: 'light' | 'dark';
   platformInfo: PlatformInfo | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
   onExportFullBackup: () => void;
@@ -29,6 +30,7 @@ interface SettingsDataViewProps {
 
 export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
   db,
+  theme,
   platformInfo,
   onUpdateSettings,
   onExportFullBackup,
@@ -37,6 +39,7 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
   onClearAllData,
   onNotifyError,
 }) => {
+  const effectiveTheme = theme ?? db.settings.theme;
   const [inlineError, setInlineError] = useState<string | null>(null);
 
   const reportError = (msg: string) => {
@@ -111,7 +114,7 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
             </div>
             <select
               className="select-field"
-              value={db.settings.theme}
+              value={effectiveTheme}
               onChange={(e) =>
                 onUpdateSettings({ theme: e.target.value as 'light' | 'dark' })
               }

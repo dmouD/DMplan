@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -39,10 +39,28 @@ export const TodayHub: React.FC<TodayHubProps> = ({
   onToggleTask,
 }) => {
   const [selectedMode, setSelectedMode] = useState<StudySessionMode>('smart');
-  const globalStats = computeDeckStats(db, null);
-  const deckRoots = buildDeckTree(db.decks);
+  const { globalStats, deckRoots, rootStatsMap } = useMemo(() => {
+    const viewDb = {
+      decks: db.decks,
+      cards: db.cards,
+      reviewLogs: db.reviewLogs,
+    } as DMplanDatabase;
+    const roots = buildDeckTree(db.decks);
+    const map = new Map<string, ReturnType<typeof computeDeckStats>>();
+    for (const r of roots) {
+      map.set(r.id, computeDeckStats(viewDb, r.id));
+    }
+    return {
+      globalStats: computeDeckStats(viewDb, null),
+      deckRoots: roots,
+      rootStatsMap: map,
+    };
+  }, [db.decks, db.cards, db.reviewLogs]);
   const todayKey = toLocalDateKey(new Date());
-  const todayTasks = db.tasks.filter((t) => t.dueDate <= todayKey);
+  const todayTasks = useMemo(
+    () => db.tasks.filter((t) => t.dueDate <= todayKey),
+    [db.tasks, todayKey]
+  );
 
   const totalPlannedToday =
     globalStats.dueCount +
@@ -322,7 +340,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
         ) : (
         <div className="deck-grid">
           {deckRoots.map((deck) => {
-            const st = computeDeckStats(db, deck.id);
+            const st = rootStatsMap.get(deck.id) ?? computeDeckStats(db, deck.id);
             const masteryPct =
               st.totalCards > 0
                 ? Math.round((st.masteredCount / st.totalCards) * 100)

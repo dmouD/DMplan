@@ -842,4 +842,34 @@ describe('DMplan End-to-End UI Integration', () => {
     ).find((b) => b.textContent?.includes('知识牌组'));
     expect(decksNav?.textContent).toContain('1');
   });
+
+  it('switches light/dark theme instantaneously without legacy universal transition class and persists preference', async () => {
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    expect(document.documentElement.getAttribute('data-theme')).toBe('light');
+
+    const toggleBtn = container.querySelector<HTMLButtonElement>('.theme-toggle-btn');
+    expect(toggleBtn).toBeTruthy();
+
+    await act(async () => {
+      toggleBtn!.click();
+    });
+
+    // Flips immediately on click without applying the old expensive theme-transitioning class
+    expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
+    expect(document.documentElement.classList.contains('theme-transitioning')).toBe(false);
+    expect(toggleBtn!.title).toContain('浅色');
+
+    // Wait past 180ms auto-save debounce to verify persistence
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 220));
+    });
+    const saved = JSON.parse(window.localStorage.getItem('dmplan_database_v1') || '{}');
+    expect(saved.settings?.theme).toBe('dark');
+  });
 });

@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { BookOpen, Play, Plus, Upload } from 'lucide-react';
 import {
   AppSettings,
@@ -90,8 +91,9 @@ export const App: React.FC = () => {
   } | null>(null);
 
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
+  const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const scrollBodyRef = useRef<HTMLElement | null>(null);
-  const prevThemeRef = useRef<string | null>(null);
+  const themeSwitchCleanupRef = useRef<number | null>(null);
   const dbRef = useRef<DMplanDatabase | null>(null);
   const skipAutoSaveDbRef = useRef<DMplanDatabase | null>(null);
   const pendingSaveTimerRef = useRef<number | null>(null);
@@ -131,6 +133,8 @@ export const App: React.FC = () => {
       ([{ db: loadedDb, warning }, pInfo]) => {
         if (!mounted) return;
         skipAutoSaveDbRef.current = loadedDb;
+        setTheme(loadedDb.settings.theme);
+        document.documentElement.setAttribute('data-theme', loadedDb.settings.theme);
         setDb(loadedDb);
         setPlatformInfo(pInfo);
         if (warning) {
@@ -143,18 +147,103 @@ export const App: React.FC = () => {
     };
   }, [showToast]);
 
+  const applyThemeSmoothly = useCallback((nextTheme: 'light' | 'dark') => {
+    const root = document.documentElement;
+    if (root.getAttribute('data-theme') === nextTheme && theme === nextTheme) {
+      return;
+    }
+
+    if (themeSwitchCleanupRef.current !== null) {
+      window.clearTimeout(themeSwitchCleanupRef.current);
+      themeSwitchCleanupRef.current = null;
+    }
+
+    const clearSwitchingClass = () => {
+      if (themeSwitchCleanupRef.current !== null) {
+        window.clearTimeout(themeSwitchCleanupRef.current);
+        themeSwitchCleanupRef.current = null;
+      }
+      root.classList.remove('theme-switching');
+    };
+
+    const commitDomTheme = () => {
+      root.setAttribute('data-theme', nextTheme);
+      flushSync(() => {
+        setTheme(nextTheme);
+      });
+    };
+
+    type ViewTransitionDoc = Document & {
+      startViewTransition?: (cb: () => void) => {
+        ready: Promise<void>;
+        finished: Promise<void>;
+      };
+    };
+    const vtDoc = document as ViewTransitionDoc;
+    const prefersReducedMotion =
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    root.classList.add('theme-switching');
+    themeSwitchCleanupRef.current = window.setTimeout(clearSwitchingClass, 320);
+
+    if (typeof vtDoc.startViewTransition === 'function' && !prefersReducedMotion) {
+      try {
+        const vt = vtDoc.startViewTransition(commitDomTheme);
+        vt.ready.then(clearSwitchingClass, clearSwitchingClass);
+        vt.finished.catch(() => {});
+      } catch {
+        commitDomTheme();
+        clearSwitchingClass();
+      }
+    } else {
+      root.setAttribute('data-theme', nextTheme);
+      setTheme(nextTheme);
+      if (typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(() => {
+          window.requestAnimationFrame(clearSwitchingClass);
+        });
+      } else {
+        clearSwitchingClass();
+      }
+    }
+
+    // Immediately keep dbRef in sync so pagehide/beforeunload never loses the theme change,
+    // while deferring full React state reconciliation so the GPU cross-fade stays 120fps.
+    if (dbRef.current) {
+      dbRef.current = {
+        ...dbRef.current,
+        settings: { ...dbRef.current.settings, theme: nextTheme },
+      };
+      hasPendingSaveRef.current = true;
+    }
+
+    startTransition(() => {
+      setDb((prev) =>
+        prev
+          ? {
+              ...prev,
+              settings: {
+                ...prev.settings,
+                theme: nextTheme,
+              },
+            }
+          : prev
+      );
+    });
+  }, [theme]);
+
   // Sync theme & typography attributes + debounced auto-save database
   useEffect(() => {
     dbRef.current = db;
     if (!db) return;
     const root = document.documentElement;
-    // Cross-fade colors only when the theme actually changes (not on first paint)
-    if (prevThemeRef.current && prevThemeRef.current !== db.settings.theme) {
-      root.classList.add('theme-transitioning');
-      window.setTimeout(() => root.classList.remove('theme-transitioning'), 450);
+    if (root.getAttribute('data-theme') !== db.settings.theme) {
+      root.setAttribute('data-theme', db.settings.theme);
     }
-    prevThemeRef.current = db.settings.theme;
-    root.setAttribute('data-theme', db.settings.theme);
+    if (theme !== db.settings.theme) {
+      setTheme(db.settings.theme);
+    }
     root.setAttribute('data-font-scale', db.settings.fontScale);
     root.setAttribute('data-reader-width', db.settings.readerWidth);
 
@@ -237,7 +326,7 @@ export const App: React.FC = () => {
             todayCards: 0,
             todayMinutes: 0,
           },
-    [db]
+    [db?.reviewLogs, db?.focusSessions]
   );
 
   const handleStartSession = useCallback(
@@ -428,23 +517,14 @@ export const App: React.FC = () => {
     <div className="dmplan-shell">
       <Sidebar
         db={db}
+        theme={theme}
         activeTab={activeTab}
         selectedDeckId={selectedDeckId}
         streak={streak}
         onSelectTab={setActiveTab}
         onSelectDeck={setSelectedDeckId}
         onToggleTheme={() =>
-          setDb((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  settings: {
-                    ...prev.settings,
-                    theme: prev.settings.theme === 'dark' ? 'light' : 'dark',
-                  },
-                }
-              : prev
-          )
+          applyThemeSmoothly(theme === 'dark' ? 'light' : 'dark')
         }
       />
 
@@ -1001,15 +1081,23 @@ export const App: React.FC = () => {
           {activeTab === 'settings' && (
             <SettingsDataView
               db={db}
+              theme={theme}
               platformInfo={platformInfo}
               onNotifyError={showToast}
-              onUpdateSettings={(patch: Partial<AppSettings>) =>
+              onUpdateSettings={(patch: Partial<AppSettings>) => {
+                if (patch.theme && Object.keys(patch).length === 1) {
+                  applyThemeSmoothly(patch.theme);
+                  return;
+                }
+                if (patch.theme) {
+                  applyThemeSmoothly(patch.theme);
+                }
                 setDb((prev) =>
                   prev
                     ? { ...prev, settings: { ...prev.settings, ...patch } }
                     : prev
-                )
-              }
+                );
+              }}
               onExportFullBackup={() => {
                 const stamp = toLocalDateKey(new Date());
                 handleExportText(
@@ -1026,6 +1114,7 @@ export const App: React.FC = () => {
                     return;
                   }
                   setDb(parsed);
+                  setTheme(parsed.settings.theme);
                   setSelectedDeckId(null);
                   setReaderDocId(null);
                   setEditingCard(null);
@@ -1038,6 +1127,7 @@ export const App: React.FC = () => {
               onResetToSeed={() => {
                 const seeded = createSeedDatabase(new Date());
                 setDb(seeded);
+                setTheme(seeded.settings.theme);
                 setSelectedDeckId(null);
                 setReaderDocId(null);
                 setEditingCard(null);
@@ -1047,6 +1137,7 @@ export const App: React.FC = () => {
               onClearAllData={() => {
                 const empty = createEmptyDatabase();
                 setDb(empty);
+                setTheme(empty.settings.theme);
                 setSelectedDeckId(null);
                 setReaderDocId(null);
                 setEditingCard(null);
