@@ -5,6 +5,7 @@ import {
   Circle,
   FilePlus2,
   Highlighter,
+  ListTree,
   Play,
   Sparkles,
   Trash2,
@@ -12,6 +13,21 @@ import {
 import { DMplanDatabase, ReadingDocument, StudySessionMode } from '../types/models';
 import { renderRichMarkdown } from '../core/markdown';
 import { RichContent } from './RichContent';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
+import { Input } from '@/components/ui/input';
+import { Progress } from '@/components/ui/progress';
+import { Separator } from '@/components/ui/separator';
+import { cn } from '@/lib/utils';
 
 interface ReaderStudioProps {
   db: DMplanDatabase;
@@ -29,6 +45,15 @@ interface ReaderStudioProps {
   onOpenMarkdownImporter: () => void;
   onStartPassageSession: (deckId: string, mode: StudySessionMode) => void;
 }
+
+const sectionLabelClass =
+  'flex items-center justify-between gap-2 px-2 pb-1.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase';
+
+const listBtnClass =
+  'flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13px] font-medium text-foreground/80 outline-none transition-colors hover:bg-muted hover:text-foreground focus-visible:ring-[3px] focus-visible:ring-ring/50 [&_svg]:shrink-0';
+
+const listBtnActiveClass =
+  'bg-primary/10 font-semibold text-brand-ink hover:bg-primary/10 hover:text-brand-ink';
 
 export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   db,
@@ -77,25 +102,26 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
   if (!activeDoc) {
     return (
-      <div className="dmplan-container">
-        <div
-          className="dmplan-card"
-          style={{ textAlign: 'center', padding: '52px 24px' }}
-        >
-          <BookOpen size={40} color="#14B886" style={{ marginBottom: 12 }} />
-          <h2 style={{ margin: '0 0 8px' }}>README / 长文渐进精读工作台</h2>
-          <p style={{ color: 'var(--text-secondary)', maxWidth: 520, margin: '0 auto 20px' }}>
-            导入任意 Markdown 教程、`README.md` 手册或公式推导讲义，按章节沉浸阅读并划词一键转化为抗遗忘复习闪卡。
-          </p>
-          <button
-            type="button"
-            className="btn btn-primary btn-lg"
-            onClick={onOpenMarkdownImporter}
-          >
-            <FilePlus2 size={18} />
-            <span>导入首篇 README / Markdown 文档</span>
-          </button>
-        </div>
+      <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6">
+        <Card className="py-0">
+          <Empty className="gap-5 md:py-14">
+            <EmptyHeader className="max-w-[520px]">
+              <EmptyMedia variant="icon" className="size-14 rounded-xl bg-primary/10 text-primary">
+                <BookOpen className="size-8" />
+              </EmptyMedia>
+              <EmptyTitle className="text-xl font-bold">README / 长文渐进精读工作台</EmptyTitle>
+              <EmptyDescription className="leading-relaxed">
+                导入任意 Markdown 教程、`README.md` 手册或公式推导讲义，按章节沉浸阅读并划词一键转化为抗遗忘复习闪卡。
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button type="button" size="xl" onClick={onOpenMarkdownImporter}>
+                <FilePlus2 />
+                <span>导入首篇 README / Markdown 文档</span>
+              </Button>
+            </EmptyContent>
+          </Empty>
+        </Card>
       </div>
     );
   }
@@ -106,280 +132,231 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   const linkedCardsCount = db.cards.filter(
     (c) => c.sourceDocId === activeDoc.id
   ).length;
+  const sectionPct =
+    activeDoc.sections.length > 0
+      ? Math.round((doneCount / activeDoc.sections.length) * 100)
+      : 0;
+
+  const addHighlight = (makeCloze: boolean) => {
+    if (!activeSection) return;
+    onAddHighlightCard({
+      docId: activeDoc.id,
+      sectionId: activeSection.id,
+      deckId: activeDoc.deckId,
+      quote: selectedText,
+      note: highlightNote,
+      makeCloze,
+    });
+    setSelectedText('');
+    setHighlightNote('');
+  };
 
   return (
-    <div className="dmplan-container" style={{ maxWidth: 1320 }}>
+    <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-6">
       {/* Reader Header */}
-      <div
-        className="dmplan-card"
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 14,
-        }}
-      >
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <span className="dmplan-pill-badge">渐进式精读 · README Studio</span>
-            <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+      <Card className="flex-row flex-wrap items-center justify-between gap-3.5 px-6 py-5">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant="soft">渐进式精读 · README Studio</Badge>
+            <span className="text-[12.5px] text-muted-foreground">
               归属牌组：{deckName} · 已关联 {linkedCardsCount} 张卡片
             </span>
           </div>
-          <h2 style={{ margin: '6px 0 0', fontSize: 20, fontWeight: 800 }}>
-            {activeDoc.title}
-          </h2>
+          <h2 className="mt-1.5 text-xl font-extrabold tracking-tight">{activeDoc.title}</h2>
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          <button
+        <div className="flex flex-wrap gap-2">
+          <Button
             type="button"
-            className="btn"
+            variant="outline"
             onClick={() => setViewWholeDoc((v) => !v)}
           >
             <span>{viewWholeDoc ? '切换分章节专注精读' : '切换全文通览模式'}</span>
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="btn btn-primary"
             onClick={() => onStartPassageSession(activeDoc.deckId, 'passage')}
           >
-            <Play size={14} fill="currentColor" />
+            <Play className="size-3.5" fill="currentColor" />
             <span>进入精读复习专场</span>
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={onOpenMarkdownImporter}
-          >
-            <FilePlus2 size={15} />
+          </Button>
+          <Button type="button" variant="outline" onClick={onOpenMarkdownImporter}>
+            <FilePlus2 />
             <span>导入新 Markdown</span>
-          </button>
+          </Button>
         </div>
-      </div>
+      </Card>
 
       {/* Three-Pane Studio Layout */}
-      <div className="layout-reader-studio">
+      <div className="grid items-start gap-[18px] lg:grid-cols-[220px_minmax(0,1fr)] min-[1440px]:grid-cols-[228px_minmax(0,1fr)_256px]">
         {/* Left: Document & Chapter List */}
-        <div className="dmplan-card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <Card className="gap-3 p-3.5 lg:sticky lg:top-4">
           <div>
-            <div className="dmplan-nav-label">精读文档书架</div>
-            {db.documents.map((doc) => (
-              <div
-                key={doc.id}
-                style={{ display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}
-              >
-                <button
-                  type="button"
-                  className={`dmplan-nav-btn ${doc.id === activeDoc.id ? 'is-active' : ''}`}
-                  style={{ flex: 1, minWidth: 0 }}
-                  onClick={() => {
-                    setSelectedDocId(doc.id);
-                    setSelectedSectionId(doc.sections[0]?.id || '');
-                  }}
-                >
-                  <span className="dmplan-nav-btn-left">
-                    <BookOpen size={14} style={{ flexShrink: 0 }} />
-                    <span>{doc.title}</span>
-                  </span>
-                </button>
-                {db.documents.length > 1 && (
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    style={{ padding: 5, color: 'var(--text-muted)', flexShrink: 0 }}
-                    onClick={() => onDeleteDocument(doc.id)}
-                    title="移除文档"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                )}
-              </div>
-            ))}
+            <div className={sectionLabelClass}>精读文档书架</div>
+            <div className="flex flex-col gap-0.5">
+              {db.documents.map((doc) => {
+                const isActiveDoc = doc.id === activeDoc.id;
+                return (
+                  <div key={doc.id} className="flex min-w-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      aria-current={isActiveDoc ? 'true' : undefined}
+                      className={cn(listBtnClass, 'flex-1', isActiveDoc && listBtnActiveClass)}
+                      onClick={() => {
+                        setSelectedDocId(doc.id);
+                        setSelectedSectionId(doc.sections[0]?.id || '');
+                      }}
+                    >
+                      <BookOpen className="size-3.5" />
+                      <span className="truncate">{doc.title}</span>
+                    </button>
+                    {db.documents.length > 1 && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-xs"
+                        className="text-muted-foreground hover:text-again"
+                        onClick={() => onDeleteDocument(doc.id)}
+                        title="移除文档"
+                      >
+                        <Trash2 className="size-[13px]" />
+                      </Button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
           </div>
 
-          <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
-            <div
-              className="dmplan-nav-label"
-              style={{ display: 'flex', justifyContent: 'space-between' }}
-            >
+          <Separator />
+
+          <div>
+            <div className={sectionLabelClass}>
               <span>章节进度</span>
-              <span>
+              <span className="tabular-nums">
                 {doneCount}/{activeDoc.sections.length}
               </span>
             </div>
-            {activeDoc.sections.map((sec) => {
-              const isCurrent = !viewWholeDoc && activeSection?.id === sec.id;
-              return (
-                <button
-                  key={sec.id}
-                  type="button"
-                  className={`dmplan-nav-btn ${isCurrent ? 'is-active' : ''}`}
-                  onClick={() => {
-                    setViewWholeDoc(false);
-                    setSelectedSectionId(sec.id);
-                  }}
-                >
-                  <span className="dmplan-nav-btn-left">
+            <Progress
+              value={sectionPct}
+              className="mx-2 mb-2 h-1.5 w-auto bg-muted"
+              aria-label="章节进度"
+            />
+            <div className="flex flex-col gap-0.5">
+              {activeDoc.sections.map((sec) => {
+                const isCurrent = !viewWholeDoc && activeSection?.id === sec.id;
+                return (
+                  <button
+                    key={sec.id}
+                    type="button"
+                    aria-current={isCurrent ? 'true' : undefined}
+                    className={cn(listBtnClass, isCurrent && listBtnActiveClass)}
+                    onClick={() => {
+                      setViewWholeDoc(false);
+                      setSelectedSectionId(sec.id);
+                    }}
+                  >
                     {sec.completed ? (
-                      <CheckCircle2 size={15} color="#14B886" />
+                      <CheckCircle2 className="size-[15px] text-good" />
                     ) : (
-                      <Circle size={15} color="var(--text-muted)" />
+                      <Circle className="size-[15px] text-muted-foreground" />
                     )}
-                    <span>{sec.heading}</span>
-                  </span>
-                </button>
-              );
-            })}
+                    <span className="truncate">{sec.heading}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        </Card>
 
         {/* Center: Spacious README Typography Paper */}
         <article
-          className="study-reader-paper"
+          className="min-h-[540px] min-w-0 rounded-2xl border bg-card px-6 py-8 text-card-foreground shadow-card sm:px-[46px] sm:py-[38px]"
           onMouseUp={handleMouseUp}
-          style={{ minHeight: 540 }}
         >
           <RichContent markdown={markdownToRender} revealAllCloze={true} />
 
           {!viewWholeDoc && activeSection && (
-            <div
-              style={{
-                marginTop: 32,
-                paddingTop: 18,
-                borderTop: '1px solid var(--border-subtle)',
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-              }}
-            >
-              <span style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+            <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t pt-[18px]">
+              <span className="text-[13px] text-muted-foreground">
                 提示：用鼠标在正文中划选任意关键定义或公式，即可在右侧一键生成挖空闪卡。
               </span>
-              <button
+              <Button
                 type="button"
-                className={`btn ${activeSection.completed ? '' : 'btn-primary'}`}
+                variant={activeSection.completed ? 'outline' : 'default'}
                 onClick={() => onToggleSectionDone(activeDoc.id, activeSection.id)}
               >
-                <CheckCircle2 size={16} />
+                <CheckCircle2 />
                 <span>
                   {activeSection.completed ? '已完成精读（点击撤销）' : '标记本节已精读掌握'}
                 </span>
-              </button>
+              </Button>
             </div>
           )}
         </article>
 
         {/* Right: Highlight-to-Flashcard Extractor & Outline */}
-        <aside className="dmplan-card" style={{ padding: 16, display: 'flex', flexDirection: 'column', gap: 14 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 750, fontSize: 14 }}>
-            <Highlighter size={16} color="#14B886" />
+        <Card
+          role="complementary"
+          className="gap-3.5 p-4 lg:col-span-full min-[1440px]:sticky min-[1440px]:top-4 min-[1440px]:col-span-1"
+        >
+          <div className="flex items-center gap-2 text-sm font-bold">
+            <Highlighter className="size-4 text-primary" />
             <span>划词摘录与制卡助手</span>
           </div>
 
           {selectedText ? (
-            <div
-              style={{
-                padding: 12,
-                borderRadius: 12,
-                background: 'var(--brand-soft)',
-                border: '1px solid var(--brand-border)',
-                display: 'flex',
-                flexDirection: 'column',
-                gap: 10,
-              }}
-            >
-              <div style={{ fontSize: 12.5, lineHeight: 1.5, color: 'var(--text-primary)' }}>
+            <div className="animate-pop-in flex flex-col gap-2.5 rounded-lg border border-primary/35 bg-primary/10 p-3">
+              <div className="text-[12.5px] leading-normal text-foreground">
                 “{selectedText}”
               </div>
-              <input
-                className="input-field"
+              <Input
+                className="input-field bg-card"
                 placeholder="补充个人思考或助记提示（可选）"
                 value={highlightNote}
                 onChange={(e) => setHighlightNote(e.target.value)}
               />
-              <div style={{ display: 'flex', gap: 6 }}>
-                <button
+              <div className="flex gap-1.5">
+                <Button
                   type="button"
-                  className="btn btn-primary"
-                  style={{ flex: 1, fontSize: 12, padding: '7px 10px' }}
-                  onClick={() => {
-                    if (!activeSection) return;
-                    onAddHighlightCard({
-                      docId: activeDoc.id,
-                      sectionId: activeSection.id,
-                      deckId: activeDoc.deckId,
-                      quote: selectedText,
-                      note: highlightNote,
-                      makeCloze: true,
-                    });
-                    setSelectedText('');
-                    setHighlightNote('');
-                  }}
+                  size="sm"
+                  className="flex-1 text-xs"
+                  onClick={() => addHighlight(true)}
                 >
-                  <Sparkles size={13} />
+                  <Sparkles className="size-[13px]" />
                   <span>生成挖空卡</span>
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
-                  className="btn"
-                  style={{ fontSize: 12, padding: '7px 10px' }}
-                  onClick={() => {
-                    if (!activeSection) return;
-                    onAddHighlightCard({
-                      docId: activeDoc.id,
-                      sectionId: activeSection.id,
-                      deckId: activeDoc.deckId,
-                      quote: selectedText,
-                      note: highlightNote,
-                      makeCloze: false,
-                    });
-                    setSelectedText('');
-                    setHighlightNote('');
-                  }}
+                  variant="outline"
+                  size="sm"
+                  className="text-xs"
+                  onClick={() => addHighlight(false)}
                 >
                   仅存批注
-                </button>
+                </Button>
               </div>
             </div>
           ) : (
-            <div
-              style={{
-                padding: 12,
-                borderRadius: 12,
-                background: 'var(--bg-surface-subtle)',
-                fontSize: 12.5,
-                color: 'var(--text-muted)',
-                lineHeight: 1.55,
-              }}
-            >
+            <div className="rounded-lg border border-dashed bg-subtle p-3 text-[12.5px] leading-relaxed text-muted-foreground">
               在中间正文区用鼠标选中任意重点段落或核心定理，即可在此一键转化为 FSRS 间隔重复挖空卡。
             </div>
           )}
 
           {/* Existing Section Highlights */}
           {activeSection && activeSection.highlights.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div className="dmplan-nav-label" style={{ padding: 0 }}>
+            <div className="flex flex-col gap-2">
+              <div className={cn(sectionLabelClass, 'px-0 pb-0')}>
                 本节重点批注 ({activeSection.highlights.length})
               </div>
               {activeSection.highlights.map((hl) => (
                 <div
                   key={hl.id}
-                  style={{
-                    padding: '9px 11px',
-                    borderRadius: 10,
-                    background: 'var(--bg-surface-subtle)',
-                    borderLeft: '3px solid #14B886',
-                    fontSize: 12.5,
-                  }}
+                  className="list-row-enter rounded-md border-l-[3px] border-primary bg-subtle px-[11px] py-[9px] text-[12.5px]"
                 >
                   <div>{hl.quote}</div>
                   {hl.note && (
-                    <div style={{ color: 'var(--text-muted)', marginTop: 4 }}>
-                      注：{hl.note}
-                    </div>
+                    <div className="mt-1 text-muted-foreground">注：{hl.note}</div>
                   )}
                 </div>
               ))}
@@ -388,26 +365,26 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
           {/* Outline */}
           {parsed.toc.length > 0 && (
-            <div style={{ borderTop: '1px solid var(--border-subtle)', paddingTop: 10 }}>
-              <div className="dmplan-nav-label" style={{ padding: '0 0 6px' }}>
-                本文大纲导航
-              </div>
-              {parsed.toc.map((t) => (
-                <div
-                  key={t.id}
-                  style={{
-                    fontSize: 12.5,
-                    padding: '3px 0',
-                    paddingLeft: (t.level - 1) * 10,
-                    color: 'var(--text-secondary)',
-                  }}
-                >
-                  · {t.text}
+            <>
+              <Separator />
+              <div>
+                <div className={cn(sectionLabelClass, 'justify-start px-0')}>
+                  <ListTree className="size-3" />
+                  本文大纲导航
                 </div>
-              ))}
-            </div>
+                {parsed.toc.map((t) => (
+                  <div
+                    key={t.id}
+                    className="py-[3px] text-[12.5px] text-muted-foreground"
+                    style={{ paddingLeft: (t.level - 1) * 10 }}
+                  >
+                    · {t.text}
+                  </div>
+                ))}
+              </div>
+            </>
           )}
-        </aside>
+        </Card>
       </div>
     </div>
   );
