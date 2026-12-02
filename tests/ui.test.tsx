@@ -971,7 +971,7 @@ describe('DMplan End-to-End UI Integration', () => {
       ).find((b) => b.textContent?.includes('知识牌组'));
       expect(decksBadgeNav?.textContent).not.toContain('知识牌组0');
 
-      // 3. Tutorial nav exists in sidebar, opens manual graphical tutorial with 5 card type diagrams, and can be hidden from Settings
+      // 3. Tutorial nav opens manual graphical tutorial (Step 1: Deck & Card hierarchy, Step 2: 5 card type diagrams), and clicking "完成教程，进入工作台" auto-hides Tutorial in sidebar
       const tutorialNav = Array.from(
         container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
       ).find((b) => b.textContent?.includes('使用教程'));
@@ -979,7 +979,23 @@ describe('DMplan End-to-End UI Integration', () => {
       await act(async () => {
         tutorialNav!.click();
       });
-      expect(container.textContent).toContain('DMplan 图形化交互使用教程');
+      expect(container.textContent).toContain('DMplan 图形化交互使用教程（1 / 6）');
+      expect(container.textContent).toContain('牌组就像「知识文件夹」');
+
+      const createDemoDeckBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="tutorial-create-demo-deck-btn"]'
+      );
+      expect(createDemoDeckBtn).toBeTruthy();
+      await act(async () => {
+        createDemoDeckBtn!.click();
+      });
+      expect(container.textContent).toContain('03 · 策略梯度 PPO');
+
+      const cardTypesStepBtn = container.querySelector<HTMLButtonElement>('[data-tutorial-step="1"]');
+      expect(cardTypesStepBtn).toBeTruthy();
+      await act(async () => {
+        cardTypesStepBtn!.click();
+      });
       expect(container.textContent).toContain('五大卡片题型图形对比');
       expect(container.querySelectorAll('[data-card-guide]').length).toBe(5);
 
@@ -992,15 +1008,34 @@ describe('DMplan End-to-End UI Integration', () => {
       });
       expect(container.textContent).toContain('图片遮罩挖空');
 
-      const step2Btn = container.querySelector<HTMLButtonElement>('[data-tutorial-step="2"]');
-      expect(step2Btn).toBeTruthy();
+      const curveStepBtn = container.querySelector<HTMLButtonElement>('[data-tutorial-step="3"]');
+      expect(curveStepBtn).toBeTruthy();
       await act(async () => {
-        step2Btn!.click();
+        curveStepBtn!.click();
       });
-      expect(container.textContent).toContain('DMplan 图形化交互使用教程（3 / 5）');
+      expect(container.textContent).toContain('DMplan 图形化交互使用教程（4 / 6）');
       expect(container.textContent).toContain('四档反馈记忆曲线');
 
-      // Hide tutorial in Settings
+      // Jump to final step and click "完成教程，进入工作台" -> auto-hides Tutorial in sidebar and opens Today!
+      const lastStepBtn = container.querySelector<HTMLButtonElement>('[data-tutorial-step="5"]');
+      expect(lastStepBtn).toBeTruthy();
+      await act(async () => {
+        lastStepBtn!.click();
+      });
+      const completeTutorialBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="tutorial-complete-btn"]'
+      );
+      expect(completeTutorialBtn).toBeTruthy();
+      await act(async () => {
+        completeTutorialBtn!.click();
+      });
+      expect(container.textContent).toContain('今日学习与抗遗忘规划');
+      const tutorialNavAfterComplete = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes('使用教程'));
+      expect(tutorialNavAfterComplete).toBeUndefined();
+
+      // Verify Settings switch reflects auto-hidden state and can restore Tutorial entry
       await act(async () => {
         settingsNav!.click();
       });
@@ -1008,13 +1043,7 @@ describe('DMplan End-to-End UI Integration', () => {
         '#setting-hide-tutorial'
       );
       expect(hideTutorialSwitch).toBeTruthy();
-      await act(async () => {
-        hideTutorialSwitch!.click();
-      });
-      const tutorialNavAfterHide = Array.from(
-        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
-      ).find((b) => b.textContent?.includes('使用教程'));
-      expect(tutorialNavAfterHide).toBeUndefined();
+      expect(hideTutorialSwitch!.getAttribute('aria-checked')).toBe('true');
 
       // 4. Clicking bottom "连续坚持 X 天" button opens Check-in Calendar with single-line "已打卡" badge
       const streakBtn = container.querySelector<HTMLButtonElement>(

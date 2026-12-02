@@ -1244,6 +1244,21 @@ export const App: React.FC = () => {
             <TutorialView
               onNavigate={handleSelectTab}
               onStartStudy={() => handleStartSession(selectedDeckId, 'smart')}
+              onCompleteTutorial={() => {
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        settings: {
+                          ...prev.settings,
+                          hideTutorialInSidebar: true,
+                        },
+                      }
+                    : prev
+                );
+                handleSelectTab('today');
+                showToast('已完成使用教程，已自动隐藏左侧教程入口（随时可在设置中重新显示）');
+              }}
             />
           )}
 

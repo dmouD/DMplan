@@ -11,6 +11,8 @@ import {
   Eye,
   EyeOff,
   Flame,
+  FolderPlus,
+  FolderTree,
   Highlighter,
   Image as ImageIcon,
   Layers,
@@ -40,6 +42,7 @@ import { cn } from '@/lib/utils';
 interface TutorialViewProps {
   onNavigate: (tab: NavTab) => void;
   onStartStudy: () => void;
+  onCompleteTutorial?: () => void;
 }
 
 interface TutorialStepMeta {
@@ -54,34 +57,41 @@ const TUTORIAL_STEPS: TutorialStepMeta[] = [
   {
     id: 0,
     badge: '01',
+    title: '牌组与卡片关系',
+    shortDesc: '图解牌组创建方法与多级牌组 ⊃ 卡片归属关系',
+    icon: <FolderTree className="size-4" />,
+  },
+  {
+    id: 1,
+    badge: '02',
     title: '五大卡片题型区别',
     shortDesc: '图形化一眼看懂五种卡片版式与适用场景',
     icon: <Layers className="size-4" />,
   },
   {
-    id: 1,
-    badge: '02',
+    id: 2,
+    badge: '03',
     title: '制卡与公式挖空',
     shortDesc: '一键挖空与离线 KaTeX 公式实时渲染',
     icon: <PlusCircle className="size-4" />,
   },
   {
-    id: 2,
-    badge: '03',
+    id: 3,
+    badge: '04',
     title: '四档反馈记忆曲线',
     shortDesc: '点击评分动态查看半衰期衰减曲线变化',
     icon: <BrainCircuit className="size-4" />,
   },
   {
-    id: 3,
-    badge: '04',
+    id: 4,
+    badge: '05',
     title: '长文精读划词制卡',
     shortDesc: '宽屏章节阅读与划词一键沉淀闪卡',
     icon: <BookOpen className="size-4" />,
   },
   {
-    id: 4,
-    badge: '05',
+    id: 5,
+    badge: '06',
     title: '打卡日历与离线同步',
     shortDesc: '点击体验日历打卡与双平台离线迁移',
     icon: <CalendarDays className="size-4" />,
@@ -225,12 +235,19 @@ const CardTypeWireframeSVG: React.FC<{ type: CardType; active: boolean }> = ({
 export const TutorialView: React.FC<TutorialViewProps> = ({
   onNavigate,
   onStartStudy,
+  onCompleteTutorial,
 }) => {
   // Manual navigation state with direction tracking for smooth directional slide animations
   const [activeStep, setActiveStep] = useState<number>(0);
   const [stepDir, setStepDir] = useState<'next' | 'prev'>('next');
 
-  // Step 0: Card Type Visual Comparison state
+  // Step 0: Interactive Deck Creation & Deck <-> Card Hierarchy Demo
+  const [demoExtraDeckAdded, setDemoExtraDeckAdded] = useState<boolean>(false);
+  const [selectedDemoDeckId, setSelectedDemoDeckId] = useState<
+    'root' | 'child-mdp' | 'child-bellman' | 'child-ppo'
+  >('root');
+
+  // Step 1: Card Type Visual Comparison state
   const [selectedCardType, setSelectedCardType] = useState<CardType>('basic');
   const [cardDir, setCardDir] = useState<'next' | 'prev'>('next');
   const [basicRevealed, setBasicRevealed] = useState<boolean>(false);
@@ -329,6 +346,79 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
   const stageAnimClass = stepDir === 'next' ? 'tutorial-stage-next' : 'tutorial-stage-prev';
   const cardAnimClass = cardDir === 'next' ? 'tutorial-stage-next' : 'tutorial-stage-prev';
 
+  const demoCardsByDeck: Record<
+    'child-mdp' | 'child-bellman' | 'child-ppo',
+    { id: string; typeLabel: string; title: string; halflife: string; tone: string }[]
+  > = {
+    'child-mdp': [
+      {
+        id: 'dc1',
+        typeLabel: '精读卡',
+        title: 'MDP 五元组与状态转移概率定义',
+        halflife: 'h = 6.2d',
+        tone: 'bg-sky-500/15 text-sky-700 dark:text-sky-300',
+      },
+      {
+        id: 'dc2',
+        typeLabel: '挖空卡',
+        title: '马尔可夫性质无后效性条件公式',
+        halflife: 'h = 2.4d',
+        tone: 'bg-teal-500/15 text-teal-700 dark:text-teal-300',
+      },
+    ],
+    'child-bellman': [
+      {
+        id: 'dc3',
+        typeLabel: '公式挖空',
+        title: '贝尔曼最优方程 V*(s) 压缩映射',
+        halflife: 'h = 1.8d',
+        tone: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+      },
+      {
+        id: 'dc4',
+        typeLabel: '选择辨析',
+        title: 'γ = 1 时值迭代为何可能不收敛？',
+        halflife: '今日待复习',
+        tone: 'bg-amber-500/15 text-amber-700 dark:text-amber-300',
+      },
+    ],
+    'child-ppo': [
+      {
+        id: 'dc5',
+        typeLabel: '问答闪卡',
+        title: 'PPO-Clip 裁剪比率 ε 的核心作用',
+        halflife: '新卡 · 未学',
+        tone: 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300',
+      },
+      {
+        id: 'dc6',
+        typeLabel: '图片遮罩',
+        title: 'Actor-Critic 优势函数计算架构图',
+        halflife: '新卡 · 未学',
+        tone: 'bg-purple-500/15 text-purple-700 dark:text-purple-300',
+      },
+    ],
+  };
+
+  const visibleDemoCards =
+    selectedDemoDeckId === 'root'
+      ? [
+          ...demoCardsByDeck['child-mdp'],
+          ...demoCardsByDeck['child-bellman'],
+          ...(demoExtraDeckAdded ? demoCardsByDeck['child-ppo'] : []),
+        ]
+      : demoCardsByDeck[selectedDemoDeckId];
+
+  const handleToggleDemoDeck = () => {
+    if (demoExtraDeckAdded) {
+      setDemoExtraDeckAdded(false);
+      if (selectedDemoDeckId === 'child-ppo') setSelectedDemoDeckId('root');
+    } else {
+      setDemoExtraDeckAdded(true);
+      setSelectedDemoDeckId('child-ppo');
+    }
+  };
+
   return (
     <div className="mx-auto flex w-full max-w-[1220px] flex-col gap-6">
       {/* Top Manual Navigation Header */}
@@ -377,7 +467,7 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
       </Card>
 
       {/* Manual Step Tabs */}
-      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+      <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         {TUTORIAL_STEPS.map((step, idx) => {
           const isCurrent = activeStep === idx;
           return (
@@ -434,8 +524,213 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
       <Card className="overflow-hidden">
         <CardContent className="p-6 md:p-7">
           <div key={activeStep} className={stageAnimClass}>
-            {/* ==================== STEP 0: 5 Card Types Visual Comparison ==================== */}
+            {/* ==================== STEP 0: Deck Creation & Deck <-> Card Relationship ==================== */}
             {activeStep === 0 && (
+              <div className="grid items-start gap-7 lg:grid-cols-[0.95fr_1.25fr]">
+                <div className="space-y-4">
+                  <Badge variant="soft">STEP 01 · 牌组创建与层级关系</Badge>
+                  <h3 className="text-xl font-extrabold tracking-tight">
+                    牌组就像「知识文件夹」，卡片是其中的「独立记忆单元」
+                  </h3>
+                  <p className="text-sm leading-relaxed text-muted-foreground">
+                    刚开始使用时，建议先按学科或课程建立<strong>牌组（Deck）</strong>，再把知识点做成<strong>卡片（Card）</strong>装进对应牌组。
+                  </p>
+
+                  <div className="space-y-2.5">
+                    <div className="rounded-xl border bg-subtle/70 p-3.5">
+                      <div className="text-xs font-extrabold text-primary">
+                        ① 如何创建牌组（两种快捷方式）
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                        进入左侧<strong>「知识牌组」→ 点击「新建牌组」</strong>，可自定义名称、配色与父牌组形成多级目录；也可以在<strong>「制卡与导入」</strong>直接导入 Markdown，空白工作区会自动按文档标题新建牌组。
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border bg-subtle/70 p-3.5">
+                      <div className="text-xs font-extrabold text-foreground">
+                        ② 一对多归属 & 父子汇总关系
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                        1 个牌组可同时装入问答、挖空、长文精读、选择、图片遮罩等全部 5 类卡片；点击<strong>父牌组</strong>复习时，会自动汇总其下所有<strong>子牌组</strong>的待复习卡片。
+                      </p>
+                    </div>
+
+                    <div className="rounded-xl border bg-subtle/70 p-3.5">
+                      <div className="text-xs font-extrabold text-foreground">
+                        ③ 牌组管配额，卡片管记忆曲线
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                        牌组负责管理「每日新卡上限 / 复习上限 / 目标保留率」；而每一张卡片都拥有各自独立的 DHP 半衰期，互不干扰。
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <Button type="button" onClick={() => onNavigate('decks')}>
+                      <FolderPlus className="size-4" />
+                      <span>去「知识牌组」新建牌组</span>
+                    </Button>
+                    <Button type="button" variant="outline" onClick={() => onNavigate('editor')}>
+                      <PlusCircle className="size-4" />
+                      <span>去制卡与导入</span>
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Interactive Deck Tree <-> Card Pool Graphic Diagram */}
+                <div className="tutorial-graphic-pop flex flex-col gap-4 rounded-2xl border bg-subtle p-5 shadow-inner">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-bold text-foreground">
+                      <FolderTree className="size-4 text-primary" />
+                      <span>交互关系图解：点击左侧牌组，观察右侧卡片归属</span>
+                    </div>
+                    <Button
+                      type="button"
+                      size="xs"
+                      data-testid="tutorial-create-demo-deck-btn"
+                      variant={demoExtraDeckAdded ? 'outline' : 'default'}
+                      onClick={handleToggleDemoDeck}
+                    >
+                      <FolderPlus className="size-3.5" />
+                      <span>{demoExtraDeckAdded ? '重置演示子牌组' : '+ 模拟新建子牌组'}</span>
+                    </Button>
+                  </div>
+
+                  {/* Architecture Formula Bar */}
+                  <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-dashed border-primary/35 bg-card px-3 py-2 text-xs font-semibold">
+                    <span className="rounded-md bg-primary/14 px-2 py-0.5 text-brand-ink">根牌组（学科）</span>
+                    <span className="text-muted-foreground">⊃</span>
+                    <span className="rounded-md bg-sky-500/14 px-2 py-0.5 text-sky-700 dark:text-sky-300">子牌组（章节）</span>
+                    <span className="text-muted-foreground">⊃</span>
+                    <span className="rounded-md bg-amber-500/14 px-2 py-0.5 text-amber-700 dark:text-amber-300">多题型记忆卡片（独立半衰期）</span>
+                  </div>
+
+                  {/* Two-Column Visual Tree <-> Cards */}
+                  <div className="grid gap-3.5 sm:grid-cols-[0.95fr_1.15fr]">
+                    {/* Left: Interactive Deck Hierarchy Tree */}
+                    <div className="flex flex-col gap-2 rounded-xl border bg-card p-3.5">
+                      <div className="text-[11px] font-bold tracking-wider text-muted-foreground uppercase">
+                        牌组树（Deck 层级）
+                      </div>
+
+                      {/* Root Deck */}
+                      <button
+                        type="button"
+                        data-demo-deck="root"
+                        onClick={() => setSelectedDemoDeckId('root')}
+                        className={cn(
+                          'flex items-center justify-between rounded-lg border px-2.5 py-2 text-left text-xs font-bold transition-all',
+                          selectedDemoDeckId === 'root'
+                            ? 'border-primary bg-primary/12 text-brand-ink shadow-xs'
+                            : 'border-border bg-subtle/60 text-foreground hover:border-primary/40'
+                        )}
+                      >
+                        <span className="flex items-center gap-2 truncate">
+                          <span className="size-2.5 shrink-0 rounded-full bg-emerald-500" />
+                          <span className="truncate">强化学习（根牌组）</span>
+                        </span>
+                        <Badge variant="soft" className="px-1.5 text-[10px] tabular-nums">
+                          {demoExtraDeckAdded ? '6 卡' : '4 卡'}
+                        </Badge>
+                      </button>
+
+                      {/* Child Decks with Tree Connector */}
+                      <div className="ml-3 flex flex-col gap-1.5 border-l-2 border-primary/30 pl-3">
+                        <button
+                          type="button"
+                          data-demo-deck="child-mdp"
+                          onClick={() => setSelectedDemoDeckId('child-mdp')}
+                          className={cn(
+                            'flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition-all',
+                            selectedDemoDeckId === 'child-mdp'
+                              ? 'border-primary bg-primary/12 font-bold text-brand-ink'
+                              : 'border-border bg-subtle/50 text-muted-foreground hover:border-primary/35 hover:text-foreground'
+                          )}
+                        >
+                          <span className="truncate">01 · MDP 基础框架</span>
+                          <span className="font-mono text-[10.5px]">2 卡</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          data-demo-deck="child-bellman"
+                          onClick={() => setSelectedDemoDeckId('child-bellman')}
+                          className={cn(
+                            'flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition-all',
+                            selectedDemoDeckId === 'child-bellman'
+                              ? 'border-primary bg-primary/12 font-bold text-brand-ink'
+                              : 'border-border bg-subtle/50 text-muted-foreground hover:border-primary/35 hover:text-foreground'
+                          )}
+                        >
+                          <span className="truncate">02 · 贝尔曼方程</span>
+                          <span className="font-mono text-[10.5px]">2 卡</span>
+                        </button>
+
+                        {demoExtraDeckAdded && (
+                          <button
+                            type="button"
+                            data-demo-deck="child-ppo"
+                            onClick={() => setSelectedDemoDeckId('child-ppo')}
+                            className={cn(
+                              'tutorial-graphic-pop flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition-all',
+                              selectedDemoDeckId === 'child-ppo'
+                                ? 'border-primary bg-primary/12 font-bold text-brand-ink'
+                                : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            )}
+                          >
+                            <span className="truncate">03 · 策略梯度 PPO</span>
+                            <span className="font-mono text-[10.5px]">+2 卡</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="mt-auto rounded-lg bg-subtle px-2.5 py-2 text-[11px] leading-snug text-muted-foreground">
+                        {selectedDemoDeckId === 'root'
+                          ? '当前选中根牌组：右侧自动汇总全部子牌组内的卡片！'
+                          : '当前选中子牌组：右侧仅展示归属于该子牌组的卡片。'}
+                      </div>
+                    </div>
+
+                    {/* Right: Cards Belonging to Selected Deck */}
+                    <div
+                      key={`${selectedDemoDeckId}-${demoExtraDeckAdded}`}
+                      className="tutorial-graphic-pop flex flex-col gap-2 rounded-xl border bg-card p-3.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold tracking-wider text-muted-foreground uppercase">
+                          归属卡片池（独立记忆曲线）
+                        </span>
+                        <Badge variant="outline" className="font-mono text-[10.5px] tabular-nums">
+                          共 {visibleDemoCards.length} 张
+                        </Badge>
+                      </div>
+
+                      <div className="flex flex-col gap-1.5">
+                        {visibleDemoCards.map((c) => (
+                          <div
+                            key={c.id}
+                            className="flex items-center justify-between gap-2 rounded-lg border bg-subtle/60 px-2.5 py-2 text-xs"
+                          >
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold', c.tone)}>
+                                {c.typeLabel}
+                              </span>
+                              <span className="truncate font-medium text-foreground">{c.title}</span>
+                            </div>
+                            <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                              {c.halflife}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ==================== STEP 1: 5 Card Types Visual Comparison ==================== */}
+            {activeStep === 1 && (
               <div className="flex flex-col gap-6">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
@@ -921,11 +1216,11 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
               </div>
             )}
 
-            {/* ==================== STEP 1: Fast Card Authoring & Cloze Pipeline ==================== */}
-            {activeStep === 1 && (
+            {/* ==================== STEP 2: Fast Card Authoring & Cloze Pipeline ==================== */}
+            {activeStep === 2 && (
               <div className="grid items-center gap-8 lg:grid-cols-[0.95fr_1.15fr]">
                 <div className="space-y-4">
-                  <Badge variant="soft">STEP 02 · 制卡与公式渲染流</Badge>
+                  <Badge variant="soft">STEP 03 · 制卡与公式渲染流</Badge>
                   <h3 className="text-xl font-extrabold tracking-tight">
                     所见即所得制卡：一键挖空 + 全离线 KaTeX 公式
                   </h3>
@@ -1041,11 +1336,11 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
               </div>
             )}
 
-            {/* ==================== STEP 2: Interactive SVG Forgetting Curve ==================== */}
-            {activeStep === 2 && (
+            {/* ==================== STEP 3: Interactive SVG Forgetting Curve ==================== */}
+            {activeStep === 3 && (
               <div className="grid items-center gap-8 lg:grid-cols-[0.95fr_1.15fr]">
                 <div className="space-y-4">
-                  <Badge variant="soft">STEP 03 · 动态记忆半衰期图解</Badge>
+                  <Badge variant="soft">STEP 04 · 动态记忆半衰期图解</Badge>
                   <h3 className="text-xl font-extrabold tracking-tight">
                     点击四档评分按钮，直观观察遗忘曲线如何被拉平
                   </h3>
@@ -1147,11 +1442,11 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
               </div>
             )}
 
-            {/* ==================== STEP 3: README Incremental Reading ==================== */}
-            {activeStep === 3 && (
+            {/* ==================== STEP 4: README Incremental Reading ==================== */}
+            {activeStep === 4 && (
               <div className="grid items-center gap-8 lg:grid-cols-[0.95fr_1.15fr]">
                 <div className="space-y-4">
-                  <Badge variant="soft">STEP 04 · 渐进精读与划词制卡</Badge>
+                  <Badge variant="soft">STEP 05 · 渐进精读与划词制卡</Badge>
                   <h3 className="text-xl font-extrabold tracking-tight">
                     把长篇 Markdown 文档变成结构化精读课 + 自动闪卡
                   </h3>
@@ -1233,11 +1528,11 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
               </div>
             )}
 
-            {/* ==================== STEP 4: Check-in Calendar & Offline Backup ==================== */}
-            {activeStep === 4 && (
+            {/* ==================== STEP 5: Check-in Calendar & Offline Backup ==================== */}
+            {activeStep === 5 && (
               <div className="grid items-center gap-8 lg:grid-cols-[0.95fr_1.15fr]">
                 <div className="space-y-4">
-                  <Badge variant="soft">STEP 05 · 连签日历与离线同步</Badge>
+                  <Badge variant="soft">STEP 06 · 连签日历与离线同步</Badge>
                   <h3 className="text-xl font-extrabold tracking-tight">
                     点亮每一天的坚持印记，本地原子存储跨端无忧
                   </h3>
@@ -1346,7 +1641,18 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
                 <ChevronRight className="size-4" />
               </Button>
             ) : (
-              <Button type="button" onClick={() => onNavigate('today')}>
+              <Button
+                type="button"
+                data-testid="tutorial-complete-btn"
+                title="完成后将自动隐藏左侧栏的「使用教程」入口，随时可在设置中恢复"
+                onClick={() => {
+                  if (onCompleteTutorial) {
+                    onCompleteTutorial();
+                  } else {
+                    onNavigate('today');
+                  }
+                }}
+              >
                 <Sparkles className="size-4" />
                 <span>完成教程，进入工作台</span>
               </Button>
