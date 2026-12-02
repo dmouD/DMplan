@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Circle,
   Flame,
+  Layers,
   Play,
   Plus,
   Sparkles,
@@ -18,6 +19,27 @@ import {
 } from '../core/analytics';
 import { toLocalDateKey } from '../core/fsrs';
 import { AnimatedNumber } from './AnimatedNumber';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardAction,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
+} from '@/components/ui/empty';
+import { Progress } from '@/components/ui/progress';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { cn } from '@/lib/utils';
 
 interface TodayHubProps {
   db: DMplanDatabase;
@@ -99,26 +121,25 @@ export const TodayHub: React.FC<TodayHubProps> = ({
     ? circumference - (completionPct / 100) * circumference
     : circumference;
 
+  const completedTaskCount = todayTasks.filter((t) => t.completed).length;
+
+  const kpis: { label: string; value: number; suffix?: string; className?: string }[] = [
+    { label: '今日待复习', value: globalStats.dueCount, className: 'text-again' },
+    { label: '今日计划新学', value: globalStats.newAvailableCount, className: 'text-easy' },
+    { label: '今日已完成', value: streak.todayCards, className: 'text-primary' },
+    { label: '预测记忆保留率', value: globalStats.averageRetention, suffix: '%' },
+  ];
+
   return (
-    <div className="dmplan-container">
+    <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6">
       {/* Hero Overview Card */}
-      <section className="dmplan-hero">
-        <div>
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 6,
-              fontSize: 12.5,
-              fontWeight: 700,
-              color: 'var(--brand-ink)',
-              background: 'var(--brand-soft)',
-              padding: '4px 11px',
-              borderRadius: 999,
-              marginBottom: 10,
-            }}
+      <Card className="hero-glow grid items-center gap-7 border-primary/35 bg-linear-to-br from-card from-40% to-primary/10 px-6 py-7 shadow-card sm:px-[30px] lg:grid-cols-[1.35fr_1fr]">
+        <div className="min-w-0">
+          <Badge
+            variant="soft"
+            className="mb-2.5 h-auto gap-1.5 px-3 py-1 text-[12.5px] font-semibold whitespace-normal [&>svg]:size-3.5"
           >
-            <Sparkles size={14} />
+            <Sparkles />
             <span>
               {db.cards.length === 0
                 ? '纯净空白工作区已就绪 · 请新建牌组或导入笔记开启抗遗忘规划'
@@ -126,108 +147,98 @@ export const TodayHub: React.FC<TodayHubProps> = ({
                 ? `FSRS 抗遗忘动态规划已就绪 · 预计约 ${estMinutes} 分钟完成`
                 : `SSP-MMC 随机最短路径抗遗忘规划已就绪 · 预计约 ${estMinutes} 分钟完成`}
             </span>
-          </div>
+          </Badge>
 
-          <h2 style={{ margin: '0 0 6px', fontSize: 26, fontWeight: 800 }}>
+          <h2 className="mb-1.5 text-[26px] leading-tight font-extrabold tracking-tight text-foreground">
             用最少的时间，稳固最核心的知识体系
           </h2>
-          <p style={{ margin: 0, color: 'var(--text-secondary)', fontSize: 14 }}>
+          <p className="text-sm text-muted-foreground">
             闪卡快刷与长文公式精读，一键进入专注记忆流。
           </p>
 
-          <div className="dmplan-kpi-row">
-            <div className="dmplan-kpi-box">
-              <div className="dmplan-kpi-num" style={{ color: 'var(--rate-again)' }}>
-                <AnimatedNumber value={globalStats.dueCount} />
-              </div>
-              <div className="dmplan-kpi-label">今日待复习</div>
-            </div>
-            <div className="dmplan-kpi-box">
-              <div className="dmplan-kpi-num" style={{ color: 'var(--rate-easy)' }}>
-                <AnimatedNumber value={globalStats.newAvailableCount} />
-              </div>
-              <div className="dmplan-kpi-label">今日计划新学</div>
-            </div>
-            <div className="dmplan-kpi-box">
-              <div className="dmplan-kpi-num" style={{ color: 'var(--brand-primary)' }}>
-                <AnimatedNumber value={streak.todayCards} />
-              </div>
-              <div className="dmplan-kpi-label">今日已完成</div>
-            </div>
-            <div className="dmplan-kpi-box">
-              <div className="dmplan-kpi-num">
-                <AnimatedNumber value={globalStats.averageRetention} suffix="%" />
-              </div>
-              <div className="dmplan-kpi-label">预测记忆保留率</div>
-            </div>
-          </div>
-
-          <div className="dmplan-mode-pills" role="tablist" aria-label="学习模式">
-            {modeOptions.map((m) => (
-              <button
-                key={m.id}
-                type="button"
-                className={`mode-pill ${selectedMode === m.id ? 'is-active' : ''}`}
-                onClick={() => setSelectedMode(m.id)}
-                title={m.desc}
+          <div className="stagger-children mt-5 mb-6 grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-3">
+            {kpis.map((kpi) => (
+              <div
+                key={kpi.label}
+                className="rounded-xl border bg-card/80 px-3.5 py-3 shadow-xs backdrop-blur-sm"
               >
-                {m.label}
-              </button>
+                <div
+                  className={cn(
+                    'text-[26px] leading-tight font-extrabold tracking-tight tabular-nums',
+                    kpi.className
+                  )}
+                >
+                  <AnimatedNumber value={kpi.value} suffix={kpi.suffix} />
+                </div>
+                <div className="mt-0.5 text-xs whitespace-nowrap text-muted-foreground">{kpi.label}</div>
+              </div>
             ))}
           </div>
 
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'center' }}>
-            <button
+          <Tabs
+            value={selectedMode}
+            onValueChange={(v) => setSelectedMode(v as StudySessionMode)}
+            className="mb-5"
+          >
+            <TabsList
+              aria-label="学习模式"
+              className="h-auto max-w-full flex-wrap justify-start gap-1 group-data-[orientation=horizontal]/tabs:h-auto"
+            >
+              {modeOptions.map((m) => (
+                <TabsTrigger
+                  key={m.id}
+                  value={m.id}
+                  title={m.desc}
+                  className="h-8 flex-none px-3 text-[13px] data-[state=active]:text-brand-ink"
+                >
+                  {m.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+
+          <div className="flex flex-wrap items-center gap-3">
+            <Button
               type="button"
-              className="btn btn-primary btn-lg"
+              size="xl"
               onClick={() => onStartSession(null, selectedMode)}
             >
-              <Play size={18} fill="currentColor" />
+              <Play fill="currentColor" />
               <span>开始学习与复习</span>
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="btn"
-              style={{ padding: '12px 18px', borderRadius: 14 }}
+              variant="outline"
+              size="xl"
+              className="font-medium"
               onClick={() => onOpenReaderDoc()}
             >
-              <BookOpen size={17} />
+              <BookOpen />
               <span>长文精读</span>
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="btn"
-              style={{ padding: '12px 18px', borderRadius: 14 }}
+              variant="outline"
+              size="xl"
+              className="font-medium"
               onClick={onOpenImporter}
             >
-              <Upload size={17} />
+              <Upload />
               <span>导入笔记</span>
-            </button>
+            </Button>
           </div>
         </div>
 
         {/* Right Side Progress Ring & Streak Summary */}
-        <div
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            alignItems: 'center',
-            justifyContent: 'center',
-            background: 'var(--bg-surface)',
-            borderRadius: 18,
-            padding: '24px 20px',
-            border: '1px solid var(--border-subtle)',
-            gap: 14,
-          }}
-        >
-          <div style={{ position: 'relative', width: 136, height: 136 }}>
+        <div className="flex flex-col items-center justify-center gap-3.5 rounded-2xl border bg-card px-5 py-6 shadow-xs">
+          <div className="relative size-[136px]">
             <svg width="136" height="136" viewBox="0 0 136 136">
               <circle
                 cx="68"
                 cy="68"
                 r={radius}
                 fill="none"
-                stroke="var(--bg-surface-hover)"
+                stroke="var(--muted)"
                 strokeWidth="11"
               />
               <circle
@@ -235,7 +246,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
                 cy="68"
                 r={radius}
                 fill="none"
-                stroke="var(--brand-primary)"
+                stroke="var(--primary)"
                 strokeWidth="11"
                 strokeLinecap="round"
                 strokeDasharray={circumference}
@@ -244,318 +255,254 @@ export const TodayHub: React.FC<TodayHubProps> = ({
                 className="progress-ring-value"
               />
             </svg>
-            <div
-              style={{
-                position: 'absolute',
-                inset: 0,
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              <span style={{ fontSize: 26, fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>
+            <div className="absolute inset-0 flex flex-col items-center justify-center">
+              <span className="text-[26px] font-extrabold tabular-nums">
                 <AnimatedNumber value={completionPct} suffix="%" duration={1000} />
               </span>
-              <span style={{ fontSize: 11.5, color: 'var(--text-muted)' }}>今日目标进度</span>
+              <span className="text-[11.5px] text-muted-foreground">今日目标进度</span>
             </div>
           </div>
 
-          <div
-            style={{
-              display: 'flex',
-              gap: 18,
-              fontSize: 13,
-              color: 'var(--text-secondary)',
-            }}
-          >
-            <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-              <Flame size={15} color="#F59E0B" />
-              <strong>{streak.currentStreak}</strong> 天连签
+          <div className="flex flex-wrap justify-center gap-[18px] text-[13px] text-muted-foreground">
+            <span className="flex items-center gap-1.5">
+              <Flame className="size-[15px] text-amber-500" />
+              <strong className="text-foreground tabular-nums">{streak.currentStreak}</strong> 天连签
             </span>
-            <span style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
-              <Timer size={15} color="#14B886" />
-              今日专注 <strong>{streak.todayMinutes}</strong> 分钟
+            <span className="flex items-center gap-1.5">
+              <Timer className="size-[15px] text-primary" />
+              今日专注{' '}
+              <strong className="text-foreground tabular-nums">{streak.todayMinutes}</strong> 分钟
             </span>
           </div>
         </div>
-      </section>
+      </Card>
 
       {/* Deck Cards Section */}
-      <section>
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            marginBottom: 14,
-          }}
-        >
-          <h3 style={{ margin: 0, fontSize: 16.5, fontWeight: 750 }}>我的牌组队列</h3>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => onOpenNewCard()}
-          >
-            <Plus size={15} />
+      <section className="flex flex-col gap-3.5">
+        <div className="flex items-center justify-between gap-3">
+          <h3 className="flex items-center gap-2 text-[16.5px] font-bold">
+            <Layers className="size-[17px] text-primary" />
+            我的牌组队列
+          </h3>
+          <Button type="button" variant="outline" onClick={() => onOpenNewCard()}>
+            <Plus />
             <span>新建知识卡片</span>
-          </button>
+          </Button>
         </div>
 
         {deckRoots.length === 0 ? (
-          <div
-            className="dmplan-card"
-            style={{
-              textAlign: 'center',
-              padding: '38px 24px',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              gap: 10,
-            }}
-          >
-            <div style={{ fontSize: 16, fontWeight: 750 }}>当前为纯净空白工作区</div>
-            <div style={{ fontSize: 13.5, color: 'var(--text-secondary)', maxWidth: 520 }}>
-              尚未创建任何牌组或卡片。你可以立即新建第一张卡片（将自动创建默认牌组），或导入本地 README.md / Markdown 笔记自动拆分章节与概念闪卡。
-            </div>
-            <div style={{ display: 'flex', gap: 10, marginTop: 6, flexWrap: 'wrap', justifyContent: 'center' }}>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => onOpenNewCard()}
-              >
-                <Plus size={15} />
-                <span>新建第一张卡片</span>
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={onOpenImporter}
-              >
-                <Upload size={15} />
-                <span>导入 README / Markdown</span>
-              </button>
-            </div>
-          </div>
+          <Card className="py-0">
+            <Empty className="gap-4 md:p-10">
+              <EmptyHeader className="max-w-[520px]">
+                <EmptyMedia variant="icon" className="bg-primary/10 text-primary">
+                  <Layers />
+                </EmptyMedia>
+                <EmptyTitle className="text-base font-bold">当前为纯净空白工作区</EmptyTitle>
+                <EmptyDescription className="text-[13.5px] leading-relaxed">
+                  尚未创建任何牌组或卡片。你可以立即新建第一张卡片（将自动创建默认牌组），或导入本地 README.md / Markdown 笔记自动拆分章节与概念闪卡。
+                </EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent className="max-w-none flex-row flex-wrap justify-center gap-2.5">
+                <Button type="button" onClick={() => onOpenNewCard()}>
+                  <Plus />
+                  <span>新建第一张卡片</span>
+                </Button>
+                <Button type="button" variant="outline" onClick={onOpenImporter}>
+                  <Upload />
+                  <span>导入 README / Markdown</span>
+                </Button>
+              </EmptyContent>
+            </Empty>
+          </Card>
         ) : (
-        <div className="deck-grid">
-          {deckRoots.map((deck) => {
-            const st = rootStatsMap.get(deck.id) ?? computeDeckStats(db, deck.id);
-            const masteryPct =
-              st.totalCards > 0
-                ? Math.round((st.masteredCount / st.totalCards) * 100)
-                : 0;
-            return (
-              <div key={deck.id} className="deck-card">
-                <div className="deck-card-head">
-                  <div style={{ display: 'flex', gap: 10 }}>
+          <div className="stagger-children grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4">
+            {deckRoots.map((deck) => {
+              const st = rootStatsMap.get(deck.id) ?? computeDeckStats(db, deck.id);
+              const masteryPct =
+                st.totalCards > 0
+                  ? Math.round((st.masteredCount / st.totalCards) * 100)
+                  : 0;
+              return (
+                <Card
+                  key={deck.id}
+                  className="gap-3.5 px-5 py-[18px] shadow-card transition-[transform,box-shadow,border-color] duration-200 hover:-translate-y-0.5 hover:border-primary/35 hover:shadow-float"
+                >
+                  <div className="flex gap-2.5">
                     <span
-                      className="deck-color-dot"
+                      className="mt-[5px] size-3 shrink-0 rounded-[4px]"
                       style={{ background: deck.accentColor }}
                     />
-                    <div>
-                      <div style={{ fontWeight: 750, fontSize: 15.5 }}>{deck.name}</div>
-                      <div
-                        style={{
-                          fontSize: 12.5,
-                          color: 'var(--text-muted)',
-                          marginTop: 3,
-                          lineHeight: 1.45,
-                        }}
-                      >
+                    <div className="min-w-0">
+                      <div className="text-[15.5px] font-bold">{deck.name}</div>
+                      <div className="mt-[3px] text-[12.5px] leading-[1.45] text-muted-foreground">
                         {deck.description}
                       </div>
                     </div>
                   </div>
-                </div>
 
-                {deck.children.length > 0 && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-                    {deck.children.map((ch) => (
-                      <span
-                        key={ch.id}
-                        style={{
-                          fontSize: 11.5,
-                          padding: '3px 9px',
-                          borderRadius: 8,
-                          background: 'var(--bg-surface-subtle)',
-                          border: '1px solid var(--border-subtle)',
-                          color: 'var(--text-secondary)',
-                        }}
-                      >
-                        子牌组 · {ch.name}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                <div className="deck-counts-bar">
-                  <span>
-                    待复习{' '}
-                    <strong style={{ color: 'var(--rate-again)' }}>{st.dueCount}</strong>
-                  </span>
-                  <span>
-                    新卡{' '}
-                    <strong style={{ color: 'var(--rate-easy)' }}>
-                      {st.newAvailableCount}
-                    </strong>
-                  </span>
-                  <span>
-                    长文精读 <strong>{st.passageCount}</strong>
-                  </span>
-                  <span style={{ marginLeft: 'auto', color: 'var(--text-muted)' }}>
-                    掌握 {masteryPct}%
-                  </span>
-                </div>
-
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    style={{ flex: 1 }}
-                    onClick={() => onStartSession(deck.id, 'smart')}
-                  >
-                    <Play size={14} fill="currentColor" />
-                    <span>开始本组</span>
-                  </button>
-                  {st.passageCount > 0 && (
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => onStartSession(deck.id, 'passage')}
-                      title="仅打开本组的大段推导/README精读卡"
-                    >
-                      <BookOpen size={14} />
-                      <span>大段精读</span>
-                    </button>
+                  {deck.children.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {deck.children.map((ch) => (
+                        <Badge
+                          key={ch.id}
+                          variant="outline"
+                          className="rounded-md bg-subtle font-normal text-muted-foreground"
+                        >
+                          子牌组 · {ch.name}
+                        </Badge>
+                      ))}
+                    </div>
                   )}
-                  <button
-                    type="button"
-                    className="btn"
-                    onClick={() => onOpenNewCard(deck.id)}
-                    title="向该牌组添加新卡"
-                  >
-                    <Plus size={15} />
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
+
+                  <div className="mt-auto flex flex-col gap-2 border-t pt-2.5">
+                    <div className="flex items-center gap-3.5 text-[12.5px] text-muted-foreground">
+                      <span>
+                        待复习{' '}
+                        <strong className="text-again tabular-nums">{st.dueCount}</strong>
+                      </span>
+                      <span>
+                        新卡{' '}
+                        <strong className="text-easy tabular-nums">
+                          {st.newAvailableCount}
+                        </strong>
+                      </span>
+                      <span>
+                        长文精读{' '}
+                        <strong className="text-foreground tabular-nums">{st.passageCount}</strong>
+                      </span>
+                      <span className="ml-auto tabular-nums">掌握 {masteryPct}%</span>
+                    </div>
+                    <Progress
+                      value={masteryPct}
+                      className="h-1.5 bg-muted"
+                      aria-label={`${deck.name} 掌握度`}
+                    />
+                  </div>
+
+                  <div className="flex gap-2">
+                    <Button
+                      type="button"
+                      className="flex-1"
+                      onClick={() => onStartSession(deck.id, 'smart')}
+                    >
+                      <Play className="size-3.5" fill="currentColor" />
+                      <span>开始本组</span>
+                    </Button>
+                    {st.passageCount > 0 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() => onStartSession(deck.id, 'passage')}
+                        title="仅打开本组的大段推导/README精读卡"
+                      >
+                        <BookOpen className="size-3.5" />
+                        <span>大段精读</span>
+                      </Button>
+                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                      onClick={() => onOpenNewCard(deck.id)}
+                      title="向该牌组添加新卡"
+                    >
+                      <Plus />
+                    </Button>
+                  </div>
+                </Card>
+              );
+            })}
+          </div>
         )}
       </section>
 
       {/* Today's Study Plan Checklist */}
-      <section className="dmplan-card">
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            marginBottom: 14,
-          }}
-        >
-          <div>
-            <h3 style={{ margin: 0, fontSize: 16, fontWeight: 750 }}>今日学习行动清单</h3>
-            <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
-              将阶段目标与具体牌组、长文精读文档直接联动
-            </span>
-          </div>
-          <span className="dmplan-pill-badge">
-            已完成 {todayTasks.filter((t) => t.completed).length} / {todayTasks.length}
-          </span>
-        </div>
+      <Card className="gap-4 py-5">
+        <CardHeader className="px-5 sm:px-6">
+          <CardTitle className="text-base font-bold">今日学习行动清单</CardTitle>
+          <CardDescription className="text-[12.5px]">
+            将阶段目标与具体牌组、长文精读文档直接联动
+          </CardDescription>
+          <CardAction>
+            <Badge variant="soft" className="tabular-nums">
+              已完成 {completedTaskCount} / {todayTasks.length}
+            </Badge>
+          </CardAction>
+        </CardHeader>
 
-        {todayTasks.length === 0 ? (
-          <div style={{ fontSize: 13.5, color: 'var(--text-muted)', padding: '12px 4px' }}>
-            暂无今日学习行动项，可在左侧「计划与专注」中添加阶段目标。
-          </div>
-        ) : (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-          {todayTasks.map((task) => (
-            <div
-              key={task.id}
-              className="list-row-enter"
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-                gap: 12,
-                padding: '11px 14px',
-                borderRadius: 12,
-                background: 'var(--bg-surface-subtle)',
-                border: '1px solid var(--border-subtle)',
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => onToggleTask(task.id)}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 10,
-                  border: 'none',
-                  background: 'transparent',
-                  cursor: 'pointer',
-                  textAlign: 'left',
-                  padding: 0,
-                  flex: 1,
-                }}
-              >
-                {task.completed ? (
-                  <CheckCircle2 size={19} color="#14B886" />
-                ) : (
-                  <Circle size={19} color="var(--text-muted)" />
-                )}
-                <div>
-                  <div
-                    style={{
-                      fontWeight: 600,
-                      fontSize: 14,
-                      textDecoration: task.completed ? 'line-through' : 'none',
-                      color: task.completed ? 'var(--text-muted)' : 'var(--text-primary)',
-                    }}
-                  >
-                    {task.title}
-                  </div>
-                  {task.note && (
-                    <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
-                      {task.note}
-                    </div>
-                  )}
-                </div>
-              </button>
-
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                  {task.estimatedMinutes} min
-                </span>
-                {task.linkedDocId && (
-                  <button
-                    type="button"
-                    className="btn"
-                    style={{ padding: '5px 10px', fontSize: 12 }}
-                    onClick={() => onOpenReaderDoc(task.linkedDocId)}
-                  >
-                    精读文档
-                  </button>
-                )}
-                {task.linkedDeckId && (
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    style={{ padding: '5px 11px', fontSize: 12 }}
-                    onClick={() => onStartSession(task.linkedDeckId!, 'smart')}
-                  >
-                    去复习
-                  </button>
-                )}
-              </div>
+        <CardContent className="px-5 sm:px-6">
+          {todayTasks.length === 0 ? (
+            <div className="rounded-lg border border-dashed px-4 py-3 text-[13.5px] text-muted-foreground">
+              暂无今日学习行动项，可在左侧「计划与专注」中添加阶段目标。
             </div>
-          ))}
-        </div>
-        )}
-      </section>
+          ) : (
+            <div className="flex flex-col gap-2.5">
+              {todayTasks.map((task) => (
+                <div
+                  key={task.id}
+                  className="list-row-enter flex items-center justify-between gap-3 rounded-lg border bg-subtle px-3.5 py-[11px] transition-colors hover:bg-muted"
+                >
+                  <button
+                    type="button"
+                    onClick={() => onToggleTask(task.id)}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md bg-transparent p-0 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                  >
+                    {task.completed ? (
+                      <CheckCircle2 className="size-[19px] shrink-0 text-good" />
+                    ) : (
+                      <Circle className="size-[19px] shrink-0 text-muted-foreground" />
+                    )}
+                    <div className="min-w-0">
+                      <div
+                        className={cn(
+                          'text-sm font-semibold',
+                          task.completed
+                            ? 'text-muted-foreground line-through'
+                            : 'text-foreground'
+                        )}
+                      >
+                        {task.title}
+                      </div>
+                      {task.note && (
+                        <div className="mt-0.5 text-xs text-muted-foreground">
+                          {task.note}
+                        </div>
+                      )}
+                    </div>
+                  </button>
+
+                  <div className="flex shrink-0 items-center gap-2">
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      {task.estimatedMinutes} min
+                    </span>
+                    {task.linkedDocId && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        className="h-7 text-xs"
+                        onClick={() => onOpenReaderDoc(task.linkedDocId)}
+                      >
+                        精读文档
+                      </Button>
+                    )}
+                    {task.linkedDeckId && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        className="h-7 text-xs"
+                        onClick={() => onStartSession(task.linkedDeckId!, 'smart')}
+                      >
+                        去复习
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 };

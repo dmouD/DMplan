@@ -3,6 +3,7 @@ import {
   CalendarPlus,
   CheckCircle2,
   Circle,
+  ClipboardList,
   Coffee,
   Pause,
   Play,
@@ -11,6 +12,24 @@ import {
 } from 'lucide-react';
 import { DMplanDatabase, PlanTask } from '../types/models';
 import { toLocalDateKey } from '../core/fsrs';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+} from '@/components/ui/empty';
+import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { cn } from '@/lib/utils';
 
 interface PlannerFocusViewProps {
   db: DMplanDatabase;
@@ -104,255 +123,229 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
   const ss = String(secondsLeft % 60).padStart(2, '0');
 
   return (
-    <div className="dmplan-container">
-      <div className="layout-two-col">
+    <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6">
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
         {/* Left: Study Plan Manager */}
-        <section className="dmplan-card">
-          <h3 style={{ margin: '0 0 14px', fontSize: 17, fontWeight: 800 }}>
-            阶段学习与复习日程规划
-          </h3>
+        <Card className="gap-5">
+          <CardHeader>
+            <CardTitle className="text-[17px] font-bold">阶段学习与复习日程规划</CardTitle>
+          </CardHeader>
 
-          <form
-            onSubmit={handleCreateTask}
-            style={{
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 10,
-              padding: 14,
-              borderRadius: 14,
-              background: 'var(--bg-surface-subtle)',
-              border: '1px solid var(--border-subtle)',
-              marginBottom: 18,
-            }}
-          >
-            <input
-              className="input-field"
-              placeholder="新增学习计划，例如：精读 EKF 状态协方差推导并刷完 20 张卡片..."
-              value={title}
-              onChange={(e) => setTitle(e.target.value)}
-            />
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr auto', gap: 8 }}>
-              <input
-                type="date"
-                className="input-field"
-                value={dueDate}
-                onChange={(e) => setDueDate(e.target.value)}
+          <CardContent className="flex flex-col gap-5">
+            <form
+              onSubmit={handleCreateTask}
+              className="flex flex-col gap-2.5 rounded-xl border bg-subtle p-3.5"
+            >
+              <Input
+                className="input-field bg-card"
+                placeholder="新增学习计划，例如：精读 EKF 状态协方差推导并刷完 20 张卡片..."
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
               />
-              <select
-                className="select-field"
-                value={priority}
-                onChange={(e) =>
-                  setPriority(e.target.value as 'high' | 'medium' | 'low')
-                }
-              >
-                <option value="high">高优先级</option>
-                <option value="medium">中优先级</option>
-                <option value="low">常规</option>
-              </select>
-              <select
-                className="select-field"
-                value={linkedDeckId}
-                onChange={(e) => setLinkedDeckId(e.target.value)}
-              >
-                <option value="">关联牌组</option>
-                {db.decks.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
-                ))}
-              </select>
-              <button type="submit" className="btn btn-primary">
-                <CalendarPlus size={15} />
-                <span>添加</span>
-              </button>
-            </div>
-          </form>
-
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 9 }}>
-            {db.tasks.map((task) => {
-              const deckName = db.decks.find((d) => d.id === task.linkedDeckId)?.name;
-              return (
-                <div
-                  key={task.id}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    padding: '11px 14px',
-                    borderRadius: 12,
-                    background: 'var(--bg-surface-subtle)',
-                    border: '1px solid var(--border-subtle)',
-                  }}
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
+                <Input
+                  type="date"
+                  className="input-field bg-card"
+                  value={dueDate}
+                  onChange={(e) => setDueDate(e.target.value)}
+                />
+                <NativeSelect
+                  className="select-field bg-card"
+                  value={priority}
+                  onChange={(e) =>
+                    setPriority(e.target.value as 'high' | 'medium' | 'low')
+                  }
                 >
-                  <button
-                    type="button"
-                    onClick={() => onToggleTask(task.id)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 10,
-                      border: 'none',
-                      background: 'transparent',
-                      cursor: 'pointer',
-                      textAlign: 'left',
-                      flex: 1,
-                      padding: 0,
-                    }}
-                  >
-                    {task.completed ? (
-                      <CheckCircle2 size={18} color="#14B886" />
-                    ) : (
-                      <Circle size={18} color="var(--text-muted)" />
-                    )}
-                    <div>
-                      <div
-                        style={{
-                          fontWeight: 600,
-                          fontSize: 14,
-                          textDecoration: task.completed ? 'line-through' : 'none',
-                          color: task.completed
-                            ? 'var(--text-muted)'
-                            : 'var(--text-primary)',
-                        }}
-                      >
-                        {task.title}
-                      </div>
-                      <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2 }}>
-                        截止：{task.dueDate}
-                        {deckName ? ` · 联动牌组：${deckName}` : ''}
-                      </div>
-                    </div>
-                  </button>
+                  <NativeSelectOption value="high">高优先级</NativeSelectOption>
+                  <NativeSelectOption value="medium">中优先级</NativeSelectOption>
+                  <NativeSelectOption value="low">常规</NativeSelectOption>
+                </NativeSelect>
+                <NativeSelect
+                  className="select-field bg-card"
+                  value={linkedDeckId}
+                  onChange={(e) => setLinkedDeckId(e.target.value)}
+                >
+                  <NativeSelectOption value="">关联牌组</NativeSelectOption>
+                  {db.decks.map((d) => (
+                    <NativeSelectOption key={d.id} value={d.id}>
+                      {d.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <Button type="submit">
+                  <CalendarPlus />
+                  <span>添加</span>
+                </Button>
+              </div>
+            </form>
 
-                  <button
-                    type="button"
-                    className="btn btn-ghost"
-                    style={{ padding: 6, color: 'var(--rate-again)' }}
-                    onClick={() => onDeleteTask(task.id)}
-                    title="删除任务"
-                  >
-                    <Trash2 size={14} />
-                  </button>
-                </div>
-              );
-            })}
-          </div>
-        </section>
+            {db.tasks.length === 0 ? (
+              <Empty className="border p-6 md:p-8">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <ClipboardList />
+                  </EmptyMedia>
+                  <EmptyDescription>暂无学习计划，在上方添加第一条吧</EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {db.tasks.map((task) => {
+                  const deckName = db.decks.find((d) => d.id === task.linkedDeckId)?.name;
+                  return (
+                    <div
+                      key={task.id}
+                      className="list-row-enter flex items-center justify-between gap-2.5 rounded-lg border bg-subtle py-2.5 pr-2 pl-3.5 transition-colors hover:bg-muted"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onToggleTask(task.id)}
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                      >
+                        {task.completed ? (
+                          <CheckCircle2 className="size-[18px] shrink-0 text-good" />
+                        ) : (
+                          <Circle className="size-[18px] shrink-0 text-muted-foreground" />
+                        )}
+                        <div className="min-w-0">
+                          <div
+                            className={cn(
+                              'text-sm font-semibold',
+                              task.completed
+                                ? 'text-muted-foreground line-through'
+                                : 'text-foreground'
+                            )}
+                          >
+                            {task.title}
+                          </div>
+                          <div className="mt-0.5 text-xs text-muted-foreground">
+                            截止：{task.dueDate}
+                            {deckName ? ` · 联动牌组：${deckName}` : ''}
+                          </div>
+                        </div>
+                      </button>
+
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon-sm"
+                        className="shrink-0 text-again hover:bg-again-soft hover:text-again"
+                        onClick={() => onDeleteTask(task.id)}
+                        title="删除任务"
+                      >
+                        <Trash2 className="size-3.5" />
+                      </Button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
         {/* Right: Pomodoro Timer + Vacation Workload Balancer */}
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
-          <section className="dmplan-card" style={{ textAlign: 'center' }}>
-            <div className="dmplan-pill-badge" style={{ marginBottom: 10 }}>
-              沉浸番茄专注钟
-            </div>
-            <div
-              style={{
-                fontSize: 54,
-                fontWeight: 800,
-                letterSpacing: '0.03em',
-                fontVariantNumeric: 'tabular-nums',
-                margin: '6px 0 14px',
-              }}
-            >
-              {mm}:{ss}
-            </div>
+        <div className="flex flex-col gap-6">
+          <Card className="hero-glow items-center text-center">
+            <CardContent className="flex w-full flex-col items-center">
+              <Badge variant="soft">沉浸番茄专注钟</Badge>
+              <div className="mt-4 mb-4 text-[54px] leading-none font-extrabold tracking-[0.03em] tabular-nums">
+                {mm}:{ss}
+              </div>
 
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'center',
-                gap: 8,
-                marginBottom: 14,
-              }}
-            >
-              {[15, 25, 45, 60].map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  className={`mode-pill ${presetMinutes === m ? 'is-active' : ''}`}
-                  onClick={() => selectPreset(m)}
-                >
-                  {m} 分钟
-                </button>
-              ))}
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 16 }}>
-              <select
-                className="select-field"
-                value={focusDeckId}
-                onChange={(e) => setFocusDeckId(e.target.value)}
-              >
-                <option value="">选择本次专注关联的学科牌组（可选）</option>
-                {db.decks.map((d) => (
-                  <option key={d.id} value={d.id}>
-                    {d.name}
-                  </option>
+              <div className="mb-4 flex flex-wrap justify-center gap-2">
+                {[15, 25, 45, 60].map((m) => (
+                  <Button
+                    key={m}
+                    type="button"
+                    size="sm"
+                    className="rounded-full"
+                    variant={presetMinutes === m ? 'default' : 'outline'}
+                    aria-pressed={presetMinutes === m}
+                    onClick={() => selectPreset(m)}
+                  >
+                    {m} 分钟
+                  </Button>
                 ))}
-              </select>
-              <input
-                className="input-field"
-                placeholder="专注目标备注（如：手推卡尔曼滤波增益公式）"
-                value={focusNote}
-                onChange={(e) => setFocusNote(e.target.value)}
-              />
-            </div>
+              </div>
 
-            <div style={{ display: 'flex', justifyContent: 'center', gap: 10 }}>
-              <button
-                type="button"
-                className="btn btn-primary btn-lg"
-                onClick={() => setRunning((r) => !r)}
-              >
-                {running ? <Pause size={17} /> : <Play size={17} fill="currentColor" />}
-                <span>{running ? '暂停计时' : '开始专注'}</span>
-              </button>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => {
-                  setRunning(false);
-                  setSecondsLeft(presetMinutes * 60);
-                }}
-              >
-                <RotateCcw size={16} />
-                <span>重置</span>
-              </button>
-            </div>
-          </section>
+              <div className="mb-5 flex w-full flex-col gap-2 text-left">
+                <NativeSelect
+                  className="select-field"
+                  value={focusDeckId}
+                  onChange={(e) => setFocusDeckId(e.target.value)}
+                >
+                  <NativeSelectOption value="">
+                    选择本次专注关联的学科牌组（可选）
+                  </NativeSelectOption>
+                  {db.decks.map((d) => (
+                    <NativeSelectOption key={d.id} value={d.id}>
+                      {d.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+                <Input
+                  className="input-field"
+                  placeholder="专注目标备注（如：手推卡尔曼滤波增益公式）"
+                  value={focusNote}
+                  onChange={(e) => setFocusNote(e.target.value)}
+                />
+              </div>
+
+              <div className="flex flex-wrap justify-center gap-2.5">
+                <Button type="button" size="xl" onClick={() => setRunning((r) => !r)}>
+                  {running ? <Pause /> : <Play fill="currentColor" />}
+                  <span>{running ? '暂停计时' : '开始专注'}</span>
+                </Button>
+                <Button
+                  type="button"
+                  size="xl"
+                  variant="outline"
+                  onClick={() => {
+                    setRunning(false);
+                    setSecondsLeft(presetMinutes * 60);
+                  }}
+                >
+                  <RotateCcw />
+                  <span>重置</span>
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
 
           {/* Workload / Vacation Postpone Card */}
-          <section className="dmplan-card">
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-              <Coffee size={18} color="#F59E0B" />
-              <h3 style={{ margin: 0, fontSize: 15.5, fontWeight: 750 }}>
+          <Card className="gap-4 py-5">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-[15.5px] font-bold">
+                <Coffee className="size-[18px] text-chart-3" />
                 复习压力调节 · 假期免堆积顺延
-              </h3>
-            </div>
-            <p style={{ margin: '0 0 12px', fontSize: 12.5, color: 'var(--text-secondary)', lineHeight: 1.55 }}>
-              遇到考试周、出差或休息日导致卡片堆积时，可将所有在学卡片的计划复习时间整体向后平移，避免任务雪崩带来畏难情绪。
-            </p>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <select
-                className="select-field"
-                value={postponeDays}
-                onChange={(e) => setPostponeDays(Number(e.target.value))}
-              >
-                <option value={1}>整体顺延 1 天</option>
-                <option value={2}>整体顺延 2 天</option>
-                <option value={3}>整体顺延 3 天</option>
-                <option value={7}>整体顺延 7 天（长假模式）</option>
-              </select>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => onPostponeAllDue(postponeDays)}
-              >
-                执行顺延
-              </button>
-            </div>
-          </section>
+              </CardTitle>
+              <CardDescription className="text-[12.5px] leading-relaxed">
+                遇到考试周、出差或休息日导致卡片堆积时，可将所有在学卡片的计划复习时间整体向后平移，避免任务雪崩带来畏难情绪。
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <div className="flex gap-2">
+                <NativeSelect
+                  className="select-field"
+                  value={postponeDays}
+                  onChange={(e) => setPostponeDays(Number(e.target.value))}
+                >
+                  <NativeSelectOption value={1}>整体顺延 1 天</NativeSelectOption>
+                  <NativeSelectOption value={2}>整体顺延 2 天</NativeSelectOption>
+                  <NativeSelectOption value={3}>整体顺延 3 天</NativeSelectOption>
+                  <NativeSelectOption value={7}>整体顺延 7 天（长假模式）</NativeSelectOption>
+                </NativeSelect>
+                <Button
+                  type="button"
+                  variant="outline"
+                  className="shrink-0"
+                  onClick={() => onPostponeAllDue(postponeDays)}
+                >
+                  执行顺延
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
         </div>
       </div>
     </div>

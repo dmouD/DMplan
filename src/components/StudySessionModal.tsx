@@ -30,6 +30,32 @@ import {
 } from '../core/sspMmc';
 import { renderRichMarkdown } from '../core/markdown';
 import { RichContent } from './RichContent';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Label } from '@/components/ui/label';
+import { Progress } from '@/components/ui/progress';
+import { Separator } from '@/components/ui/separator';
+import { cn } from '@/lib/utils';
+
+/** Rating dock tint per scheduler color class (rate-1 忘记 … rate-4 熟知) */
+const ratingToneClass: Record<string, string> = {
+  'rate-1':
+    'border-again/30 bg-again-soft text-again hover:border-again/60 focus-visible:ring-again/30',
+  'rate-2':
+    'border-hard/30 bg-hard-soft text-hard hover:border-hard/60 focus-visible:ring-hard/30',
+  'rate-3':
+    'border-good/30 bg-good-soft text-good hover:border-good/60 focus-visible:ring-good/30',
+  'rate-4':
+    'border-easy/30 bg-easy-soft text-easy hover:border-easy/60 focus-visible:ring-easy/30',
+};
+
+const overlayClass =
+  'study-overlay fixed inset-0 z-50 flex flex-col bg-background text-foreground';
+
+const topbarClass =
+  'flex h-16 shrink-0 items-center justify-between gap-3 border-b bg-card/85 px-3 backdrop-blur-md sm:px-6';
 
 interface SessionQueueItem {
   card: StudyCard;
@@ -397,89 +423,58 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     const accuracy =
       completedCount > 0 ? Math.round((goodOrEasyCount / completedCount) * 100) : 100;
     return (
-      <div className={`study-overlay ${isClosing ? 'is-closing' : ''}`}>
-        <header className="study-topbar">
-          <button
-            type="button"
-            className="btn btn-ghost"
-            onClick={handleCloseWithFocusSave}
-          >
-            <ArrowLeft size={16} />
+      <div className={cn(overlayClass, isClosing && 'is-closing')}>
+        <header className={topbarClass}>
+          <Button type="button" variant="ghost" onClick={handleCloseWithFocusSave}>
+            <ArrowLeft />
             <span>返回主页</span>
-          </button>
-          <span style={{ fontWeight: 700 }}>{deckTitle}</span>
-          <div style={{ width: 80 }} />
+          </Button>
+          <span className="truncate text-sm font-bold">{deckTitle}</span>
+          <div className="w-20 shrink-0" aria-hidden />
         </header>
 
-        <div
-          className="study-stage"
-          style={{ display: 'grid', placeItems: 'center' }}
-        >
-          <div
-            className="dmplan-card completion-pop"
-            style={{
-              maxWidth: 540,
-              width: '100%',
-              textAlign: 'center',
-              padding: '38px 34px',
-            }}
-          >
-            <div
-              style={{
-                width: 64,
-                height: 64,
-                borderRadius: 20,
-                background: 'var(--brand-soft)',
-                color: 'var(--brand-primary)',
-                display: 'grid',
-                placeItems: 'center',
-                margin: '0 auto 16px',
-              }}
-            >
-              <CheckCircle2 size={34} />
+        <div className="grid flex-1 place-items-center overflow-y-auto px-4 py-8 sm:px-8">
+          <Card className="completion-pop hero-glow w-full max-w-[540px] gap-0 px-6 py-10 text-center shadow-float sm:px-9">
+            <div className="mx-auto mb-4 grid size-16 place-items-center rounded-2xl bg-primary/10 text-primary">
+              <CheckCircle2 className="size-[34px]" />
             </div>
-            <h2 style={{ margin: '0 0 8px', fontSize: 24, fontWeight: 800 }}>
+            <h2 className="mb-2 text-2xl font-extrabold tracking-tight">
               {initialQueue.length === 0
                 ? '当前队列已全部清空！'
                 : '今日抗遗忘规划与短时回炉巩固全部完成！'}
             </h2>
-            <p style={{ color: 'var(--text-secondary)', fontSize: 14, marginBottom: 24 }}>
+            <p className="mb-6 text-sm leading-relaxed text-muted-foreground">
               SSP-MMC 随机最短路径算法已结合你的真实回忆反馈，为每张卡片锁定最低记忆总成本的下次遗忘临界点。
             </p>
 
-            <div
-              style={{
-                display: 'grid',
-                gridTemplateColumns: 'repeat(3, 1fr)',
-                gap: 12,
-                marginBottom: 26,
-              }}
-            >
-              <div className="dmplan-kpi-box">
-                <div className="dmplan-kpi-num" style={{ color: 'var(--brand-primary)' }}>
+            <div className="stagger-children mb-7 grid grid-cols-3 gap-3">
+              <div className="rounded-xl border bg-subtle px-2 py-4">
+                <div className="text-2xl font-bold tabular-nums text-primary">
                   {completedCount}
                 </div>
-                <div className="dmplan-kpi-label">本轮完成交互</div>
+                <div className="mt-1 text-xs text-muted-foreground">本轮完成交互</div>
               </div>
-              <div className="dmplan-kpi-box">
-                <div className="dmplan-kpi-num">{accuracy}%</div>
-                <div className="dmplan-kpi-label">认识提取率</div>
+              <div className="rounded-xl border bg-subtle px-2 py-4">
+                <div className="text-2xl font-bold tabular-nums">{accuracy}%</div>
+                <div className="mt-1 text-xs text-muted-foreground">认识提取率</div>
               </div>
-              <div className="dmplan-kpi-box">
-                <div className="dmplan-kpi-num">{formatTimer(sessionSeconds)}</div>
-                <div className="dmplan-kpi-label">专注学习时长</div>
+              <div className="rounded-xl border bg-subtle px-2 py-4">
+                <div className="text-2xl font-bold tabular-nums">
+                  {formatTimer(sessionSeconds)}
+                </div>
+                <div className="mt-1 text-xs text-muted-foreground">专注学习时长</div>
               </div>
             </div>
 
-            <button
+            <Button
               type="button"
-              className="btn btn-primary btn-lg"
-              style={{ width: '100%' }}
+              size="xl"
+              className="w-full"
               onClick={handleCloseWithFocusSave}
             >
               完成并返回看板
-            </button>
-          </div>
+            </Button>
+          </Card>
         </div>
       </div>
     );
@@ -530,21 +525,8 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     <div onMouseUp={handleTextMouseUp}>
       {/* Same-Day Short-Term Consolidation Notice Banner */}
       {isSameDayRepeat && (
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '8px 13px',
-            marginBottom: 14,
-            borderRadius: 10,
-            background: 'var(--rate-hard-soft)',
-            color: 'var(--rate-hard)',
-            fontSize: 12.5,
-            fontWeight: 650,
-          }}
-        >
-          <Repeat size={14} />
+        <div className="mb-3.5 flex items-center gap-2 rounded-lg border border-hard/20 bg-hard-soft px-3 py-2 text-[12.5px] font-semibold text-hard">
+          <Repeat className="size-3.5 shrink-0" />
           <span>
             当日短时回炉巩固
             {currentItem?.consolidationsLeft
@@ -555,20 +537,9 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
       )}
 
       {/* Card Header Meta */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 10,
-          marginBottom: 18,
-          paddingBottom: 12,
-          borderBottom: '1px solid var(--border-subtle)',
-          flexWrap: 'wrap',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-          <span className="dmplan-pill-badge">
+      <div className="mb-5 flex flex-wrap items-center justify-between gap-2.5 border-b pb-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="soft">
             {currentCard.cardType === 'passage'
               ? 'README / 长文精读卡'
               : currentCard.cardType === 'cloze'
@@ -578,27 +549,22 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
               : currentCard.cardType === 'occlusion'
               ? '图片遮罩卡'
               : '核心问答卡'}
-          </span>
-          <span style={{ fontSize: 12.5, color: 'var(--text-muted)' }}>
+          </Badge>
+          <span className="text-[12.5px] text-muted-foreground">
             {deck?.name || deckTitle}
           </span>
           {currentCard.tags.map((t) => (
-            <span
+            <Badge
               key={t}
-              style={{
-                fontSize: 11.5,
-                color: 'var(--text-muted)',
-                background: 'var(--bg-surface-subtle)',
-                padding: '2px 8px',
-                borderRadius: 6,
-              }}
+              variant="secondary"
+              className="rounded-md bg-subtle font-normal text-muted-foreground"
             >
               #{t}
-            </span>
+            </Badge>
           ))}
         </div>
 
-        <div style={{ fontSize: 12, color: 'var(--text-muted)', display: 'flex', gap: 12 }}>
+        <div className="flex flex-wrap gap-3 text-xs text-muted-foreground tabular-nums">
           <span>记忆持久度 {cardPersistence}%</span>
           {cardHalflife > 0 && sspOptimal && (
             <span>
@@ -619,9 +585,13 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
 
       {/* Image Occlusion Interactive Stage */}
       {currentCard.cardType === 'occlusion' && currentCard.imageDataUrl && (
-        <div style={{ marginTop: 18 }}>
-          <div className="occlusion-canvas-wrap">
-            <img src={currentCard.imageDataUrl} alt={currentCard.title || '遮罩学习图'} />
+        <div className="mt-[18px] flex justify-center">
+          <div className="relative w-fit max-w-full overflow-hidden rounded-xl border bg-subtle shadow-card">
+            <img
+              className="block h-auto max-w-full select-none"
+              src={currentCard.imageDataUrl}
+              alt={currentCard.title || '遮罩学习图'}
+            />
             {(currentCard.masks || []).map((mask, mIdx) => {
               const isShown = revealed || revealedMaskIds.has(mask.id);
               return (
@@ -650,25 +620,41 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
 
       {/* Multiple Choice Options */}
       {currentCard.cardType === 'choice' && currentCard.options && (
-        <div className="choice-list">
+        <div className="mt-5 flex flex-col gap-2.5">
           {currentCard.options.map((opt) => {
             const picked = selectedChoiceIds.has(opt.id);
-            let stateCls = '';
+            let state: 'idle' | 'selected' | 'correct' | 'wrong' = 'idle';
             if (revealed) {
-              if (opt.isCorrect) stateCls = 'is-correct';
-              else if (picked && !opt.isCorrect) stateCls = 'is-wrong';
+              if (opt.isCorrect) state = 'correct';
+              else if (picked && !opt.isCorrect) state = 'wrong';
             } else if (picked) {
-              stateCls = 'is-selected';
+              state = 'selected';
             }
             return (
               <button
                 key={opt.id}
                 type="button"
-                className={`choice-item ${stateCls}`}
+                className={cn(
+                  'flex w-full items-start gap-3 rounded-xl border bg-card p-3.5 text-left shadow-xs transition-[background-color,border-color,transform] duration-150 outline-none hover:border-primary/35 hover:bg-subtle focus-visible:ring-[3px] focus-visible:ring-ring/50 active:scale-[0.995]',
+                  state === 'selected' && 'border-primary bg-primary/10 hover:bg-primary/10',
+                  state === 'correct' &&
+                    'choice-correct border-good bg-good-soft hover:border-good hover:bg-good-soft',
+                  state === 'wrong' &&
+                    'choice-wrong border-again bg-again-soft hover:border-again hover:bg-again-soft'
+                )}
                 onClick={() => handleSelectChoice(opt.id)}
               >
-                <span className="choice-badge">{opt.label}</span>
-                <div style={{ flex: 1 }}>
+                <span
+                  className={cn(
+                    'grid size-7 shrink-0 place-items-center rounded-lg bg-muted text-sm font-bold text-muted-foreground',
+                    state === 'selected' && 'bg-primary text-primary-foreground',
+                    state === 'correct' && 'bg-good text-white',
+                    state === 'wrong' && 'bg-again text-white'
+                  )}
+                >
+                  {opt.label}
+                </span>
+                <div className="min-w-0 flex-1">
                   <RichContent markdown={opt.text} revealAllCloze={true} />
                 </div>
               </button>
@@ -679,79 +665,53 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
 
       {/* Self-Check Checkpoints for Long-Form Passage Cards */}
       {currentCard.checkpoints && currentCard.checkpoints.length > 0 && (
-        <div
-          style={{
-            marginTop: 24,
-            padding: '16px 18px',
-            borderRadius: 14,
-            background: 'var(--bg-surface-subtle)',
-            border: '1px solid var(--border-subtle)',
-          }}
-        >
-          <div style={{ fontSize: 13, fontWeight: 750, marginBottom: 10 }}>
+        <div className="mt-6 rounded-xl border bg-subtle px-[18px] py-4">
+          <div className="mb-2.5 text-[13px] font-bold">
             精读自检通关核对表（确认掌握后揭晓总结评分）
           </div>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {currentCard.checkpoints.map((cp, idx) => (
-              <label
-                key={idx}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 9,
-                  fontSize: 13.5,
-                  cursor: 'pointer',
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={checkedChecks.has(idx)}
-                  onChange={() =>
-                    setCheckedChecks((prev) => {
-                      const next = new Set(prev);
-                      if (next.has(idx)) next.delete(idx);
-                      else next.add(idx);
-                      return next;
-                    })
-                  }
-                />
-                <span>{cp}</span>
-              </label>
-            ))}
+          <div className="flex flex-col gap-2.5">
+            {currentCard.checkpoints.map((cp, idx) => {
+              const checkpointId = `checkpoint-${currentCard.id}-${idx}`;
+              return (
+                <div key={idx} className="flex items-center gap-2.5">
+                  <Checkbox
+                    id={checkpointId}
+                    checked={checkedChecks.has(idx)}
+                    onCheckedChange={() =>
+                      setCheckedChecks((prev) => {
+                        const next = new Set(prev);
+                        if (next.has(idx)) next.delete(idx);
+                        else next.add(idx);
+                        return next;
+                      })
+                    }
+                  />
+                  <Label
+                    htmlFor={checkpointId}
+                    className={cn(
+                      'cursor-pointer text-[13.5px] leading-snug font-normal',
+                      checkedChecks.has(idx) && 'text-muted-foreground line-through'
+                    )}
+                  >
+                    {cp}
+                  </Label>
+                </div>
+              );
+            })}
           </div>
         </div>
       )}
 
       {/* Selection-to-Flashcard Quick Action Bar */}
       {selectedQuote && (
-        <div
-          style={{
-            marginTop: 16,
-            padding: '10px 14px',
-            borderRadius: 12,
-            background: 'var(--brand-soft)',
-            border: '1px solid var(--brand-border)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-          }}
-        >
-          <span
-            style={{
-              fontSize: 12.5,
-              color: 'var(--brand-ink)',
-              overflow: 'hidden',
-              textOverflow: 'ellipsis',
-              whiteSpace: 'nowrap',
-            }}
-          >
+        <div className="mt-4 flex animate-pop-in items-center justify-between gap-3 rounded-xl border border-primary/35 bg-primary/10 px-3.5 py-2.5">
+          <span className="min-w-0 truncate text-[12.5px] text-brand-ink">
             已划选：「{selectedQuote}」
           </span>
-          <button
+          <Button
             type="button"
-            className="btn btn-primary"
-            style={{ padding: '5px 12px', fontSize: 12 }}
+            size="sm"
+            className="shrink-0 text-xs"
             onClick={() => {
               onQuickExtractCard({
                 deckId: currentCard.deckId,
@@ -761,9 +721,9 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
               setSelectedQuote('');
             }}
           >
-            <Sparkles size={13} />
+            <Sparkles className="size-3.5" />
             <span>一键提炼为独立挖空闪卡</span>
-          </button>
+          </Button>
         </div>
       )}
 
@@ -775,12 +735,9 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             <RichContent markdown={currentCard.back} revealAllCloze={true} />
           )}
           {currentCard.mnemonic && (
-            <div
-              className="dmplan-callout dmplan-callout-tip"
-              style={{ marginTop: 16 }}
-            >
+            <div className="dmplan-callout dmplan-callout-tip mt-4">
               <div className="dmplan-callout-title">巧记助记 · MNEMONIC</div>
-              <div style={{ fontSize: 14 }}>{currentCard.mnemonic}</div>
+              <div className="text-sm">{currentCard.mnemonic}</div>
             </div>
           )}
         </div>
@@ -789,50 +746,44 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   );
 
   return (
-    <div className={`study-overlay ${isClosing ? 'is-closing' : ''}`}>
-      <header className="study-topbar">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-          <button
+    <div className={cn(overlayClass, isClosing && 'is-closing')}>
+      <header className={topbarClass}>
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3.5">
+          <Button
             type="button"
-            className="btn btn-ghost"
+            variant="ghost"
             onClick={handleCloseWithFocusSave}
             title="退出本轮学习 (Esc)"
           >
-            <ArrowLeft size={16} />
+            <ArrowLeft />
             <span>退出</span>
-          </button>
+          </Button>
 
-          <div className="study-progress-track" title={`学习进度 ${progressPct}%`}>
-            <div
-              className="study-progress-fill"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
-          <span style={{ fontSize: 13, fontWeight: 650, color: 'var(--text-secondary)' }}>
+          <Progress
+            value={progressPct}
+            title={`学习进度 ${progressPct}%`}
+            className="hidden h-1.5 w-28 bg-muted sm:block md:w-44"
+          />
+          <span className="text-[13px] font-semibold whitespace-nowrap text-muted-foreground tabular-nums">
             {index + 1} / {queue.length}
           </span>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 5,
-              fontSize: 13,
-              padding: '5px 10px',
-              borderRadius: 999,
-              background: 'var(--bg-surface-subtle)',
-              color: 'var(--text-secondary)',
-            }}
+        <div className="flex items-center gap-1 sm:gap-2">
+          <Badge
+            variant="secondary"
+            className="h-8 gap-1.5 bg-subtle px-3 text-[13px] font-medium text-muted-foreground tabular-nums [&>svg]:size-3.5"
           >
-            <Timer size={14} color="#14B886" />
+            <Timer className="text-primary" />
             {formatTimer(sessionSeconds)}
-          </span>
+          </Badge>
 
-          <button
+          <Separator orientation="vertical" className="mx-1 hidden sm:block data-[orientation=vertical]:h-5" />
+
+          <Button
             type="button"
-            className="btn btn-ghost"
+            variant="ghost"
+            size="sm"
             onClick={() =>
               setForceReaderLayout((prev) =>
                 prev === null ? !isLongPassage : !prev
@@ -840,37 +791,42 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             }
             title="在紧凑闪卡与宽屏 README 文档阅读版式之间切换"
           >
-            <Columns2 size={15} />
-            <span>{isLongPassage ? '宽屏精读版式' : '紧凑闪卡版式'}</span>
-          </button>
+            <Columns2 />
+            <span className="hidden md:inline">
+              {isLongPassage ? '宽屏精读版式' : '紧凑闪卡版式'}
+            </span>
+          </Button>
 
-          <button
+          <Button
             type="button"
-            className="btn btn-ghost"
+            variant="ghost"
+            size="sm"
             disabled={undoStack.length === 0}
             onClick={handleUndo}
             title="撤回上一题评分 (Ctrl+Z)"
           >
-            <RotateCcw size={15} />
-            <span>撤回</span>
-          </button>
+            <RotateCcw />
+            <span className="hidden sm:inline">撤回</span>
+          </Button>
 
-          <button
+          <Button
             type="button"
-            className="btn btn-ghost"
+            variant="ghost"
+            size="icon-sm"
             onClick={() => onToggleStar(currentCard.id)}
             title="星标重点"
           >
             <Star
-              size={16}
-              color={currentCard.starred ? '#F59E0B' : 'currentColor'}
-              fill={currentCard.starred ? '#F59E0B' : 'none'}
+              className={cn(
+                currentCard.starred && 'fill-amber-500 text-amber-500'
+              )}
             />
-          </button>
+          </Button>
 
-          <button
+          <Button
             type="button"
-            className="btn btn-ghost"
+            variant="ghost"
+            size="sm"
             onClick={() => {
               onMasterCard(currentCard.id);
               setNavDirection('forward');
@@ -879,43 +835,41 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             }}
             title="彻底标熟（记忆持久度置为 100%，永久不再排入复习）"
           >
-            <CheckCheck size={16} />
-            <span>标熟</span>
-          </button>
+            <CheckCheck />
+            <span className="hidden sm:inline">标熟</span>
+          </Button>
         </div>
       </header>
 
-      <main className="study-stage" ref={stageRef}>
+      <main
+        className="flex-1 overflow-y-auto px-3 py-5 sm:px-8 sm:py-8"
+        ref={stageRef}
+      >
         {isLongPassage ? (
           <div
             key={`card-${index}-${currentCard.id}`}
-            className={`study-reader-layout study-card-enter ${
-              navDirection === 'back' ? 'is-back' : ''
-            } ${db.settings.readerWidth === 'wide' ? 'is-wide' : ''}`}
+            className={cn(
+              'study-card-enter mx-auto grid w-full items-start gap-6 lg:grid-cols-[minmax(0,1fr)_260px]',
+              navDirection === 'back' && 'is-back',
+              db.settings.readerWidth === 'wide' ? 'max-w-[1340px]' : 'max-w-[1180px]'
+            )}
           >
-            <article className="study-reader-paper">{renderCardBody()}</article>
+            <Card className="min-w-0 gap-0 px-5 py-7 shadow-card sm:px-12 sm:py-10">
+              {renderCardBody()}
+            </Card>
 
-            <aside className="study-reader-toc">
-              <div
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  fontSize: 12.5,
-                  fontWeight: 750,
-                  color: 'var(--brand-ink)',
-                }}
-              >
-                <BookOpen size={14} />
+            <Card className="gap-3 px-4 py-4 shadow-card lg:sticky lg:top-0">
+              <div className="flex items-center gap-1.5 text-[12.5px] font-bold text-brand-ink">
+                <BookOpen className="size-3.5" />
                 <span>章节大纲 · README 导读</span>
               </div>
 
               {parsedFront.toc.length === 0 ? (
-                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                <div className="text-xs leading-relaxed text-muted-foreground">
                   当前段落无多级子标题。可在正文中划选任意重点句子一键生成挖空闪卡。
                 </div>
               ) : (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                <nav className="flex flex-col gap-0.5">
                   {parsedFront.toc.map((item) => (
                     <a
                       key={item.id}
@@ -926,78 +880,76 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
                           .getElementById(item.id)
                           ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                       }}
-                      style={{
-                        fontSize: 12.5,
-                        color: 'var(--text-secondary)',
-                        textDecoration: 'none',
-                        padding: '4px 6px',
-                        paddingLeft: `${(item.level - 1) * 10 + 6}px`,
-                        borderRadius: 7,
-                        lineHeight: 1.4,
-                      }}
+                      className="rounded-md py-1 pr-1.5 text-[12.5px] leading-snug text-muted-foreground no-underline transition-colors hover:bg-muted hover:text-foreground"
+                      style={{ paddingLeft: `${(item.level - 1) * 10 + 6}px` }}
                     >
                       {item.text}
                     </a>
                   ))}
-                </div>
+                </nav>
               )}
 
               {parsedFront.clozes.length > 0 && (
-                <div
-                  style={{
-                    marginTop: 8,
-                    paddingTop: 10,
-                    borderTop: '1px solid var(--border-subtle)',
-                    fontSize: 12,
-                    color: 'var(--text-muted)',
-                  }}
-                >
-                  包含 <strong>{parsedFront.clozes.length}</strong> 处交互挖空，可逐个点击自测或按空格全部揭晓。
-                </div>
+                <>
+                  <Separator />
+                  <div className="text-xs leading-relaxed text-muted-foreground">
+                    包含 <strong className="text-foreground">{parsedFront.clozes.length}</strong> 处交互挖空，可逐个点击自测或按空格全部揭晓。
+                  </div>
+                </>
               )}
-            </aside>
+            </Card>
           </div>
         ) : (
-          <article
+          <Card
             key={`card-${index}-${currentCard.id}`}
-            className={`study-flashcard-box study-card-enter ${
-              navDirection === 'back' ? 'is-back' : ''
-            }`}
+            className={cn(
+              'study-card-enter mx-auto w-full max-w-[860px] gap-0 px-5 py-7 shadow-card sm:px-10 sm:py-9',
+              navDirection === 'back' && 'is-back'
+            )}
           >
             {renderCardBody()}
-          </article>
+          </Card>
         )}
       </main>
 
       {/* Ergonomic Feedback Dock */}
-      <footer className="study-dock">
+      <footer className="flex shrink-0 justify-center border-t bg-card/85 px-3 py-3.5 backdrop-blur-md sm:px-6 sm:py-4">
         {!revealed ? (
-          <button
+          <Button
             key={`reveal-${index}`}
             type="button"
-            className="btn btn-primary btn-lg dock-enter"
-            style={{ minWidth: 280 }}
+            size="xl"
+            className="dock-enter w-full sm:w-auto sm:min-w-[280px]"
             onClick={handleReveal}
           >
-            <Eye size={18} />
+            <Eye />
             <span>
               显示答案与解析{db.settings.showKeyboardHints ? ' (Space)' : ''}
             </span>
-          </button>
+          </Button>
         ) : (
-          <div className="study-rating-grid" key={`rate-${index}`}>
+          <div
+            className="grid w-full max-w-[860px] grid-cols-2 gap-2.5 sm:grid-cols-4"
+            key={`rate-${index}`}
+          >
             {dockButtons.map((btn, btnIdx) => (
               <button
                 key={`${btn.rating}-${btn.keyHint}`}
                 type="button"
-                className={`rating-btn ${btn.colorClass}`}
+                className={cn(
+                  'rating-btn flex flex-col items-center gap-0.5 rounded-xl border px-3 py-2.5 text-center shadow-xs transition-[transform,border-color,box-shadow] duration-150 outline-none hover:-translate-y-0.5 hover:shadow-md focus-visible:ring-[3px] active:translate-y-0 active:scale-[0.98]',
+                  btn.colorClass,
+                  ratingToneClass[btn.colorClass] ?? 'bg-card text-foreground'
+                )}
                 style={{ animationDelay: `${btnIdx * 45}ms` }}
                 onClick={() => handleRate(btn.rating)}
                 title={`${btn.label}：${btn.sublabel}`}
               >
-                <span className="rating-interval">{btn.intervalText}</span>
-                <span className="rating-title">{btn.label}</span>
-                <span className="rating-key">
+                <span className="text-xs font-semibold tabular-nums opacity-85">
+                  {btn.intervalText}
+                </span>
+                <span className="text-base leading-tight font-bold">{btn.label}</span>
+                <span className="text-[11px] text-muted-foreground tabular-nums">
                   {db.settings.showKeyboardHints ? `键 ${btn.keyHint} · ` : ''}持久度 {btn.persistenceAfter}%
                 </span>
               </button>

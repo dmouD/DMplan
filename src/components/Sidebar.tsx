@@ -12,8 +12,11 @@ import {
   Sparkles,
   Sun,
 } from 'lucide-react';
-import { Deck, DMplanDatabase } from '../types/models';
+import { DMplanDatabase } from '../types/models';
 import { buildDeckTree, computeDeckStats, StreakSummary } from '../core/analytics';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
 
 export type NavTab =
   | 'today'
@@ -34,6 +37,12 @@ interface SidebarProps {
   onSelectDeck: (deckId: string | null) => void;
   onToggleTheme: () => void;
 }
+
+const navBtnClass =
+  'dmplan-nav-btn group/nav relative z-[1] flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium text-sidebar-foreground outline-none transition-[background-color,color,transform] duration-150 hover:translate-x-0.5 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground focus-visible:ring-2 focus-visible:ring-sidebar-ring active:scale-[0.98] [&_svg]:shrink-0';
+
+const navLabelClass =
+  'flex items-center gap-1.5 px-3 pt-1.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase';
 
 export const Sidebar: React.FC<SidebarProps> = ({
   db,
@@ -94,42 +103,42 @@ export const Sidebar: React.FC<SidebarProps> = ({
     {
       id: 'today',
       label: '今日学习',
-      icon: <Sparkles size={17} />,
+      icon: <Sparkles className="size-[17px]" />,
       badge: totalActionable > 0 ? totalActionable : undefined,
       isDue: globalStats.dueCount > 0,
     },
     {
       id: 'decks',
       label: '知识牌组',
-      icon: <Layers size={17} />,
+      icon: <Layers className="size-[17px]" />,
       badge: db.cards.length,
     },
     {
       id: 'reader',
       label: '精读工作台',
-      icon: <BookOpen size={17} />,
+      icon: <BookOpen className="size-[17px]" />,
       badge: db.documents.length > 0 ? db.documents.length : undefined,
     },
     {
       id: 'editor',
       label: '制卡与导入',
-      icon: <PlusCircle size={17} />,
+      icon: <PlusCircle className="size-[17px]" />,
     },
     {
       id: 'stats',
       label: '记忆统计',
-      icon: <BarChart3 size={17} />,
+      icon: <BarChart3 className="size-[17px]" />,
     },
     {
       id: 'planner',
       label: '计划与专注',
-      icon: <CalendarCheck2 size={17} />,
+      icon: <CalendarCheck2 className="size-[17px]" />,
       badge: db.tasks.filter((t) => !t.completed).length || undefined,
     },
     {
       id: 'settings',
       label: '数据与设置',
-      icon: <Settings size={17} />,
+      icon: <Settings className="size-[17px]" />,
     },
   ];
 
@@ -141,28 +150,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <React.Fragment key={node.id}>
           <button
             type="button"
-            className={`dmplan-nav-btn ${isSelected ? 'is-active' : ''}`}
+            className={cn(
+              navBtnClass,
+              'py-1.5 text-[13px]',
+              isSelected && 'is-active bg-primary/10 font-semibold text-brand-ink hover:bg-primary/10 hover:text-brand-ink'
+            )}
             style={{ paddingLeft: `${12 + node.depth * 14}px` }}
             onClick={() => {
               onSelectDeck(node.id);
               onSelectTab('decks');
             }}
           >
-            <span className="dmplan-nav-btn-left">
+            <span className="flex min-w-0 items-center gap-2.5">
               <span
-                style={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: 99,
-                  background: node.accentColor || '#14B886',
-                  flexShrink: 0,
-                }}
+                className="size-2 shrink-0 rounded-full"
+                style={{ background: node.accentColor || '#14B886' }}
               />
-              <span>{node.name}</span>
+              <span className="truncate">{node.name}</span>
             </span>
-            {dueCount > 0 && (
-              <span className="dmplan-pill-badge is-due">{dueCount}</span>
-            )}
+            {dueCount > 0 && <Badge variant="due">{dueCount}</Badge>}
           </button>
           {node.children.length > 0 && renderDeckNodes(node.children)}
         </React.Fragment>
@@ -170,67 +176,78 @@ export const Sidebar: React.FC<SidebarProps> = ({
     });
 
   return (
-    <aside className="dmplan-sidebar">
-      <div className="dmplan-brand">
-        <div className="dmplan-brand-left">
+    <aside className="flex min-h-0 flex-col gap-4 overflow-y-auto border-r border-sidebar-border bg-sidebar px-3.5 py-[18px] text-sidebar-foreground select-none">
+      <div className="flex items-center justify-between px-2 py-1">
+        <div className="group flex items-center gap-3">
           <div className="dmplan-logo-badge">DM</div>
           <div>
-            <div className="dmplan-brand-title">DMplan</div>
-            <div className="dmplan-brand-sub">抗遗忘精读工作台</div>
+            <div className="text-lg leading-tight font-extrabold tracking-tight text-foreground">
+              DMplan
+            </div>
+            <div className="mt-0.5 text-[11.5px] whitespace-nowrap text-muted-foreground">
+              抗遗忘精读工作台
+            </div>
           </div>
         </div>
-        <button
+        <Button
           type="button"
-          className="btn btn-ghost theme-toggle-btn"
+          variant="ghost"
+          size="icon-sm"
+          className="theme-toggle-btn text-muted-foreground active:scale-90"
           onClick={onToggleTheme}
           title={effectiveTheme === 'dark' ? '切换清爽浅色' : '切换夜间护眼深色'}
         >
-          {effectiveTheme === 'dark' ? <Sun size={16} /> : <Moon size={16} />}
-        </button>
+          {effectiveTheme === 'dark' ? <Sun /> : <Moon />}
+        </Button>
       </div>
 
-      <nav className="dmplan-nav-group has-indicator" aria-label="主功能导航" ref={navRef}>
-        <div className="dmplan-nav-label">核心工作流</div>
+      <nav className="relative flex flex-col gap-1" aria-label="主功能导航" ref={navRef}>
+        <div className={navLabelClass}>核心工作流</div>
         <span
-          className="dmplan-nav-indicator"
           aria-hidden="true"
+          className="pointer-events-none absolute inset-x-0 top-0 z-0 rounded-lg bg-primary/10 transition-[transform,height] duration-[420ms] ease-smooth will-change-transform before:absolute before:top-[24%] before:bottom-[24%] before:-left-3.5 before:w-[3px] before:rounded-r-[3px] before:bg-primary before:content-['']"
           style={{
             height: indicator.height,
             transform: `translateY(${indicator.top}px)`,
             opacity: indicator.height > 0 ? 1 : 0,
           }}
         />
-        {navItems.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            data-nav-id={item.id}
-            className={`dmplan-nav-btn ${activeTab === item.id ? 'is-active' : ''}`}
-            onClick={() => onSelectTab(item.id)}
-          >
-            <span className="dmplan-nav-btn-left">
-              {item.icon}
-              <span>{item.label}</span>
-            </span>
-            {item.badge !== undefined && (
-              <span className={`dmplan-pill-badge ${item.isDue ? 'is-due' : ''}`}>
-                {item.badge}
+        {navItems.map((item) => {
+          const isActive = activeTab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              data-nav-id={item.id}
+              aria-current={isActive ? 'page' : undefined}
+              className={cn(
+                navBtnClass,
+                isActive &&
+                  'is-active font-semibold text-brand-ink hover:bg-transparent hover:text-brand-ink [&_svg]:scale-110'
+              )}
+              onClick={() => onSelectTab(item.id)}
+            >
+              <span className="flex min-w-0 items-center gap-2.5 [&_svg]:transition-transform [&_svg]:duration-300 [&_svg]:ease-spring">
+                {item.icon}
+                <span className="truncate">{item.label}</span>
               </span>
-            )}
-          </button>
-        ))}
+              {item.badge !== undefined && (
+                <Badge variant={item.isDue ? 'due' : 'soft'} className="tabular-nums">
+                  {item.badge}
+                </Badge>
+              )}
+            </button>
+          );
+        })}
       </nav>
 
-      <div className="dmplan-nav-group">
-        <div
-          className="dmplan-nav-label"
-          style={{ display: 'flex', alignItems: 'center', gap: 6 }}
-        >
-          <FolderTree size={12} />
+      <div className="flex flex-col gap-1">
+        <div className={navLabelClass}>
+          <FolderTree className="size-3" />
           <span>快捷牌组树</span>
         </div>
         {deckTree.length === 0 ? (
-          <div style={{ padding: '6px 12px', fontSize: 12, color: 'var(--text-muted)' }}>
+          <div className="px-3 py-1.5 text-xs text-muted-foreground">
             暂无牌组（点击知识牌组新建）
           </div>
         ) : (
@@ -238,15 +255,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      <div className="dmplan-sidebar-footer">
-        <div className="dmplan-streak-chip">
-          <span style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 650 }}>
-            <Flame size={16} color="#F59E0B" />
+      <div className="mt-auto border-t border-sidebar-border pt-3">
+        <div className="flex items-center justify-between rounded-lg border bg-subtle px-3 py-2.5 text-[12.5px]">
+          <span className="flex items-center gap-1.5 font-semibold text-foreground">
+            <Flame className="size-4 text-amber-500" />
             连续坚持 {streak.currentStreak} 天
           </span>
-          <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>
-            今日 {streak.todayCards} 卡
-          </span>
+          <span className="text-xs text-muted-foreground">今日 {streak.todayCards} 卡</span>
         </div>
       </div>
     </aside>

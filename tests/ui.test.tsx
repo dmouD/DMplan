@@ -686,8 +686,9 @@ describe('DMplan End-to-End UI Integration', () => {
       newDeckBtn!.click();
     });
 
+    // shadcn/ui Dialog renders through a portal into document.body
     const parentSelect = Array.from(
-      container.querySelectorAll<HTMLSelectElement>('select')
+      document.querySelectorAll<HTMLSelectElement>('select')
     ).find((s) => Array.from(s.options).some((o) => o.value === 'd_child'));
     expect(parentSelect).toBeTruthy();
     expect(parentSelect!.value).toBe('d_child');

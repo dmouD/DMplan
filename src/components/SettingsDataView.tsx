@@ -4,6 +4,7 @@ import {
   Download,
   FolderOpen,
   Monitor,
+  Palette,
   RefreshCw,
   Trash2,
   Upload,
@@ -15,6 +16,17 @@ import {
   SchedulerAlgorithm,
 } from '../types/models';
 import { getDesktopAPI, hasDesktopAPI } from '../core/storage';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card';
+import { Field, FieldLabel } from '@/components/ui/field';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 
 interface SettingsDataViewProps {
   db: DMplanDatabase;
@@ -94,226 +106,181 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
   };
 
   return (
-    <div className="dmplan-container">
+    <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6">
       {/* Appearance & Study Experience */}
-      <section className="dmplan-card">
-        <h3 style={{ margin: '0 0 16px', fontSize: 17, fontWeight: 800 }}>
-          界面视觉与精读排版偏好
-        </h3>
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-[17px] font-bold">
+            <Palette className="size-[18px] text-primary" />
+            界面视觉与精读排版偏好
+          </CardTitle>
+        </CardHeader>
+        <CardContent>
+          <div className="grid gap-5 sm:grid-cols-2">
+            <Field>
+              <FieldLabel htmlFor="setting-theme">色彩主题模式</FieldLabel>
+              <NativeSelect
+                id="setting-theme"
+                className="select-field"
+                value={effectiveTheme}
+                onChange={(e) =>
+                  onUpdateSettings({ theme: e.target.value as 'light' | 'dark' })
+                }
+              >
+                <NativeSelectOption value="light">清爽白昼模式（薄荷青绿浅色）</NativeSelectOption>
+                <NativeSelectOption value="dark">夜间护眼深色模式</NativeSelectOption>
+              </NativeSelect>
+            </Field>
 
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
-            gap: 16,
-          }}
-        >
-          <label>
-            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>
-              色彩主题模式
-            </div>
-            <select
-              className="select-field"
-              value={effectiveTheme}
-              onChange={(e) =>
-                onUpdateSettings({ theme: e.target.value as 'light' | 'dark' })
-              }
-            >
-              <option value="light">清爽白昼模式（薄荷青绿浅色）</option>
-              <option value="dark">夜间护眼深色模式</option>
-            </select>
-          </label>
+            <Field>
+              <FieldLabel htmlFor="setting-font-scale">卡片与正文阅读字号</FieldLabel>
+              <NativeSelect
+                id="setting-font-scale"
+                className="select-field"
+                value={db.settings.fontScale}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    fontScale: e.target.value as 'compact' | 'normal' | 'comfortable',
+                  })
+                }
+              >
+                <NativeSelectOption value="compact">紧凑 (15px)</NativeSelectOption>
+                <NativeSelectOption value="normal">标准舒适 (16.5px)</NativeSelectOption>
+                <NativeSelectOption value="comfortable">大字护眼 (18px)</NativeSelectOption>
+              </NativeSelect>
+            </Field>
 
-          <label>
-            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>
-              卡片与正文阅读字号
-            </div>
-            <select
-              className="select-field"
-              value={db.settings.fontScale}
-              onChange={(e) =>
-                onUpdateSettings({
-                  fontScale: e.target.value as 'compact' | 'normal' | 'comfortable',
-                })
-              }
-            >
-              <option value="compact">紧凑 (15px)</option>
-              <option value="normal">标准舒适 (16.5px)</option>
-              <option value="comfortable">大字护眼 (18px)</option>
-            </select>
-          </label>
+            <Field>
+              <FieldLabel htmlFor="setting-reader-width">开始后大段精读版面宽度</FieldLabel>
+              <NativeSelect
+                id="setting-reader-width"
+                className="select-field"
+                value={db.settings.readerWidth}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    readerWidth: e.target.value as 'standard' | 'wide',
+                  })
+                }
+              >
+                <NativeSelectOption value="standard">标准阅读宽度 (1180px)</NativeSelectOption>
+                <NativeSelectOption value="wide">超宽双栏学术视图 (1340px)</NativeSelectOption>
+              </NativeSelect>
+            </Field>
 
-          <label>
-            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>
-              开始后大段精读版面宽度
-            </div>
-            <select
-              className="select-field"
-              value={db.settings.readerWidth}
-              onChange={(e) =>
-                onUpdateSettings({
-                  readerWidth: e.target.value as 'standard' | 'wide',
-                })
-              }
-            >
-              <option value="standard">标准阅读宽度 (1180px)</option>
-              <option value="wide">超宽双栏学术视图 (1340px)</option>
-            </select>
-          </label>
+            <Field>
+              <FieldLabel htmlFor="setting-scheduler">抗遗忘记忆调度核心算法</FieldLabel>
+              <NativeSelect
+                id="setting-scheduler"
+                className="select-field"
+                value={db.settings.schedulerAlgorithm || 'ssp-mmc'}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    schedulerAlgorithm: e.target.value as SchedulerAlgorithm,
+                  })
+                }
+              >
+                <NativeSelectOption value="ssp-mmc">
+                  SSP-MMC + DHP 随机最短路径动态临界点算法（默认推荐）
+                </NativeSelectOption>
+                <NativeSelectOption value="fsrs">FSRS v5 开源幂律遗忘算法</NativeSelectOption>
+              </NativeSelect>
+            </Field>
 
-          <label>
-            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>
-              抗遗忘记忆调度核心算法
-            </div>
-            <select
-              className="select-field"
-              value={db.settings.schedulerAlgorithm || 'ssp-mmc'}
-              onChange={(e) =>
-                onUpdateSettings({
-                  schedulerAlgorithm: e.target.value as SchedulerAlgorithm,
-                })
-              }
-            >
-              <option value="ssp-mmc">
-                SSP-MMC + DHP 随机最短路径动态临界点算法（默认推荐）
-              </option>
-              <option value="fsrs">FSRS v5 开源幂律遗忘算法</option>
-            </select>
-          </label>
-
-          <label>
-            <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 6 }}>
-              快捷键提示开关
-            </div>
-            <select
-              className="select-field"
-              value={db.settings.showKeyboardHints ? 'yes' : 'no'}
-              onChange={(e) =>
-                onUpdateSettings({ showKeyboardHints: e.target.value === 'yes' })
-              }
-            >
-              <option value="yes">在复习按钮上显示 Space / 1~4 快捷键提示</option>
-              <option value="no">隐藏快捷键提示（极简沉浸）</option>
-            </select>
-          </label>
-        </div>
-      </section>
+            <Field>
+              <FieldLabel htmlFor="setting-kbd-hints">快捷键提示开关</FieldLabel>
+              <NativeSelect
+                id="setting-kbd-hints"
+                className="select-field"
+                value={db.settings.showKeyboardHints ? 'yes' : 'no'}
+                onChange={(e) =>
+                  onUpdateSettings({ showKeyboardHints: e.target.value === 'yes' })
+                }
+              >
+                <NativeSelectOption value="yes">
+                  在复习按钮上显示 Space / 1~4 快捷键提示
+                </NativeSelectOption>
+                <NativeSelectOption value="no">隐藏快捷键提示（极简沉浸）</NativeSelectOption>
+              </NativeSelect>
+            </Field>
+          </div>
+        </CardContent>
+      </Card>
 
       {/* Cross-platform Windows & Ubuntu Data Storage */}
-      <section className="dmplan-card">
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 12 }}>
-          <Database size={18} color="#14B886" />
-          <h3 style={{ margin: 0, fontSize: 17, fontWeight: 800 }}>
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-[17px] font-bold">
+            <Database className="size-[18px] text-primary" />
             跨平台离线存储与备份迁移（Windows ⇄ Ubuntu）
-          </h3>
-        </div>
-        <p style={{ margin: '0 0 16px', fontSize: 13.5, color: 'var(--text-secondary)' }}>
-          DMplan 采用本地优先（Offline-First）原子化 JSON 数据文件存储，在 Windows 与 Ubuntu Linux 间可通过导出全量 `.dmplan.json` 无损迁移所有牌组、FSRS 记忆参数、长文精读进度与打卡统计。
-        </p>
+          </CardTitle>
+          <CardDescription className="leading-relaxed">
+            DMplan 采用本地优先（Offline-First）原子化 JSON 数据文件存储，在 Windows 与 Ubuntu Linux 间可通过导出全量{' '}
+            <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-brand-ink">.dmplan.json</code>{' '}
+            无损迁移所有牌组、FSRS 记忆参数、长文精读进度与打卡统计。
+          </CardDescription>
+        </CardHeader>
 
-        <div
-          style={{
-            padding: '12px 16px',
-            borderRadius: 12,
-            background: 'var(--bg-surface-subtle)',
-            border: '1px solid var(--border-subtle)',
-            fontSize: 13,
-            marginBottom: 16,
-            display: 'flex',
-            flexWrap: 'wrap',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 12,
-          }}
-        >
-          <div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
-              <Monitor size={15} />
-              <span>
-                当前运行环境：{platformInfo?.platform || 'web'} ({platformInfo?.arch || 'x64'})
-              </span>
+        <CardContent className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border bg-subtle px-4 py-3 text-sm">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 font-semibold">
+                <Monitor className="size-[15px]" />
+                <span>
+                  当前运行环境：{platformInfo?.platform || 'web'} ({platformInfo?.arch || 'x64'})
+                </span>
+              </div>
+              <div className="mt-1 break-all text-muted-foreground">
+                数据存储位置：{platformInfo?.userDataPath || '本地存储'}
+              </div>
             </div>
-            <div style={{ color: 'var(--text-muted)', marginTop: 4 }}>
-              数据存储位置：{platformInfo?.userDataPath || '本地存储'}
-            </div>
+
+            {hasDesktopAPI() && (
+              <Button type="button" variant="outline" onClick={handleOpenDataFolder}>
+                <FolderOpen />
+                <span>打开本地数据目录</span>
+              </Button>
+            )}
           </div>
 
-          {hasDesktopAPI() && (
-            <button
-              type="button"
-              className="btn"
-              onClick={handleOpenDataFolder}
-            >
-              <FolderOpen size={15} />
-              <span>打开本地数据目录</span>
-            </button>
+          {inlineError && (
+            <Alert variant="destructive" role="alert">
+              <AlertDescription>{inlineError}</AlertDescription>
+            </Alert>
           )}
-        </div>
 
-        {inlineError && (
-          <div
-            role="alert"
-            style={{
-              marginBottom: 14,
-              padding: '10px 14px',
-              borderRadius: 10,
-              background: 'var(--rate-again-soft, rgba(244,63,94,0.12))',
-              color: 'var(--rate-again, #e11d48)',
-              fontSize: 13,
-              fontWeight: 600,
-            }}
-          >
-            {inlineError}
+          <div className="flex flex-wrap gap-2.5">
+            <Button type="button" onClick={onExportFullBackup}>
+              <Download />
+              <span>导出全量备份 (.dmplan.json)</span>
+            </Button>
+
+            {hasDesktopAPI() ? (
+              <Button type="button" variant="outline" onClick={handleImportBackupSystem}>
+                <Upload />
+                <span>从备份文件恢复</span>
+              </Button>
+            ) : (
+              <Button asChild variant="outline">
+                <label>
+                  <Upload />
+                  <span>从备份文件恢复</span>
+                  <input type="file" accept=".json" hidden onChange={handlePickBackupWeb} />
+                </label>
+              </Button>
+            )}
+
+            <Button type="button" variant="outline" onClick={onResetToSeed}>
+              <RefreshCw />
+              <span>加载演示示例知识库（可选）</span>
+            </Button>
+
+            <Button type="button" variant="destructive-soft" onClick={onClearAllData}>
+              <Trash2 />
+              <span>清空为纯净空白工作区</span>
+            </Button>
           </div>
-        )}
-
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={onExportFullBackup}
-          >
-            <Download size={16} />
-            <span>导出全量备份 (.dmplan.json)</span>
-          </button>
-
-          {hasDesktopAPI() ? (
-            <button
-              type="button"
-              className="btn"
-              onClick={handleImportBackupSystem}
-            >
-              <Upload size={16} />
-              <span>从备份文件恢复</span>
-            </button>
-          ) : (
-            <label className="btn">
-              <Upload size={16} />
-              <span>从备份文件恢复</span>
-              <input
-                type="file"
-                accept=".json"
-                hidden
-                onChange={handlePickBackupWeb}
-              />
-            </label>
-          )}
-
-          <button type="button" className="btn" onClick={onResetToSeed}>
-            <RefreshCw size={15} />
-            <span>加载演示示例知识库（可选）</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn btn-danger"
-            onClick={onClearAllData}
-          >
-            <Trash2 size={15} />
-            <span>清空为纯净空白工作区</span>
-          </button>
-        </div>
-      </section>
+        </CardContent>
+      </Card>
     </div>
   );
 };

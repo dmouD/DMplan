@@ -4,6 +4,8 @@ import {
   Download,
   Edit3,
   FolderPlus,
+  FolderTree,
+  Layers,
   PauseCircle,
   Play,
   Plus,
@@ -24,6 +26,26 @@ import {
   toDhpDifficulty,
 } from '../core/sspMmc';
 import { RichContent } from './RichContent';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+} from '@/components/ui/empty';
+import { Field, FieldDescription, FieldLabel, FieldTitle } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
+import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { cn } from '@/lib/utils';
 
 interface DecksViewProps {
   db: DMplanDatabase;
@@ -49,6 +71,13 @@ const CARD_TYPE_LABELS: Record<CardType, string> = {
   occlusion: '图片遮罩',
   passage: '长文精读',
 };
+
+const DECK_COLORS = ['#14B886', '#3B82F6', '#F59E0B', '#8B5CF6', '#F43F5E'];
+
+const treeBtnClass =
+  'flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium text-foreground outline-none transition-[background-color,color,transform] duration-150 hover:translate-x-0.5 hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring/50 active:scale-[0.98]';
+const treeBtnActiveClass =
+  'is-active bg-primary/10 font-semibold text-brand-ink hover:bg-primary/10';
 
 export const DecksView: React.FC<DecksViewProps> = ({
   db,
@@ -156,552 +185,460 @@ export const DecksView: React.FC<DecksViewProps> = ({
       <React.Fragment key={node.id}>
         <button
           type="button"
-          className={`dmplan-nav-btn ${selectedDeckId === node.id ? 'is-active' : ''}`}
+          className={cn(treeBtnClass, selectedDeckId === node.id && treeBtnActiveClass)}
           style={node.depth > 0 ? { paddingLeft: 12 + node.depth * 16 } : undefined}
           onClick={() => onSelectDeck(node.id)}
         >
-          <span className="dmplan-nav-btn-left">
+          <span className="flex min-w-0 items-center gap-2.5">
             {node.depth === 0 ? (
               <>
                 <span
-                  style={{
-                    width: 8,
-                    height: 8,
-                    borderRadius: 99,
-                    background: node.accentColor,
-                  }}
+                  className="size-2 shrink-0 rounded-full"
+                  style={{ background: node.accentColor }}
                 />
-                <span>{node.name}</span>
+                <span className="truncate">{node.name}</span>
               </>
             ) : (
-              <span>└ {node.name}</span>
+              <span className="truncate">
+                <span className="text-muted-foreground">└</span> {node.name}
+              </span>
             )}
           </span>
-          <span className="dmplan-pill-badge">
+          <Badge variant="soft" className="tabular-nums">
             {computeDeckStats(db, node.id).totalCards}
-          </span>
+          </Badge>
         </button>
         {node.children.length > 0 && renderDeckTreeNodes(node.children)}
       </React.Fragment>
     ));
 
   return (
-    <div className="dmplan-container">
+    <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6">
       {/* Header Banner for Selected Deck or All Decks */}
-      <div
-        className="dmplan-card"
-        style={{
-          display: 'flex',
-          flexWrap: 'wrap',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: 16,
-        }}
-      >
-        <div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+      <Card className="hero-glow flex-row flex-wrap items-center justify-between gap-4 px-6 py-5">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5">
             <span
-              style={{
-                width: 12,
-                height: 12,
-                borderRadius: 4,
-                background: activeDeck?.accentColor || '#14B886',
-              }}
+              className="size-3 shrink-0 rounded-[4px]"
+              style={{ background: activeDeck?.accentColor || '#14B886' }}
             />
-            <h2 style={{ margin: 0, fontSize: 20, fontWeight: 800 }}>
+            <h2 className="m-0 text-xl font-extrabold tracking-tight">
               {activeDeck ? activeDeck.name : '全部知识牌组库'}
             </h2>
-            <span className="dmplan-pill-badge">共 {stats.totalCards} 张卡片</span>
+            <Badge variant="soft" className="tabular-nums">
+              共 {stats.totalCards} 张卡片
+            </Badge>
           </div>
-          <p style={{ margin: '6px 0 0', fontSize: 13.5, color: 'var(--text-secondary)' }}>
+          <p className="mt-1.5 text-[13.5px] text-muted-foreground">
             {activeDeck
               ? activeDeck.description
               : '支持多级目录归纳、独立设置每日新卡/复习上限与目标记忆保留率。'}
           </p>
         </div>
 
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          <button
-            type="button"
-            className="btn btn-primary"
-            onClick={() => onStartSession(selectedDeckId, 'smart')}
-          >
-            <Play size={15} fill="currentColor" />
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" onClick={() => onStartSession(selectedDeckId, 'smart')}>
+            <Play fill="currentColor" />
             <span>开始学习 ({stats.dueCount + stats.newAvailableCount})</span>
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="btn"
+            variant="outline"
             onClick={() => onNewCard(selectedDeckId || undefined)}
           >
-            <Plus size={15} />
+            <Plus />
             <span>添加卡片</span>
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className="btn"
+            variant="outline"
             onClick={() => {
               setNewDeckParent(selectedDeckId || '');
               setShowCreateModal(true);
             }}
           >
-            <FolderPlus size={15} />
+            <FolderPlus />
             <span>新建牌组/子章节</span>
-          </button>
+          </Button>
           {activeDeck && (
             <>
-              <button
+              <Button
                 type="button"
-                className="btn"
+                variant="outline"
                 onClick={() => setShowSettingsModal(true)}
               >
-                <SlidersHorizontal size={15} />
+                <SlidersHorizontal />
                 <span>学习上限参数</span>
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="btn"
+                variant="outline"
                 onClick={() => onExportDeck(activeDeck.id, 'md')}
                 title="导出为结构化 README / Markdown 笔记"
               >
-                <Download size={15} />
+                <Download />
                 <span>导出 MD</span>
-              </button>
-              <button
+              </Button>
+              <Button
                 type="button"
-                className="btn"
+                variant="outline"
                 onClick={() => onExportDeck(activeDeck.id, 'tsv')}
                 title="导出为通用 TSV 制表符文件"
               >
-                <Download size={15} />
+                <Download />
                 <span>导出 TSV</span>
-              </button>
+              </Button>
             </>
           )}
         </div>
-      </div>
+      </Card>
 
       {/* Two-Column Deck Tree + Card Browser */}
-      <div className="layout-decks-split">
+      <div className="grid items-start gap-6 lg:grid-cols-[280px_minmax(0,1fr)]">
         {/* Left Tree Selector */}
-        <div className="dmplan-card" style={{ padding: 14 }}>
-          <div className="dmplan-nav-label">目录层级筛选</div>
+        <Card className="gap-1 px-3.5 py-3.5 lg:sticky lg:top-4">
+          <div className="flex items-center gap-1.5 px-3 pt-1.5 pb-1 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
+            <FolderTree className="size-3" />
+            <span>目录层级筛选</span>
+          </div>
           <button
             type="button"
-            className={`dmplan-nav-btn ${selectedDeckId === null ? 'is-active' : ''}`}
+            className={cn(treeBtnClass, selectedDeckId === null && treeBtnActiveClass)}
             onClick={() => onSelectDeck(null)}
           >
             <span>全部牌组汇总</span>
-            <span className="dmplan-pill-badge">{db.cards.length}</span>
+            <Badge variant="soft" className="tabular-nums">
+              {db.cards.length}
+            </Badge>
           </button>
           {renderDeckTreeNodes(deckTree)}
-        </div>
+        </Card>
 
         {/* Right Card Browser */}
-        <div className="dmplan-card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-          {/* Search & Filters */}
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-            <div style={{ position: 'relative', flex: '1 1 240px' }}>
-              <Search
-                size={15}
-                style={{
-                  position: 'absolute',
-                  left: 11,
-                  top: '50%',
-                  transform: 'translateY(-50%)',
-                  color: 'var(--text-muted)',
-                }}
-              />
-              <input
-                type="search"
-                className="input-field"
-                style={{ paddingLeft: 34 }}
-                placeholder="搜索卡片标题、公式关键字或标签..."
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-              />
+        <Card className="gap-4 py-5">
+          <CardContent className="flex flex-col gap-4 px-5">
+            {/* Search & Filters */}
+            <div className="flex flex-wrap gap-2.5">
+              <div className="relative min-w-0 flex-[1_1_240px]">
+                <Search className="pointer-events-none absolute top-1/2 left-3 size-[15px] -translate-y-1/2 text-muted-foreground" />
+                <Input
+                  type="search"
+                  className="input-field pl-9"
+                  placeholder="搜索卡片标题、公式关键字或标签..."
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                />
+              </div>
+
+              <NativeSelect
+                className="select-field"
+                containerClassName="w-[140px]"
+                value={typeFilter}
+                onChange={(e) => setTypeFilter(e.target.value as 'all' | CardType)}
+                aria-label="题型筛选"
+              >
+                <NativeSelectOption value="all">全部题型</NativeSelectOption>
+                <NativeSelectOption value="basic">问答题</NativeSelectOption>
+                <NativeSelectOption value="cloze">填空挖空</NativeSelectOption>
+                <NativeSelectOption value="choice">选择题</NativeSelectOption>
+                <NativeSelectOption value="occlusion">图片遮罩</NativeSelectOption>
+                <NativeSelectOption value="passage">长文精读</NativeSelectOption>
+              </NativeSelect>
+
+              <NativeSelect
+                className="select-field"
+                containerClassName="w-[140px]"
+                value={stateFilter}
+                onChange={(e) =>
+                  setStateFilter(
+                    e.target.value as 'all' | 'new' | 'due' | 'mastered' | 'starred'
+                  )
+                }
+                aria-label="记忆状态筛选"
+              >
+                <NativeSelectOption value="all">全部状态</NativeSelectOption>
+                <NativeSelectOption value="due">今日待复习</NativeSelectOption>
+                <NativeSelectOption value="new">未学新卡</NativeSelectOption>
+                <NativeSelectOption value="mastered">长效/已标熟</NativeSelectOption>
+                <NativeSelectOption value="starred">星标重点</NativeSelectOption>
+              </NativeSelect>
             </div>
 
-            <select
-              className="select-field"
-              style={{ width: 140 }}
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value as 'all' | CardType)}
-              aria-label="题型筛选"
-            >
-              <option value="all">全部题型</option>
-              <option value="basic">问答题</option>
-              <option value="cloze">填空挖空</option>
-              <option value="choice">选择题</option>
-              <option value="occlusion">图片遮罩</option>
-              <option value="passage">长文精读</option>
-            </select>
-
-            <select
-              className="select-field"
-              style={{ width: 140 }}
-              value={stateFilter}
-              onChange={(e) =>
-                setStateFilter(
-                  e.target.value as 'all' | 'new' | 'due' | 'mastered' | 'starred'
-                )
-              }
-              aria-label="记忆状态筛选"
-            >
-              <option value="all">全部状态</option>
-              <option value="due">今日待复习</option>
-              <option value="new">未学新卡</option>
-              <option value="mastered">长效/已标熟</option>
-              <option value="starred">星标重点</option>
-            </select>
-          </div>
-
-          {/* Card Rows */}
-          {filteredCards.length === 0 ? (
-            <div
-              style={{
-                padding: '38px 20px',
-                textAlign: 'center',
-                color: 'var(--text-muted)',
-              }}
-            >
-              当前筛选条件下暂无卡片，点击右上角「添加卡片」或导入 Markdown 教程创建内容。
-            </div>
-          ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              {filteredCards.map((card) => {
-                const deckName =
-                  db.decks.find((d) => d.id === card.deckId)?.name || '默认牌组';
-                return (
-                  <div
-                    key={card.id}
-                    className="list-row-enter"
-                    style={{
-                      padding: '13px 16px',
-                      borderRadius: 13,
-                      border: '1px solid var(--border-subtle)',
-                      background: card.fsrs.suspended
-                        ? 'var(--bg-surface-hover)'
-                        : 'var(--bg-surface-subtle)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      gap: 14,
-                    }}
-                  >
+            {/* Card Rows */}
+            {filteredCards.length === 0 ? (
+              <Empty className="border bg-subtle/60 md:p-10">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <Layers />
+                  </EmptyMedia>
+                  <EmptyDescription>
+                    当前筛选条件下暂无卡片，点击右上角「添加卡片」或导入 Markdown 教程创建内容。
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
+            ) : (
+              <div className="flex flex-col gap-2.5">
+                {filteredCards.map((card) => {
+                  const deckName =
+                    db.decks.find((d) => d.id === card.deckId)?.name || '默认牌组';
+                  return (
                     <div
-                      style={{ minWidth: 0, flex: 1, cursor: 'pointer' }}
-                      onClick={() => setPreviewCard(card)}
+                      key={card.id}
+                      className={cn(
+                        'list-row-enter group/row flex items-center justify-between gap-3.5 rounded-xl border px-4 py-3 transition-[background-color,border-color,box-shadow] duration-150 hover:border-primary/35 hover:shadow-sm',
+                        card.fsrs.suspended ? 'bg-muted opacity-80' : 'bg-subtle hover:bg-card'
+                      )}
                     >
                       <div
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 8,
-                          marginBottom: 4,
-                          flexWrap: 'wrap',
-                        }}
+                        className="min-w-0 flex-1 cursor-pointer"
+                        onClick={() => setPreviewCard(card)}
                       >
-                        <span className="dmplan-pill-badge">
-                          {CARD_TYPE_LABELS[card.cardType]}
-                        </span>
-                        <span style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-                          {deckName}
-                        </span>
-                        {card.fsrs.mastered && (
-                          <span
-                            style={{
-                              fontSize: 11.5,
-                              color: '#14B886',
-                              fontWeight: 700,
-                            }}
-                          >
-                            ✓ 已标熟
+                        <div className="mb-1 flex flex-wrap items-center gap-2">
+                          <Badge variant="soft">{CARD_TYPE_LABELS[card.cardType]}</Badge>
+                          <span className="text-xs text-muted-foreground">{deckName}</span>
+                          {card.fsrs.mastered && (
+                            <Badge variant="success" className="font-semibold">
+                              ✓ 已标熟
+                            </Badge>
+                          )}
+                          {card.fsrs.suspended && (
+                            <Badge variant="warning" className="font-semibold">
+                              已暂停
+                            </Badge>
+                          )}
+                        </div>
+
+                        <div className="truncate text-[14.5px] font-semibold text-foreground">
+                          {card.title ||
+                            card.front.replace(/[#*`$]/g, '').trim().slice(0, 72)}
+                        </div>
+
+                        <div className="mt-1 flex flex-wrap gap-x-3.5 gap-y-1 text-xs text-muted-foreground">
+                          <span className="tabular-nums">
+                            {card.fsrs.state === 'new'
+                              ? '状态：陌生新卡 (持久度 0%)'
+                              : `记忆持久度 ${computeMemoryPersistence(
+                                  card.fsrs
+                                )}% · 半衰期 h=${getCardHalflife(card.fsrs).toFixed(
+                                  1
+                                )}d · 难度 ${toDhpDifficulty(card.fsrs.difficulty)}/18`}
                           </span>
-                        )}
-                        {card.fsrs.suspended && (
-                          <span
-                            style={{
-                              fontSize: 11.5,
-                              color: '#F59E0B',
-                              fontWeight: 700,
-                            }}
-                          >
-                            已暂停
-                          </span>
-                        )}
+                          <span className="tabular-nums">复习次数：{card.fsrs.reps}</span>
+                          {card.tags.length > 0 && (
+                            <span>标签：{card.tags.map((t) => `#${t}`).join(' ')}</span>
+                          )}
+                        </div>
                       </div>
 
-                      <div
-                        style={{
-                          fontWeight: 650,
-                          fontSize: 14.5,
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        {card.title ||
-                          card.front.replace(/[#*`$]/g, '').trim().slice(0, 72)}
-                      </div>
-
-                      <div
-                        style={{
-                          fontSize: 12,
-                          color: 'var(--text-muted)',
-                          marginTop: 4,
-                          display: 'flex',
-                          gap: 14,
-                          flexWrap: 'wrap',
-                        }}
-                      >
-                        <span>
-                          {card.fsrs.state === 'new'
-                            ? '状态：陌生新卡 (持久度 0%)'
-                            : `记忆持久度 ${computeMemoryPersistence(
-                                card.fsrs
-                              )}% · 半衰期 h=${getCardHalflife(card.fsrs).toFixed(
-                                1
-                              )}d · 难度 ${toDhpDifficulty(card.fsrs.difficulty)}/18`}
-                        </span>
-                        <span>复习次数：{card.fsrs.reps}</span>
-                        {card.tags.length > 0 && (
-                          <span>标签：{card.tags.map((t) => `#${t}`).join(' ')}</span>
-                        )}
+                      <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => onToggleStarCard(card.id)}
+                          title="星标重点"
+                        >
+                          <Star className={cn(card.starred && 'fill-hard text-hard')} />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => onToggleMasterCard(card.id)}
+                          title={card.fsrs.mastered ? '取消标熟' : '一键标熟（不再排入常规复习）'}
+                        >
+                          <CheckCheck className={cn(card.fsrs.mastered && 'text-good')} />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => onToggleSuspendCard(card.id)}
+                          title={card.fsrs.suspended ? '恢复学习' : '暂停此卡'}
+                        >
+                          <PauseCircle className={cn(card.fsrs.suspended && 'text-hard')} />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          onClick={() => onEditCard(card)}
+                          title="编辑卡片"
+                        >
+                          <Edit3 />
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          className="text-again hover:bg-again-soft hover:text-again"
+                          onClick={() => onDeleteCard(card.id)}
+                          title="删除卡片"
+                        >
+                          <Trash2 />
+                        </Button>
                       </div>
                     </div>
-
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        style={{ padding: 7 }}
-                        onClick={() => onToggleStarCard(card.id)}
-                        title="星标重点"
-                      >
-                        <Star
-                          size={15}
-                          color={card.starred ? '#F59E0B' : 'currentColor'}
-                          fill={card.starred ? '#F59E0B' : 'none'}
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        style={{ padding: 7 }}
-                        onClick={() => onToggleMasterCard(card.id)}
-                        title={card.fsrs.mastered ? '取消标熟' : '一键标熟（不再排入常规复习）'}
-                      >
-                        <CheckCheck
-                          size={15}
-                          color={card.fsrs.mastered ? '#14B886' : 'currentColor'}
-                        />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        style={{ padding: 7 }}
-                        onClick={() => onToggleSuspendCard(card.id)}
-                        title={card.fsrs.suspended ? '恢复学习' : '暂停此卡'}
-                      >
-                        <PauseCircle size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        style={{ padding: 7 }}
-                        onClick={() => onEditCard(card)}
-                        title="编辑卡片"
-                      >
-                        <Edit3 size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost"
-                        style={{ padding: 7, color: 'var(--rate-again)' }}
-                        onClick={() => onDeleteCard(card.id)}
-                        title="删除卡片"
-                      >
-                        <Trash2 size={15} />
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+                  );
+                })}
+              </div>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
       {/* Card Quick Preview Modal */}
-      {previewCard && (
-        <div className="modal-backdrop" onClick={() => setPreviewCard(null)}>
-          <div
-            className="modal-panel"
-            style={{ width: 'min(780px, 100%)' }}
-            onClick={(e) => e.stopPropagation()}
+      <Dialog open={!!previewCard} onOpenChange={(o) => !o && setPreviewCard(null)}>
+        {previewCard && (
+          <DialogContent
+            className="max-h-[85vh] overflow-y-auto sm:max-w-[780px]"
+            showCloseButton={false}
+            aria-describedby={undefined}
           >
-            <div
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                marginBottom: 14,
-              }}
-            >
-              <span className="dmplan-pill-badge">
-                {CARD_TYPE_LABELS[previewCard.cardType]}预览
-              </span>
-              <div style={{ display: 'flex', gap: 8 }}>
-                <button
+            <div className="flex items-center justify-between gap-3">
+              <DialogTitle className="text-base">
+                <Badge variant="soft">{CARD_TYPE_LABELS[previewCard.cardType]}预览</Badge>
+              </DialogTitle>
+              <div className="flex gap-2">
+                <Button
                   type="button"
-                  className="btn"
+                  variant="outline"
+                  size="sm"
                   onClick={() => {
                     const c = previewCard;
                     setPreviewCard(null);
                     onEditCard(c);
                   }}
                 >
+                  <Edit3 />
                   编辑此卡
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
-                  className="btn"
+                  variant="outline"
+                  size="sm"
                   onClick={() => setPreviewCard(null)}
                 >
                   关闭
-                </button>
+                </Button>
               </div>
             </div>
-            <RichContent markdown={previewCard.front} revealAllCloze={true} />
-            {previewCard.back && (
-              <>
-                <div className="dmplan-answer-divider">答案与解析</div>
-                <RichContent markdown={previewCard.back} revealAllCloze={true} />
-              </>
-            )}
-          </div>
-        </div>
-      )}
+            <div className="min-w-0">
+              <RichContent markdown={previewCard.front} revealAllCloze={true} />
+              {previewCard.back && (
+                <>
+                  <div className="dmplan-answer-divider">答案与解析</div>
+                  <RichContent markdown={previewCard.back} revealAllCloze={true} />
+                </>
+              )}
+            </div>
+          </DialogContent>
+        )}
+      </Dialog>
 
       {/* Create Deck Modal */}
-      {showCreateModal && (
-        <div className="modal-backdrop" onClick={() => setShowCreateModal(false)}>
-          <form
-            className="modal-panel"
-            onClick={(e) => e.stopPropagation()}
-            onSubmit={handleSubmitNewDeck}
-          >
-            <h3 style={{ marginTop: 0 }}>新建知识牌组 / 子章节</h3>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              <label>
-                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 5 }}>
-                  牌组名称
-                </div>
-                <input
+      <Dialog open={showCreateModal} onOpenChange={(o) => !o && setShowCreateModal(false)}>
+        <DialogContent className="sm:max-w-lg" aria-describedby={undefined}>
+          <form className="flex flex-col gap-5" onSubmit={handleSubmitNewDeck}>
+            <DialogHeader>
+              <DialogTitle>新建知识牌组 / 子章节</DialogTitle>
+            </DialogHeader>
+            <div className="flex flex-col gap-4">
+              <Field className="gap-2">
+                <FieldLabel htmlFor="new-deck-name">牌组名称</FieldLabel>
+                <Input
+                  id="new-deck-name"
                   className="input-field"
                   required
                   placeholder="例如：概率图模型 / SLAM 后端优化"
                   value={newDeckName}
                   onChange={(e) => setNewDeckName(e.target.value)}
                 />
-              </label>
+              </Field>
 
-              <label>
-                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 5 }}>
-                  上级目录（可选，支持树状归纳）
-                </div>
-                <select
+              <Field className="gap-2">
+                <FieldLabel htmlFor="new-deck-parent">上级目录（可选，支持树状归纳）</FieldLabel>
+                <NativeSelect
+                  id="new-deck-parent"
                   className="select-field"
                   value={newDeckParent}
                   onChange={(e) => setNewDeckParent(e.target.value)}
                 >
-                  <option value="">作为顶级牌组</option>
+                  <NativeSelectOption value="">作为顶级牌组</NativeSelectOption>
                   {flattenedDecks.map((d) => (
-                    <option key={d.id} value={d.id}>
+                    <NativeSelectOption key={d.id} value={d.id}>
                       {d.depth > 0 ? `${'— '.repeat(d.depth)}${d.name}` : d.name}
-                    </option>
+                    </NativeSelectOption>
                   ))}
-                </select>
-              </label>
+                </NativeSelect>
+              </Field>
 
-              <label>
-                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 5 }}>
-                  简介说明
-                </div>
-                <input
+              <Field className="gap-2">
+                <FieldLabel htmlFor="new-deck-desc">简介说明</FieldLabel>
+                <Input
+                  id="new-deck-desc"
                   className="input-field"
                   placeholder="简要描述本牌组涵盖的课程、教材或目标"
                   value={newDeckDesc}
                   onChange={(e) => setNewDeckDesc(e.target.value)}
                 />
-              </label>
+              </Field>
 
-              <label>
-                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 5 }}>
-                  主题标识色
-                </div>
-                <div style={{ display: 'flex', gap: 10 }}>
-                  {['#14B886', '#3B82F6', '#F59E0B', '#8B5CF6', '#F43F5E'].map((c) => (
+              <Field className="gap-2">
+                <FieldTitle>主题标识色</FieldTitle>
+                <div className="flex gap-2.5">
+                  {DECK_COLORS.map((c) => (
                     <button
                       key={c}
                       type="button"
+                      aria-label={c}
+                      aria-pressed={newDeckColor === c}
                       onClick={() => setNewDeckColor(c)}
-                      style={{
-                        width: 28,
-                        height: 28,
-                        borderRadius: 8,
-                        background: c,
-                        border:
-                          newDeckColor === c
-                            ? '3px solid var(--text-primary)'
-                            : '2px solid transparent',
-                        cursor: 'pointer',
-                      }}
+                      className={cn(
+                        'size-7 cursor-pointer rounded-lg outline-none transition-transform duration-150 hover:scale-110 focus-visible:ring-[3px] focus-visible:ring-ring/50',
+                        newDeckColor === c &&
+                          'scale-110 ring-2 ring-foreground ring-offset-2 ring-offset-background'
+                      )}
+                      style={{ background: c }}
                     />
                   ))}
                 </div>
-              </label>
-
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'flex-end',
-                  gap: 10,
-                  marginTop: 10,
-                }}
-              >
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => setShowCreateModal(false)}
-                >
-                  取消
-                </button>
-                <button type="submit" className="btn btn-primary">
-                  创建牌组
-                </button>
-              </div>
+              </Field>
             </div>
+
+            <DialogFooter className="mt-1">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setShowCreateModal(false)}
+              >
+                取消
+              </Button>
+              <Button type="submit">创建牌组</Button>
+            </DialogFooter>
           </form>
-        </div>
-      )}
+        </DialogContent>
+      </Dialog>
 
       {/* Deck FSRS & Quota Settings Modal */}
-      {showSettingsModal && activeDeck && (
-        <div className="modal-backdrop" onClick={() => setShowSettingsModal(false)}>
-          <div className="modal-panel" onClick={(e) => e.stopPropagation()}>
-            <h3 style={{ marginTop: 0 }}>牌组学习参数 · {activeDeck.name}</h3>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <label>
-                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 5 }}>
-                  每日新卡上限 (张/天)
-                </div>
-                <input
+      <Dialog
+        open={showSettingsModal && !!activeDeck}
+        onOpenChange={(o) => !o && setShowSettingsModal(false)}
+      >
+        {activeDeck && (
+          <DialogContent className="sm:max-w-lg" aria-describedby={undefined}>
+            <DialogHeader>
+              <DialogTitle>牌组学习参数 · {activeDeck.name}</DialogTitle>
+            </DialogHeader>
+            <div className="flex flex-col gap-5">
+              <Field className="gap-2">
+                <FieldLabel htmlFor="deck-daily-new">每日新卡上限 (张/天)</FieldLabel>
+                <Input
+                  id="deck-daily-new"
                   type="number"
                   min={0}
                   max={500}
-                  className="input-field"
+                  className="input-field tabular-nums"
                   value={activeDeck.dailyNewLimit}
                   onChange={(e) =>
                     onUpdateDeck(activeDeck.id, {
@@ -709,16 +646,15 @@ export const DecksView: React.FC<DecksViewProps> = ({
                     })
                   }
                 />
-              </label>
-              <label>
-                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 5 }}>
-                  每日最大复习上限 (张/天)
-                </div>
-                <input
+              </Field>
+              <Field className="gap-2">
+                <FieldLabel htmlFor="deck-daily-review">每日最大复习上限 (张/天)</FieldLabel>
+                <Input
+                  id="deck-daily-review"
                   type="number"
                   min={10}
                   max={2000}
-                  className="input-field"
+                  className="input-field tabular-nums"
                   value={activeDeck.dailyReviewLimit}
                   onChange={(e) =>
                     onUpdateDeck(activeDeck.id, {
@@ -726,17 +662,18 @@ export const DecksView: React.FC<DecksViewProps> = ({
                     })
                   }
                 />
-              </label>
-              <label>
-                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 5 }}>
+              </Field>
+              <Field className="gap-2">
+                <FieldLabel htmlFor="deck-retention">
                   FSRS 目标记忆保留率 ({Math.round(activeDeck.desiredRetention * 100)}%)
-                </div>
+                </FieldLabel>
                 <input
+                  id="deck-retention"
                   type="range"
                   min={0.8}
                   max={0.97}
                   step={0.01}
-                  style={{ width: '100%' }}
+                  className="w-full cursor-pointer accent-primary"
                   value={activeDeck.desiredRetention}
                   onChange={(e) =>
                     onUpdateDeck(activeDeck.id, {
@@ -744,40 +681,31 @@ export const DecksView: React.FC<DecksViewProps> = ({
                     })
                   }
                 />
-                <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+                <FieldDescription className="text-xs">
                   推荐 90%：数值越高复习越密集，考前冲刺可调至 93%~95%。
-                </div>
-              </label>
+                </FieldDescription>
+              </Field>
+            </div>
 
-              <div
-                style={{
-                  display: 'flex',
-                  justifyContent: 'space-between',
-                  marginTop: 12,
+            <DialogFooter className="mt-2 flex-row justify-between sm:justify-between">
+              <Button
+                type="button"
+                variant="destructive-soft"
+                onClick={() => {
+                  setShowSettingsModal(false);
+                  onDeleteDeck(activeDeck.id);
                 }}
               >
-                <button
-                  type="button"
-                  className="btn btn-danger"
-                  onClick={() => {
-                    setShowSettingsModal(false);
-                    onDeleteDeck(activeDeck.id);
-                  }}
-                >
-                  删除该牌组
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-primary"
-                  onClick={() => setShowSettingsModal(false)}
-                >
-                  完成保存
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+                <Trash2 />
+                删除该牌组
+              </Button>
+              <Button type="button" onClick={() => setShowSettingsModal(false)}>
+                完成保存
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        )}
+      </Dialog>
     </div>
   );
 };

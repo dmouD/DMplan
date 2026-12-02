@@ -50,6 +50,9 @@ import { CardEditorStudio } from './components/CardEditorStudio';
 import { StatsView } from './components/StatsView';
 import { PlannerFocusView } from './components/PlannerFocusView';
 import { SettingsDataView } from './components/SettingsDataView';
+import { Button } from '@/components/ui/button';
+import { Separator } from '@/components/ui/separator';
+import { TooltipProvider } from '@/components/ui/tooltip';
 
 function downloadTextFallback(filename: string, content: string) {
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
@@ -504,8 +507,8 @@ export const App: React.FC = () => {
 
   if (!db) {
     return (
-      <div className="app-splash">
-        <div className="app-splash-inner">
+      <div className="app-splash grid h-screen place-items-center bg-background">
+        <div className="flex animate-fade-in flex-col items-center gap-3.5 text-sm font-semibold text-muted-foreground">
           <div className="dmplan-logo-badge">DM</div>
           <span>正在加载 DMplan 本地记忆库...</span>
         </div>
@@ -514,7 +517,8 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="dmplan-shell">
+    <TooltipProvider delayDuration={300}>
+    <div className="grid h-screen grid-cols-[214px_minmax(0,1fr)] overflow-hidden bg-background min-[981px]:grid-cols-[256px_minmax(0,1fr)]">
       <Sidebar
         db={db}
         theme={theme}
@@ -528,18 +532,21 @@ export const App: React.FC = () => {
         }
       />
 
-      <div className="dmplan-main">
-        <header className="dmplan-topbar">
-          <div className="dmplan-topbar-title">
-            <h1 key={activeTab} className="topbar-title-enter">
+      <div className="flex h-screen min-w-0 flex-col overflow-hidden">
+        <header className="flex h-[62px] shrink-0 items-center justify-between gap-4 border-b bg-sidebar/85 px-7 backdrop-blur-md">
+          <div className="flex min-w-0 items-center gap-3">
+            <h1
+              key={activeTab}
+              className="topbar-title-enter truncate text-lg font-bold tracking-tight"
+            >
               {TAB_TITLES[activeTab]}
             </h1>
           </div>
 
-          <div className="dmplan-topbar-actions">
-            <button
+          <div className="flex items-center gap-2">
+            <Button
               type="button"
-              className="btn"
+              variant="outline"
               onClick={() => {
                 setEditingCard(null);
                 setEditorSubTab('import');
@@ -547,12 +554,12 @@ export const App: React.FC = () => {
               }}
               title="导入 README.md 或词库 (Ctrl+I)"
             >
-              <Upload size={15} />
-              <span>导入 README</span>
-            </button>
-            <button
+              <Upload />
+              <span className="max-[1180px]:hidden">导入 README</span>
+            </Button>
+            <Button
               type="button"
-              className="btn"
+              variant="outline"
               onClick={() => {
                 setEditingCard(null);
                 setEditorSubTab('create');
@@ -560,29 +567,30 @@ export const App: React.FC = () => {
               }}
               title="新建卡片 (Ctrl+N)"
             >
-              <Plus size={15} />
-              <span>制卡</span>
-            </button>
-            <button
+              <Plus />
+              <span className="max-[1180px]:hidden">制卡</span>
+            </Button>
+            <Button
               type="button"
-              className="btn"
+              variant="outline"
               onClick={() => setActiveTab('reader')}
+              title="长文精读"
             >
-              <BookOpen size={15} />
-              <span>长文精读</span>
-            </button>
-            <button
+              <BookOpen />
+              <span className="max-[1180px]:hidden">长文精读</span>
+            </Button>
+            <Separator orientation="vertical" className="mx-1 data-[orientation=vertical]:h-5" />
+            <Button
               type="button"
-              className="btn btn-primary"
               onClick={() => handleStartSession(selectedDeckId, 'smart')}
             >
-              <Play size={14} fill="currentColor" />
+              <Play className="size-3.5" fill="currentColor" />
               <span>开始学习</span>
-            </button>
+            </Button>
           </div>
         </header>
 
-        <main className="dmplan-scroll-body" ref={scrollBodyRef}>
+        <main className="flex-1 overflow-y-auto px-8 pt-6 pb-14" ref={scrollBodyRef}>
           <div key={activeTab} className="page-transition">
           {activeTab === 'today' && (
             <TodayHub
@@ -1213,11 +1221,16 @@ export const App: React.FC = () => {
       )}
 
       {toast && (
-        <div key={toast.id} className="toast-banner" role="status">
-          <span className="toast-dot" />
+        <div
+          key={toast.id}
+          className="toast-banner fixed right-6 bottom-6 z-[120] flex items-center gap-2.5 rounded-lg border bg-popover px-4 py-3 text-sm font-medium text-popover-foreground shadow-float"
+          role="status"
+        >
+          <span className="size-2 shrink-0 rounded-full bg-primary" />
           <span>{toast.message}</span>
         </div>
       )}
     </div>
+    </TooltipProvider>
   );
 };
