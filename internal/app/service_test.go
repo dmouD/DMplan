@@ -98,8 +98,8 @@ func TestGetPlatformInfo_MappingsAndJSONTags(t *testing.T) {
 		if info.StoreFilePath != st.FilePath() {
 			t.Fatalf("StoreFilePath = %q, want %q", info.StoreFilePath, st.FilePath())
 		}
-		if info.AppVersion != "1.0.2" {
-			t.Fatalf("AppVersion = %q, want 1.0.2", info.AppVersion)
+		if info.AppVersion != "1.0.3" {
+			t.Fatalf("AppVersion = %q, want 1.0.3", info.AppVersion)
 		}
 		if info.IsElectron {
 			t.Fatal("IsElectron = true, want false")
@@ -439,17 +439,38 @@ func TestCheckForUpdatesAndOpenExternalURL(t *testing.T) {
 		t.Fatalf("CheckForUpdates(404) expected HasUpdate=false, got %+v", res404)
 	}
 
-	// 4. OpenExternalURL validates http/https only
+	// 4. OpenExternalURL validates http/https and whitelisted AI Agent deep-link schemes
 	if err := api.OpenExternalURL("https://github.com/dmouD/DMplan/releases"); err != nil {
 		t.Fatalf("OpenExternalURL(https) error: %v", err)
 	}
 	if openedURL != "https://github.com/dmouD/DMplan/releases" {
 		t.Fatalf("openedURL = %q", openedURL)
 	}
+	agentLinks := []string{
+		"codex://new?prompt=hello",
+		"claude://claude.ai/new?q=hello",
+		"claude-cli://open?q=hello",
+		"cursor://anysphere.cursor-deeplink/prompt?text=hello",
+		"windsurf://cascade/newChat?prompt=hello",
+		"ghapp://session/new?prompt=hello",
+		"opencode://new-session?prompt=hello",
+		"qoder://aicoding.aicoding-deeplink/chat?text=hello&mode=agent",
+	}
+	for _, link := range agentLinks {
+		if err := api.OpenExternalURL(link); err != nil {
+			t.Fatalf("OpenExternalURL(%q) error: %v", link, err)
+		}
+		if openedURL != link {
+			t.Fatalf("openedURL = %q, want %q", openedURL, link)
+		}
+	}
 	if err := api.OpenExternalURL("javascript:alert(1)"); err == nil {
 		t.Fatal("expected OpenExternalURL to reject javascript: scheme")
 	}
 	if err := api.OpenExternalURL("file:///C:/Windows/win.ini"); err == nil {
 		t.Fatal("expected OpenExternalURL to reject file: scheme")
+	}
+	if err := api.OpenExternalURL("data:text/html,<script>alert(1)</script>"); err == nil {
+		t.Fatal("expected OpenExternalURL to reject data: scheme")
 	}
 }

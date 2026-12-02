@@ -17,7 +17,7 @@ import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const version = pkg.version || '1.0.2';
+const version = pkg.version || '1.0.3';
 const shouldBuild = process.argv.includes('--build');
 
 function buildEnv() {

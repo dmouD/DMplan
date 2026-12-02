@@ -29,6 +29,7 @@ import {
   toDhpDifficulty,
 } from '../core/sspMmc';
 import { renderRichMarkdown } from '../core/markdown';
+import { PomodoroController } from '../core/usePomodoro';
 import { RichContent } from './RichContent';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -76,6 +77,7 @@ interface StudySessionModalProps {
   initialQueue: StudyCard[];
   mode: StudySessionMode;
   deckTitle: string;
+  pomodoro?: PomodoroController;
   onRateCard: (
     card: StudyCard,
     rating: Rating,
@@ -103,6 +105,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   initialQueue,
   mode,
   deckTitle,
+  pomodoro,
   onRateCard,
   onUndoLastRating,
   onToggleStar,
@@ -770,6 +773,25 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         </div>
 
         <div className="flex items-center gap-1 sm:gap-2">
+          {pomodoro?.isActiveSession && (
+            <Badge
+              variant="soft"
+              data-testid="study-pomodoro-badge"
+              className="h-8 gap-1.5 border border-primary/30 px-2.5 text-[12.5px] font-semibold tabular-nums"
+              title="番茄钟后台持续倒计时中"
+            >
+              <span
+                className={
+                  pomodoro.running
+                    ? 'size-2 animate-pulse rounded-full bg-primary'
+                    : 'size-2 rounded-full bg-amber-500'
+                }
+              />
+              <span>
+                番茄 {formatTimer(pomodoro.secondsLeft)}
+              </span>
+            </Badge>
+          )}
           <Badge
             variant="secondary"
             className="h-8 gap-1.5 bg-subtle px-3 text-[13px] font-medium text-muted-foreground tabular-nums [&>svg]:size-3.5"

@@ -348,7 +348,7 @@ export const CheckInCalendarView: React.FC<CheckInCalendarViewProps> = ({
                 <div
                   key={`empty_${idx}`}
                   aria-hidden="true"
-                  className="min-h-[76px] rounded-xl border border-dashed border-border/40 bg-muted/20"
+                  className="min-h-[82px] rounded-xl border border-dashed border-border/40 bg-muted/20"
                 />
               ))}
 
@@ -366,7 +366,7 @@ export const CheckInCalendarView: React.FC<CheckInCalendarViewProps> = ({
                     data-checked-in={cell.isCheckedIn ? 'true' : 'false'}
                     onClick={() => setSelectedDateKey(cell.dateKey)}
                     className={cn(
-                      'group relative flex min-h-[76px] flex-col justify-between rounded-xl border p-2.5 text-left transition-all duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.98]',
+                      'group relative flex min-h-[82px] flex-col justify-between gap-1 rounded-xl border p-2 text-left transition-all duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.98]',
                       cell.isCheckedIn
                         ? highIntensity
                           ? 'border-primary/55 bg-primary/16 hover:bg-primary/22 dark:bg-primary/22 dark:hover:bg-primary/28'
@@ -381,7 +381,7 @@ export const CheckInCalendarView: React.FC<CheckInCalendarViewProps> = ({
                     <div className="flex w-full items-center justify-between gap-1">
                       <span
                         className={cn(
-                          'text-sm font-bold tabular-nums',
+                          'text-sm leading-none font-bold tabular-nums',
                           cell.isCheckedIn
                             ? 'text-brand-ink'
                             : cell.isToday
@@ -393,33 +393,34 @@ export const CheckInCalendarView: React.FC<CheckInCalendarViewProps> = ({
                       </span>
 
                       {cell.isCheckedIn ? (
-                        <span
-                          className="inline-flex items-center gap-0.5 rounded-full bg-primary/20 px-1.5 py-0.5 text-[10px] font-bold text-brand-ink"
-                          title="已完成打卡"
-                        >
-                          <CheckCircle2 className="size-3 text-primary" />
-                          <span className="max-sm:hidden">已打卡</span>
-                        </span>
+                        highIntensity ? (
+                          <Flame className="size-3.5 shrink-0 text-amber-500" />
+                        ) : (
+                          <CheckCircle2 className="size-3.5 shrink-0 text-primary" />
+                        )
                       ) : cell.isToday ? (
-                        <span className="rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-400">
+                        <span className="shrink-0 whitespace-nowrap rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-amber-600 dark:text-amber-400">
                           今日
                         </span>
                       ) : null}
                     </div>
 
                     {cell.isCheckedIn && cell.record ? (
-                      <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[11px] font-medium text-brand-ink/90">
-                        <span className="tabular-nums">
+                      <div className="flex flex-col gap-1">
+                        <span
+                          className="inline-flex w-fit items-center whitespace-nowrap rounded-full bg-primary/18 px-1.5 py-0.5 text-[10px] leading-none font-bold text-brand-ink"
+                          title="已完成打卡"
+                        >
+                          已打卡
+                        </span>
+                        <span className="whitespace-nowrap text-[11px] leading-none font-medium text-brand-ink/85 tabular-nums">
                           {cell.record.totalReviews > 0
                             ? `${cell.record.totalReviews} 卡`
                             : `${cell.record.totalMinutes} 分钟`}
                         </span>
-                        {highIntensity && (
-                          <Flame className="size-3.5 shrink-0 text-amber-500" />
-                        )}
                       </div>
                     ) : (
-                      <div className="mt-1.5 text-[11px] text-muted-foreground/60">
+                      <div className="whitespace-nowrap text-[11px] leading-none text-muted-foreground/60">
                         {cell.isFuture ? '待到来' : '未打卡'}
                       </div>
                     )}

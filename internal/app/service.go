@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	defaultAppVersion    = "1.0.2"
+	defaultAppVersion    = "1.0.3"
 	defaultReleaseAPIURL = "https://api.github.com/repos/dmouD/DMplan/releases/latest"
 	defaultReleasesURL   = "https://github.com/dmouD/DMplan/releases"
 )
@@ -393,7 +393,23 @@ func (a *DMplanAPI) CheckForUpdates(ctx context.Context) (UpdateCheckResult, err
 	}, nil
 }
 
-// OpenExternalURL validates an http/https URL and opens it in the user's default system browser.
+// allowedExternalSchemes whitelists web URLs plus local AI Agent deep-link
+// protocol handlers referenced by DMplan's Agent Quick-Organize launcher.
+var allowedExternalSchemes = map[string]bool{
+	"http":       true,
+	"https":      true,
+	"codex":      true,
+	"claude":     true,
+	"claude-cli": true,
+	"cursor":     true,
+	"windsurf":   true,
+	"ghapp":      true,
+	"opencode":   true,
+	"qoder":      true,
+}
+
+// OpenExternalURL validates a safe http/https or whitelisted AI Agent deep-link
+// URL and hands it off to the OS protocol/browser handler.
 func (a *DMplanAPI) OpenExternalURL(rawURL string) error {
 	trimmed := strings.TrimSpace(rawURL)
 	u, err := url.Parse(trimmed)
@@ -401,8 +417,8 @@ func (a *DMplanAPI) OpenExternalURL(rawURL string) error {
 		return errors.New("app: invalid external URL")
 	}
 	scheme := strings.ToLower(u.Scheme)
-	if scheme != "https" && scheme != "http" {
-		return errors.New("app: external URL must use http or https")
+	if !allowedExternalSchemes[scheme] {
+		return errors.New("app: external URL scheme is not allowed")
 	}
 	return a.openExternal(trimmed)
 }

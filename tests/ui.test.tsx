@@ -158,7 +158,7 @@ describe('DMplan End-to-End UI Integration', () => {
         arch: 'x64',
         userDataPath: 'C:\\DMplan',
         storeFilePath: 'C:\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.2',
+        appVersion: '1.0.3',
         isElectron: false,
       })),
       loadDatabase: vi.fn(async () => JSON.stringify(seeded)),
@@ -217,7 +217,7 @@ describe('DMplan End-to-End UI Integration', () => {
         arch: 'x64',
         userDataPath: 'C:\\DMplan',
         storeFilePath: 'C:\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.2',
+        appVersion: '1.0.3',
         isElectron: false,
       })),
       loadDatabase: vi.fn(async () => null),
@@ -464,7 +464,7 @@ describe('DMplan End-to-End UI Integration', () => {
         arch: 'x64',
         userDataPath: 'C:\\DMplan',
         storeFilePath: 'C:\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.2',
+        appVersion: '1.0.3',
         isElectron: false,
       })),
       loadDatabase: vi.fn(async () => null),
@@ -702,7 +702,7 @@ describe('DMplan End-to-End UI Integration', () => {
         arch: 'x64',
         userDataPath: 'C:\\DMplan',
         storeFilePath: 'C:\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.2',
+        appVersion: '1.0.3',
         isElectron: false,
       })),
       loadDatabase: vi.fn(async () => JSON.stringify(seeded)),
@@ -884,13 +884,14 @@ describe('DMplan End-to-End UI Integration', () => {
   });
 
   it('opens Check-in Calendar from streak badge with checked-in days marked, supports hiding Tutorial in sidebar, confirms before clearing data, and pops up GitHub Release update reminder', async () => {
+    const openedUrls: string[] = [];
     window.dmplanAPI = {
       getPlatformInfo: async () => ({
         platform: 'win32',
         arch: 'x64',
         userDataPath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan',
         storeFilePath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.2',
+        appVersion: '1.0.3',
         isElectron: false,
       }),
       loadDatabase: async () => null,
@@ -899,14 +900,16 @@ describe('DMplan End-to-End UI Integration', () => {
       exportFile: async () => ({ canceled: true }),
       importFile: async () => ({ canceled: true, files: [] }),
       checkForUpdates: async () => ({
-        currentVersion: '1.0.2',
+        currentVersion: '1.0.3',
         latestVersion: '1.2.0',
         hasUpdate: true,
         releaseName: 'DMplan v1.2.0 正式版',
         releaseNotes: '- 新增打卡日历与动态使用教程',
         releaseUrl: 'https://github.com/dmouD/DMplan/releases/tag/v1.2.0',
       }),
-      openExternalURL: async () => {},
+      openExternalURL: async (u: string) => {
+        openedUrls.push(u);
+      },
     };
 
     try {
@@ -919,7 +922,7 @@ describe('DMplan End-to-End UI Integration', () => {
 
       // 1. GitHub Release update notification dialog pops up automatically on newer version
       expect(document.body.textContent).toContain('GitHub Release 更新提醒');
-      expect(document.body.textContent).toContain('v1.0.2 → v1.2.0');
+      expect(document.body.textContent).toContain('v1.0.3 → v1.2.0');
       expect(document.body.textContent).toContain('DMplan v1.2.0 正式版');
 
       const remindLaterBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
@@ -938,7 +941,7 @@ describe('DMplan End-to-End UI Integration', () => {
         settingsNav!.click();
       });
 
-      expect(container.textContent).toContain('当前版本 v1.0.2');
+      expect(container.textContent).toContain('当前版本 v1.0.3');
 
       const seedBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('加载演示示例知识库')
@@ -968,7 +971,7 @@ describe('DMplan End-to-End UI Integration', () => {
       ).find((b) => b.textContent?.includes('知识牌组'));
       expect(decksBadgeNav?.textContent).not.toContain('知识牌组0');
 
-      // 3. Tutorial nav exists in sidebar, opens animated tutorial, and can be hidden from Settings
+      // 3. Tutorial nav opens manual graphical tutorial (Step 1: Deck & Card hierarchy, Step 2: 5 card type diagrams), and clicking "完成教程，进入工作台" auto-hides Tutorial in sidebar
       const tutorialNav = Array.from(
         container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
       ).find((b) => b.textContent?.includes('使用教程'));
@@ -976,10 +979,63 @@ describe('DMplan End-to-End UI Integration', () => {
       await act(async () => {
         tutorialNav!.click();
       });
-      expect(container.textContent).toContain('3 分钟上手 DMplan 抗遗忘学习与渐进精读闭环');
-      expect(container.textContent).toContain('实时动画预览');
+      expect(container.textContent).toContain('DMplan 图形化交互使用教程（1 / 6）');
+      expect(container.textContent).toContain('牌组就像「知识文件夹」');
 
-      // Hide tutorial in Settings
+      const createDemoDeckBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="tutorial-create-demo-deck-btn"]'
+      );
+      expect(createDemoDeckBtn).toBeTruthy();
+      await act(async () => {
+        createDemoDeckBtn!.click();
+      });
+      expect(container.textContent).toContain('03 · 策略梯度 PPO');
+
+      const cardTypesStepBtn = container.querySelector<HTMLButtonElement>('[data-tutorial-step="1"]');
+      expect(cardTypesStepBtn).toBeTruthy();
+      await act(async () => {
+        cardTypesStepBtn!.click();
+      });
+      expect(container.textContent).toContain('五大卡片题型图形对比');
+      expect(container.querySelectorAll('[data-card-guide]').length).toBe(5);
+
+      const occlusionGuideBtn = container.querySelector<HTMLButtonElement>(
+        '[data-card-guide="occlusion"]'
+      );
+      expect(occlusionGuideBtn).toBeTruthy();
+      await act(async () => {
+        occlusionGuideBtn!.click();
+      });
+      expect(container.textContent).toContain('图片遮罩挖空');
+
+      const curveStepBtn = container.querySelector<HTMLButtonElement>('[data-tutorial-step="3"]');
+      expect(curveStepBtn).toBeTruthy();
+      await act(async () => {
+        curveStepBtn!.click();
+      });
+      expect(container.textContent).toContain('DMplan 图形化交互使用教程（4 / 6）');
+      expect(container.textContent).toContain('四档反馈记忆曲线');
+
+      // Jump to final step and click "完成教程，进入工作台" -> auto-hides Tutorial in sidebar and opens Today!
+      const lastStepBtn = container.querySelector<HTMLButtonElement>('[data-tutorial-step="5"]');
+      expect(lastStepBtn).toBeTruthy();
+      await act(async () => {
+        lastStepBtn!.click();
+      });
+      const completeTutorialBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="tutorial-complete-btn"]'
+      );
+      expect(completeTutorialBtn).toBeTruthy();
+      await act(async () => {
+        completeTutorialBtn!.click();
+      });
+      expect(container.textContent).toContain('今日学习与抗遗忘规划');
+      const tutorialNavAfterComplete = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes('使用教程'));
+      expect(tutorialNavAfterComplete).toBeUndefined();
+
+      // Verify Settings switch reflects auto-hidden state and can restore Tutorial entry
       await act(async () => {
         settingsNav!.click();
       });
@@ -987,15 +1043,9 @@ describe('DMplan End-to-End UI Integration', () => {
         '#setting-hide-tutorial'
       );
       expect(hideTutorialSwitch).toBeTruthy();
-      await act(async () => {
-        hideTutorialSwitch!.click();
-      });
-      const tutorialNavAfterHide = Array.from(
-        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
-      ).find((b) => b.textContent?.includes('使用教程'));
-      expect(tutorialNavAfterHide).toBeUndefined();
+      expect(hideTutorialSwitch!.getAttribute('aria-checked')).toBe('true');
 
-      // 4. Clicking bottom "连续坚持 X 天" button opens Check-in Calendar with marked checked-in days
+      // 4. Clicking bottom "连续坚持 X 天" button opens Check-in Calendar with single-line "已打卡" badge
       const streakBtn = container.querySelector<HTMLButtonElement>(
         '[data-testid="sidebar-streak-btn"]'
       );
@@ -1006,6 +1056,232 @@ describe('DMplan End-to-End UI Integration', () => {
       expect(container.textContent).toContain('学习打卡日历');
       const checkedCells = container.querySelectorAll('[data-checked-in="true"]');
       expect(checkedCells.length).toBeGreaterThan(0);
+      const checkedBadge = Array.from(checkedCells[0].querySelectorAll('span')).find(
+        (s) => s.textContent?.trim() === '已打卡'
+      );
+      expect(checkedBadge).toBeTruthy();
+      expect(checkedBadge!.className).toContain('whitespace-nowrap');
+
+      // 5. Clicking top-left brand emblem opens full-viewport dynamic starfield About page with developer & version
+      const brandAboutBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="brand-about-btn"]'
+      );
+      expect(brandAboutBtn).toBeTruthy();
+      await act(async () => {
+        brandAboutBtn!.click();
+      });
+      const aboutOverlay = container.querySelector<HTMLElement>('[data-testid="about-starfield-view"]');
+      expect(aboutOverlay).toBeTruthy();
+      expect(aboutOverlay!.className).toContain('fixed');
+      expect(aboutOverlay!.className).toContain('inset-0');
+      expect(container.querySelector('[data-testid="starfield-canvas"]')).toBeTruthy();
+      expect(container.textContent).toContain('dmouD');
+      expect(container.textContent).toContain('v1.0.3');
+
+      // Clicking floating top-left back button closes the full-viewport About page and restores previous tab
+      const aboutBackBtn = container.querySelector<HTMLButtonElement>('[data-testid="about-back-btn"]');
+      expect(aboutBackBtn).toBeTruthy();
+      await act(async () => {
+        aboutBackBtn!.click();
+      });
+      expect(container.querySelector('[data-testid="about-starfield-view"]')).toBeNull();
+      expect(container.textContent).toContain('学习打卡日历');
+
+      // 6. Card editor cloze option displays clean "填空挖空题" without syntax suffix
+      const editorNav = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes('制卡与导入'));
+      expect(editorNav).toBeTruthy();
+      await act(async () => {
+        editorNav!.click();
+      });
+      const clozeOption = container.querySelector<HTMLOptionElement>(
+        '#card-editor-type option[value="cloze"]'
+      );
+      expect(clozeOption).toBeTruthy();
+      expect(clozeOption!.textContent?.trim()).toBe('填空挖空题');
+
+      // 7. Agent Quick-Organize sub-tab in CardEditorStudio launches local Agent deep links & Web AI chats
+      const agentSubTab = container.querySelector<HTMLButtonElement>(
+        '[data-testid="editor-subtab-agent"]'
+      );
+      expect(agentSubTab).toBeTruthy();
+      await act(async () => {
+        agentSubTab!.click();
+      });
+      expect(container.querySelector('[data-testid="agent-organize-panel"]')).toBeTruthy();
+      expect(container.querySelectorAll('[data-agent-target]').length).toBe(8);
+
+      const cursorBtn = container.querySelector<HTMLButtonElement>(
+        '[data-agent-target="cursor"]'
+      );
+      expect(cursorBtn).toBeTruthy();
+      await act(async () => {
+        cursorBtn!.click();
+      });
+      expect(
+        openedUrls.some(
+          (u) =>
+            u.startsWith('cursor://anysphere.cursor-deeplink/prompt?text=') &&
+            u.includes('dmplan-card-maker')
+        )
+      ).toBe(true);
+
+      const webAiTab = container.querySelector<HTMLButtonElement>(
+        '[data-ai-launcher-tab="web"]'
+      );
+      const glider = container.querySelector<HTMLElement>(
+        '[data-testid="agent-launcher-glider"]'
+      );
+      expect(glider?.style.transform).toBe('translateX(100%)');
+      expect(webAiTab).toBeTruthy();
+      await act(async () => {
+        webAiTab!.click();
+      });
+      expect(glider?.style.transform).toBe('translateX(0%)');
+      expect(container.querySelectorAll('[data-agent-target]').length).toBe(4);
+      const deepseekBtn = container.querySelector<HTMLButtonElement>(
+        '[data-agent-target="deepseek"]'
+      );
+      expect(deepseekBtn).toBeTruthy();
+      await act(async () => {
+        deepseekBtn!.click();
+      });
+      expect(
+        openedUrls.some((u) => u.startsWith('https://chat.deepseek.com/?q='))
+      ).toBe(true);
+
+      // Loading built-in sample pack switches to Batch Import with parsed preview
+      const loadSampleBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="agent-load-sample-btn"]'
+      );
+      expect(loadSampleBtn).toBeTruthy();
+      await act(async () => {
+        loadSampleBtn!.click();
+      });
+      expect(container.textContent).toContain('强化学习核心定理速查');
+      expect(container.textContent).toContain('10 张记忆卡片');
+
+      // 8. Pomodoro strict focus lock blocks switching tabs until unlocked/abandoned
+      const plannerNav = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes('计划与专注'));
+      expect(plannerNav).toBeTruthy();
+      await act(async () => {
+        plannerNav!.click();
+      });
+
+      const strictLockSwitch = container.querySelector<HTMLButtonElement>(
+        '[data-testid="pomodoro-strict-lock"]'
+      );
+      expect(strictLockSwitch).toBeTruthy();
+      await act(async () => {
+        strictLockSwitch!.click();
+      });
+
+      const startPomodoroBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="pomodoro-start-btn"]'
+      );
+      expect(startPomodoroBtn).toBeTruthy();
+      expect(startPomodoroBtn!.textContent).toContain('锁定并开始专注');
+      await act(async () => {
+        startPomodoroBtn!.click();
+      });
+      expect(container.querySelector('[data-testid="pomodoro-lock-overlay"]')).toBeTruthy();
+
+      // Attempting to switch to Today tab while strict lock is active must be blocked!
+      const todayNav = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes('今日学习'));
+      expect(todayNav).toBeTruthy();
+      await act(async () => {
+        todayNav!.click();
+      });
+      expect(container.querySelector('[data-testid="pomodoro-lock-overlay"]')).toBeTruthy();
+      expect(container.textContent).toContain('番茄钟强制专注锁生效中');
+
+      // Emergency abandon dialog unlocks cleanly without recording focus session
+      const abandonTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-testid="pomodoro-abandon-trigger"]'
+      );
+      expect(abandonTrigger).toBeTruthy();
+      await act(async () => {
+        abandonTrigger!.click();
+      });
+      expect(document.body.textContent).toContain('确认提前终止强制专注？');
+      const confirmAbandonBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="pomodoro-confirm-abandon-btn"]'
+      );
+      expect(confirmAbandonBtn).toBeTruthy();
+      await act(async () => {
+        confirmAbandonBtn!.click();
+      });
+      expect(container.querySelector('[data-testid="pomodoro-lock-overlay"]')).toBeNull();
+
+      // Navigation works again after unlocking
+      await act(async () => {
+        todayNav!.click();
+      });
+      expect(container.textContent).toContain('今日学习与抗遗忘规划');
+
+      // 9. Without strict lock, starting Pomodoro persists across tab switches & flashcard study modal
+      await act(async () => {
+        plannerNav!.click();
+      });
+      const lockSwitchOff = container.querySelector<HTMLButtonElement>(
+        '[data-testid="pomodoro-strict-lock"]'
+      );
+      expect(lockSwitchOff).toBeTruthy();
+      await act(async () => {
+        lockSwitchOff!.click(); // disable strictLock
+      });
+      const startFreeBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="pomodoro-start-btn"]'
+      );
+      expect(startFreeBtn).toBeTruthy();
+      await act(async () => {
+        startFreeBtn!.click();
+      });
+      expect(startFreeBtn!.textContent).toContain('暂停计时');
+
+      // Switch to Today tab -> topbar live Pomodoro pill appears
+      await act(async () => {
+        todayNav!.click();
+      });
+      expect(container.querySelector('[data-testid="topbar-pomodoro-pill"]')).toBeTruthy();
+
+      // Open flashcard study session -> live Pomodoro badge persists inside StudySessionModal
+      const startStudyHeaderBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('header button')
+      ).find((b) => b.textContent?.includes('开始学习'));
+      expect(startStudyHeaderBtn).toBeTruthy();
+      await act(async () => {
+        startStudyHeaderBtn!.click();
+      });
+      expect(container.querySelector('[data-testid="study-pomodoro-badge"]')).toBeTruthy();
+
+      // Exit study session and return to Planner -> timer is STILL running (not reset/stopped!)
+      const exitStudyBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button')
+      ).find((b) => b.textContent?.includes('退出'));
+      expect(exitStudyBtn).toBeTruthy();
+      await act(async () => {
+        exitStudyBtn!.click();
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 260));
+      });
+      await act(async () => {
+        plannerNav!.click();
+      });
+      const stillRunningBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="pomodoro-start-btn"]'
+      );
+      expect(stillRunningBtn?.textContent).toContain('暂停计时');
+      // Pause timer cleanly before teardown
+      await act(async () => {
+        stillRunningBtn!.click();
+      });
     } finally {
       delete window.dmplanAPI;
     }

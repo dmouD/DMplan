@@ -1,5 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   Brackets,
   Check,
   Code2,
@@ -25,6 +26,7 @@ import {
   parseMarkdownToStudyPack,
 } from '../core/importer';
 import { getDesktopAPI, hasDesktopAPI } from '../core/storage';
+import { AgentOrganizePanel } from './AgentOrganizePanel';
 import { RichContent } from './RichContent';
 import { cn } from '@/lib/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -56,7 +58,7 @@ interface CardEditorStudioProps {
   db: DMplanDatabase;
   editingCard: StudyCard | null;
   defaultDeckId?: string | null;
-  initialSubTab?: 'create' | 'import';
+  initialSubTab?: 'create' | 'import' | 'agent';
   onSaveCard: (card: StudyCard, isEdit: boolean) => void;
   onCancelEdit: () => void;
   onImportMarkdownPack: (doc: ReadingDocument, cards: StudyCard[]) => void;
@@ -75,8 +77,47 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
   onImportBatchCards,
   onNotifyError,
 }) => {
-  const [subTab, setSubTab] = useState<'create' | 'import'>(initialSubTab);
+  const [subTab, setSubTab] = useState<'create' | 'import' | 'agent'>(initialSubTab);
+  const [subTabDir, setSubTabDir] = useState<'left' | 'right'>('right');
+  const [hasSwitchedSubTab, setHasSwitchedSubTab] = useState(false);
+  const subTabBarRef = useRef<HTMLDivElement | null>(null);
+  const [subTabIndicator, setSubTabIndicator] = useState({
+    left: 0,
+    top: 0,
+    width: 0,
+    height: 0,
+  });
   const [inlineError, setInlineError] = useState<string | null>(null);
+
+  const subTabOrder: Record<'create' | 'import' | 'agent', number> = {
+    create: 0,
+    import: 1,
+    agent: 2,
+  };
+
+  const switchSubTab = (next: 'create' | 'import' | 'agent') => {
+    if (next === subTab) return;
+    setSubTabDir(subTabOrder[next] > subTabOrder[subTab] ? 'right' : 'left');
+    setHasSwitchedSubTab(true);
+    setSubTab(next);
+  };
+
+  useLayoutEffect(() => {
+    const measure = () => {
+      const bar = subTabBarRef.current;
+      const activeBtn = bar?.querySelector<HTMLElement>(`[data-subtab-id="${subTab}"]`);
+      if (!bar || !activeBtn || activeBtn.offsetWidth === 0) return;
+      setSubTabIndicator({
+        left: activeBtn.offsetLeft,
+        top: activeBtn.offsetTop,
+        width: activeBtn.offsetWidth,
+        height: activeBtn.offsetHeight,
+      });
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [subTab, editingCard]);
 
   const reportError = (msg: string) => {
     if (onNotifyError) {
@@ -381,20 +422,34 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
 
   return (
     <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6">
-      {/* Sub-navigation Switcher */}
+      {/* Sub-navigation Switcher with Smooth Sliding Glider */}
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="inline-flex flex-wrap gap-1 rounded-lg bg-muted p-1">
+        <div
+          ref={subTabBarRef}
+          className="relative inline-flex flex-wrap gap-1 rounded-xl bg-muted/90 p-1 select-none"
+        >
+          <span
+            aria-hidden="true"
+            className="pointer-events-none absolute top-0 left-0 z-0 rounded-lg bg-background shadow-sm ring-1 ring-border/50 transition-[transform,width,height] duration-[380ms] ease-smooth will-change-transform"
+            style={{
+              width: subTabIndicator.width,
+              height: subTabIndicator.height,
+              transform: `translate3d(${subTabIndicator.left}px, ${subTabIndicator.top}px, 0)`,
+              opacity: subTabIndicator.width > 0 ? 1 : 0,
+            }}
+          />
           <Button
             type="button"
             variant="ghost"
             size="sm"
+            data-subtab-id="create"
             aria-pressed={subTab === 'create'}
             className={cn(
-              'h-auto min-h-8 whitespace-normal text-muted-foreground',
+              'relative z-10 h-auto min-h-8 whitespace-normal text-muted-foreground transition-colors duration-200 hover:bg-transparent',
               subTab === 'create' &&
-                'bg-background text-foreground shadow-sm hover:bg-background'
+                'text-foreground hover:text-foreground'
             )}
-            onClick={() => setSubTab('create')}
+            onClick={() => switchSubTab('create')}
           >
             {editingCard ? '编辑现有卡片' : '富文本手动制卡（5 大题型）'}
           </Button>
@@ -402,15 +457,33 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
             type="button"
             variant="ghost"
             size="sm"
+            data-subtab-id="import"
             aria-pressed={subTab === 'import'}
             className={cn(
-              'h-auto min-h-8 whitespace-normal text-muted-foreground',
+              'relative z-10 h-auto min-h-8 whitespace-normal text-muted-foreground transition-colors duration-200 hover:bg-transparent',
               subTab === 'import' &&
-                'bg-background text-foreground shadow-sm hover:bg-background'
+                'text-foreground hover:text-foreground'
             )}
-            onClick={() => setSubTab('import')}
+            onClick={() => switchSubTab('import')}
           >
             导入 README.md / Markdown 教程 / TSV 批量制卡
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-subtab-id="agent"
+            data-testid="editor-subtab-agent"
+            aria-pressed={subTab === 'agent'}
+            className={cn(
+              'relative z-10 h-auto min-h-8 gap-1.5 whitespace-normal text-muted-foreground transition-colors duration-200 hover:bg-transparent',
+              subTab === 'agent' &&
+                'text-primary hover:text-primary'
+            )}
+            onClick={() => switchSubTab('agent')}
+          >
+            <Bot className="size-3.5" />
+            <span>Agent 快速整理</span>
           </Button>
         </div>
 
@@ -421,6 +494,13 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
         )}
       </div>
 
+      <div
+        key={subTab}
+        className={cn(
+          hasSwitchedSubTab &&
+            (subTabDir === 'right' ? 'agent-panel-from-right' : 'agent-panel-from-left')
+        )}
+      >
       {subTab === 'create' ? (
         <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)]">
           {/* Left Form */}
@@ -462,7 +542,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                         问答题 / 单词闪卡 (正反答案线)
                       </NativeSelectOption>
                       <NativeSelectOption value="cloze">
-                        填空挖空题 ({'{{c1::答案}}'})
+                        填空挖空题
                       </NativeSelectOption>
                       <NativeSelectOption value="passage">
                         README / 长文大段精读卡
@@ -829,6 +909,18 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
             </CardContent>
           </Card>
         </div>
+      ) : subTab === 'agent' ? (
+        <AgentOrganizePanel
+          onLoadSampleToImport={(sampleMd, fileName) => {
+            setImportMode('markdown');
+            setImportFileName(fileName);
+            setImportRawText(sampleMd);
+            switchSubTab('import');
+            onNotifyError?.('已载入 Skill 示范 .md，点击「确认导入知识库」即可体验');
+          }}
+          onGoToImport={() => switchSubTab('import')}
+          onNotify={onNotifyError}
+        />
       ) : (
         /* Batch README / Markdown / TSV Importer */
         <Card>
@@ -840,25 +932,35 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
               自动按二级/三级标题拆分精读章节，并智能提取长文精读卡与核心术语挖空闪卡。
             </CardDescription>
             <CardAction>
-              {hasDesktopAPI() ? (
-                <Button type="button" onClick={handleOpenSystemFile}>
-                  <FileUp />
-                  <span>选择本地文件 (.md / .csv / .tsv)</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => switchSubTab('agent')}
+                >
+                  <Bot className="size-4 text-primary" />
+                  <span>Agent 快速整理</span>
                 </Button>
-              ) : (
-                <Button asChild>
-                  <label className="cursor-pointer">
+                {hasDesktopAPI() ? (
+                  <Button type="button" onClick={handleOpenSystemFile}>
                     <FileUp />
                     <span>选择本地文件 (.md / .csv / .tsv)</span>
-                    <input
-                      type="file"
-                      accept=".md,.markdown,.txt,.csv,.tsv"
-                      hidden
-                      onChange={handleWebFilePick}
-                    />
-                  </label>
-                </Button>
-              )}
+                  </Button>
+                ) : (
+                  <Button asChild>
+                    <label className="cursor-pointer">
+                      <FileUp />
+                      <span>选择本地文件 (.md / .csv / .tsv)</span>
+                      <input
+                        type="file"
+                        accept=".md,.markdown,.txt,.csv,.tsv"
+                        hidden
+                        onChange={handleWebFilePick}
+                      />
+                    </label>
+                  </Button>
+                )}
+              </div>
             </CardAction>
           </CardHeader>
 
@@ -998,6 +1100,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
           </CardContent>
         </Card>
       )}
+      </div>
     </div>
   );
 };

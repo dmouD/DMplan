@@ -9,7 +9,7 @@ import {
 import { createEmptyDatabase } from './seedData';
 
 const WEB_STORAGE_KEY = 'dmplan_database_v1';
-export const DEFAULT_APP_VERSION = '1.0.2';
+export const DEFAULT_APP_VERSION = '1.0.3';
 export const GITHUB_RELEASES_URL = 'https://github.com/dmouD/DMplan/releases';
 const GITHUB_LATEST_API_URL = 'https://api.github.com/repos/dmouD/DMplan/releases/latest';
 
@@ -64,7 +64,7 @@ export async function fetchPlatformInfo(): Promise<PlatformInfo> {
     arch: 'x64',
     userDataPath: '浏览器本地存储 (localStorage)',
     storeFilePath: WEB_STORAGE_KEY,
-    appVersion: '1.0.2',
+    appVersion: '1.0.3',
     isElectron: false,
   };
 }
@@ -339,7 +339,18 @@ export async function openExternalLink(url: string): Promise<void> {
     await desktopAPI.openExternalURL(target);
     return;
   }
-  if (typeof window !== 'undefined' && typeof window.open === 'function') {
-    window.open(target, '_blank', 'noopener,noreferrer');
+  if (typeof window === 'undefined') return;
+  if (/^https?:\/\//i.test(target)) {
+    if (typeof window.open === 'function') {
+      window.open(target, '_blank', 'noopener,noreferrer');
+    }
+    return;
   }
+  // Custom local Agent deep-link schemes (codex://, cursor://, claude://, etc.)
+  const a = document.createElement('a');
+  a.href = target;
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }

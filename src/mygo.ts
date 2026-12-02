@@ -85,7 +85,10 @@ export const DMplanAPI = {
   loadDatabase: bind<[], string | null>("DMplanAPI.LoadDatabase", () => []),
   /** OpenDataFolder ensures the userData directory exists and opens it in the OS file manager. */
   openDataFolder: bind<[], string>("DMplanAPI.OpenDataFolder", () => []),
-  /** OpenExternalURL validates an http/https URL and opens it in the user's default system browser. */
+  /**
+   * OpenExternalURL validates a safe http/https or whitelisted AI Agent deep-link
+   * URL and hands it off to the OS protocol/browser handler.
+   */
   openExternalURL: bind<[string], void>("DMplanAPI.OpenExternalURL", (rawURL: string) => [rawURL]),
   /** SaveDatabase validates and atomically persists the JSON database string. */
   saveDatabase: bind<[string], SaveResult>("DMplanAPI.SaveDatabase", (jsonString: string) => [jsonString]),

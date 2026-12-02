@@ -6,6 +6,8 @@
 
 - **[安装包构建与跨平台打包指南 (`build-and-packaging.md`)](./build-and-packaging.md)**
   涵盖环境依赖准备（Go `1.27.4`、MyGo `0.10.0`、pnpm 镜像）、Windows（`build/windows-amd64/DMplan.exe`）构建与 `--smoke-test` 隔离冒烟验证、在 Windows 上跨平台构建并校验 Ubuntu `amd64` 产物（纯 Go ELF64、`dmplan_1.0.2_amd64.deb`、`dmplan-1.0.2-linux-amd64.tar.gz`）、Ubuntu 本机原生构建、应用图标重生成、本地数据存储路径说明与常见问题排查。
+- **[AI Agent 快速制卡技能 (`skills/dmplan-card-maker/SKILL.md`)](./skills/dmplan-card-maker/SKILL.md)**
+  提供面向 AI Agent（Antigravity / Claude Code / Cursor / Codex / 通用对话 AI）的结构化制卡 Skill、DMplan 导入语法规范（`references/import-spec.md`）、标准排版范例（`examples/sample-study-pack.md`）以及零依赖干跑校验脚本（`scripts/validate-md.mjs`），用于将笔记、论文或资料快速转换为可直接批量导入 DMplan 的 `.md` 文件。
 - **[项目主 README (`../README.md`)](../README.md)**
   涵盖产品特性、抗遗忘双调度引擎介绍、快捷键一览与工程目录结构。
 

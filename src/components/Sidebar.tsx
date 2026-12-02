@@ -29,6 +29,7 @@ export type NavTab =
   | 'planner'
   | 'tutorial'
   | 'calendar'
+  | 'about'
   | 'settings';
 
 interface SidebarProps {
@@ -195,10 +196,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside className="flex min-h-0 flex-col gap-4 overflow-y-auto border-r border-sidebar-border bg-sidebar px-3.5 py-[18px] text-sidebar-foreground select-none">
-      <div className="flex items-center justify-between px-2 py-1">
-        <div className="group flex items-center gap-3">
-          <div className="dmplan-logo-badge">DM</div>
-          <div>
+      <div className="flex items-center justify-between px-1.5 py-1">
+        <button
+          type="button"
+          data-testid="brand-about-btn"
+          onClick={() => onSelectTab('about')}
+          title="点击查看 DMplan 开发者信息与版本号"
+          className={cn(
+            'group flex min-w-0 items-center gap-3 rounded-xl px-1.5 py-1 text-left transition-all duration-150 outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring active:scale-[0.98]',
+            activeTab === 'about'
+              ? 'bg-primary/12 ring-1 ring-primary/40'
+              : 'hover:bg-sidebar-accent'
+          )}
+        >
+          <div className="dmplan-logo-badge shrink-0 transition-transform duration-300 group-hover:scale-105 group-hover:-rotate-3">
+            DM
+          </div>
+          <div className="min-w-0">
             <div className="text-lg leading-tight font-extrabold tracking-tight text-foreground">
               DMplan
             </div>
@@ -206,7 +220,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               抗遗忘精读工作台
             </div>
           </div>
-        </div>
+        </button>
         <Button
           type="button"
           variant="ghost"

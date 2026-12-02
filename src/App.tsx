@@ -1,6 +1,6 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { BookOpen, ExternalLink, Play, Plus, Sparkles, Upload } from 'lucide-react';
+import { BookOpen, ExternalLink, Pause, Play, Plus, Sparkles, Timer, Upload } from 'lucide-react';
 import {
   AppSettings,
   Deck,
@@ -46,6 +46,7 @@ import {
   saveDMplanDatabase,
 } from './core/storage';
 import { createEmptyDatabase, createSeedDatabase } from './core/seedData';
+import { usePomodoro } from './core/usePomodoro';
 import { NavTab, Sidebar } from './components/Sidebar';
 import { TodayHub } from './components/TodayHub';
 import { DecksView } from './components/DecksView';
@@ -56,6 +57,7 @@ import { StatsView } from './components/StatsView';
 import { PlannerFocusView } from './components/PlannerFocusView';
 import { CheckInCalendarView } from './components/CheckInCalendarView';
 import { TutorialView } from './components/TutorialView';
+import { AboutStarfieldView } from './components/AboutStarfieldView';
 import { SettingsDataView } from './components/SettingsDataView';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -89,8 +91,9 @@ const TAB_TITLES: Record<NavTab, string> = {
   editor: '富文本制卡与批量导入',
   stats: '记忆曲线与学习统计看板',
   planner: '日程规划与番茄专注',
-  tutorial: '交互式动态使用教程',
+  tutorial: '交互式图形使用教程',
   calendar: '学习坚持打卡日历',
+  about: '关于 DMplan · 开发者与版本',
   settings: '跨平台存储与偏好设置',
 };
 
@@ -98,11 +101,12 @@ export const App: React.FC = () => {
   const [db, setDb] = useState<DMplanDatabase | null>(null);
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('today');
+  const [lastWorkspaceTab, setLastWorkspaceTab] = useState<NavTab>('today');
   const [selectedDeckId, setSelectedDeckId] = useState<string | null>(null);
   const [readerDocId, setReaderDocId] = useState<string | null>(null);
   const [editingCard, setEditingCard] = useState<StudyCard | null>(null);
   const [editorDefaultDeckId, setEditorDefaultDeckId] = useState<string | null>(null);
-  const [editorSubTab, setEditorSubTab] = useState<'create' | 'import'>('create');
+  const [editorSubTab, setEditorSubTab] = useState<'create' | 'import' | 'agent'>('create');
 
   // Active Study Session
   const [activeSession, setActiveSession] = useState<{
@@ -129,6 +133,64 @@ export const App: React.FC = () => {
       setToast((cur) => (cur && cur.id === id ? null : cur));
     }, 2850);
   }, []);
+
+  const recordFocusSession = useCallback(
+    ({
+      minutes,
+      mode,
+      linkedDeckId,
+      note,
+    }: {
+      minutes: number;
+      mode: 'pomodoro' | 'immersive' | 'reading';
+      linkedDeckId?: string;
+      note?: string;
+    }) => {
+      const now = new Date();
+      setDb((prev) =>
+        prev
+          ? {
+              ...prev,
+              focusSessions: [
+                {
+                  id: `focus_${Date.now().toString(36)}`,
+                  startedAt: now.toISOString(),
+                  dateKey: toLocalDateKey(now),
+                  minutes,
+                  mode,
+                  linkedDeckId,
+                  note,
+                },
+                ...prev.focusSessions,
+              ],
+            }
+          : prev
+      );
+      showToast(`太棒了！已完成 ${minutes} 分钟专注并记入今日打卡`);
+    },
+    [showToast]
+  );
+
+  const pomodoro = usePomodoro({
+    defaultDurationMinutes: db?.settings.focusDurationMinutes || 25,
+    resolveDeckName: (deckId) => db?.decks.find((d) => d.id === deckId)?.name,
+    onComplete: recordFocusSession,
+  });
+  const pomodoroLocked = pomodoro.isStrictlyLocked;
+
+  const handleSelectTab = useCallback(
+    (tab: NavTab) => {
+      if (pomodoroLocked && tab !== 'planner') {
+        showToast('番茄钟强制专注锁生效中，倒计时结束前无法切换其他界面');
+        return;
+      }
+      if (tab !== 'about') {
+        setLastWorkspaceTab(tab);
+      }
+      setActiveTab(tab);
+    },
+    [pomodoroLocked, showToast]
+  );
 
   const flushPendingSave = useCallback(() => {
     if (!hasPendingSaveRef.current || !dbRef.current) return;
@@ -347,7 +409,7 @@ export const App: React.FC = () => {
   // Global desktop shortcuts (Ctrl+N new card, Ctrl+I import Markdown)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (activeSession) return;
+      if (activeSession || pomodoroLocked) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         setEditingCard(null);
@@ -362,7 +424,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeSession]);
+  }, [activeSession, pomodoroLocked]);
 
   const streak = useMemo(
     () =>
@@ -571,8 +633,14 @@ export const App: React.FC = () => {
         activeTab={activeTab}
         selectedDeckId={selectedDeckId}
         streak={streak}
-        onSelectTab={setActiveTab}
-        onSelectDeck={setSelectedDeckId}
+        onSelectTab={handleSelectTab}
+        onSelectDeck={(deckId) => {
+          if (pomodoroLocked) {
+            showToast('番茄钟强制专注锁生效中，倒计时结束前无法切换其他界面');
+            return;
+          }
+          setSelectedDeckId(deckId);
+        }}
         onToggleTheme={() =>
           applyThemeSmoothly(theme === 'dark' ? 'light' : 'dark')
         }
@@ -590,13 +658,55 @@ export const App: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
+            {pomodoro.isActiveSession && activeTab !== 'planner' && !pomodoroLocked && (
+              <div
+                data-testid="topbar-pomodoro-pill"
+                className="flex items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 py-1 pr-1.5 pl-3 text-xs font-semibold text-brand-ink"
+              >
+                <button
+                  type="button"
+                  onClick={() => handleSelectTab('planner')}
+                  className="inline-flex items-center gap-1.5 outline-none hover:text-primary"
+                  title="返回番茄专注钟"
+                >
+                  <span
+                    className={
+                      pomodoro.running
+                        ? 'size-2 animate-pulse rounded-full bg-primary'
+                        : 'size-2 rounded-full bg-amber-500'
+                    }
+                  />
+                  <Timer className="size-3.5" />
+                  <span className="font-mono tabular-nums">
+                    {String(Math.floor(pomodoro.secondsLeft / 60)).padStart(2, '0')}:
+                    {String(pomodoro.secondsLeft % 60).padStart(2, '0')}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={pomodoro.toggleRunning}
+                  title={pomodoro.running ? '暂停番茄钟' : '继续番茄钟'}
+                  className="grid size-6 place-items-center rounded-full bg-background/80 text-foreground transition-colors hover:bg-background"
+                >
+                  {pomodoro.running ? (
+                    <Pause className="size-3" />
+                  ) : (
+                    <Play className="size-3" fill="currentColor" />
+                  )}
+                </button>
+              </div>
+            )}
             <Button
               type="button"
               variant="outline"
               onClick={() => {
+                if (pomodoroLocked) {
+                  showToast('番茄钟强制专注锁生效中，倒计时结束前无法切换其他界面');
+                  return;
+                }
                 setEditingCard(null);
                 setEditorSubTab('import');
-                setActiveTab('editor');
+                handleSelectTab('editor');
               }}
               title="导入 README.md 或词库 (Ctrl+I)"
             >
@@ -607,9 +717,13 @@ export const App: React.FC = () => {
               type="button"
               variant="outline"
               onClick={() => {
+                if (pomodoroLocked) {
+                  showToast('番茄钟强制专注锁生效中，倒计时结束前无法切换其他界面');
+                  return;
+                }
                 setEditingCard(null);
                 setEditorSubTab('create');
-                setActiveTab('editor');
+                handleSelectTab('editor');
               }}
               title="新建卡片 (Ctrl+N)"
             >
@@ -619,7 +733,7 @@ export const App: React.FC = () => {
             <Button
               type="button"
               variant="outline"
-              onClick={() => setActiveTab('reader')}
+              onClick={() => handleSelectTab('reader')}
               title="长文精读"
             >
               <BookOpen />
@@ -628,7 +742,13 @@ export const App: React.FC = () => {
             <Separator orientation="vertical" className="mx-1 data-[orientation=vertical]:h-5" />
             <Button
               type="button"
-              onClick={() => handleStartSession(selectedDeckId, 'smart')}
+              onClick={() => {
+                if (pomodoroLocked) {
+                  showToast('番茄钟强制专注锁生效中，倒计时结束前无法切换其他界面');
+                  return;
+                }
+                handleStartSession(selectedDeckId, 'smart');
+              }}
             >
               <Play className="size-3.5" fill="currentColor" />
               <span>开始学习</span>
@@ -1060,6 +1180,8 @@ export const App: React.FC = () => {
           {activeTab === 'planner' && (
             <PlannerFocusView
               db={db}
+              pomodoro={pomodoro}
+              onStartDeckStudy={(dId) => handleStartSession(dId, 'smart')}
               onAddTask={(taskInput: Omit<PlanTask, 'id' | 'createdAt'>) => {
                 const task: PlanTask = {
                   ...taskInput,
@@ -1093,29 +1215,6 @@ export const App: React.FC = () => {
                     : prev
                 )
               }
-              onRecordFocusSession={({ minutes, mode, linkedDeckId, note }) => {
-                const now = new Date();
-                setDb((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        focusSessions: [
-                          {
-                            id: `focus_${Date.now().toString(36)}`,
-                            startedAt: now.toISOString(),
-                            dateKey: toLocalDateKey(now),
-                            minutes,
-                            mode,
-                            linkedDeckId,
-                            note,
-                          },
-                          ...prev.focusSessions,
-                        ],
-                      }
-                    : prev
-                );
-                showToast(`太棒了！已记录 ${minutes} 分钟专注时长`);
-              }}
               onPostponeAllDue={(days) => {
                 setDb((prev) =>
                   prev
@@ -1143,8 +1242,23 @@ export const App: React.FC = () => {
 
           {activeTab === 'tutorial' && (
             <TutorialView
-              onNavigate={setActiveTab}
+              onNavigate={handleSelectTab}
               onStartStudy={() => handleStartSession(selectedDeckId, 'smart')}
+              onCompleteTutorial={() => {
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        settings: {
+                          ...prev.settings,
+                          hideTutorialInSidebar: true,
+                        },
+                      }
+                    : prev
+                );
+                handleSelectTab('today');
+                showToast('已完成使用教程，已自动隐藏左侧教程入口（随时可在设置中重新显示）');
+              }}
             />
           )}
 
@@ -1222,6 +1336,14 @@ export const App: React.FC = () => {
         </main>
       </div>
 
+      {/* Full-Viewport Starfield About & Developer Showcase Overlay */}
+      {activeTab === 'about' && (
+        <AboutStarfieldView
+          platformInfo={platformInfo}
+          onBackToToday={() => setActiveTab(lastWorkspaceTab)}
+        />
+      )}
+
       {/* Immersive Full-Screen Study & README Reader Overlay ("开始后...") */}
       {activeSession && (
         <StudySessionModal
@@ -1229,6 +1351,7 @@ export const App: React.FC = () => {
           initialQueue={activeSession.queue}
           mode={activeSession.mode}
           deckTitle={activeSession.deckTitle}
+          pomodoro={pomodoro}
           onRateCard={handleRateCard}
           onUndoLastRating={handleUndoRating}
           onToggleStar={(cId) =>
