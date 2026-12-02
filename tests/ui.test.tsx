@@ -1101,10 +1101,15 @@ describe('DMplan End-to-End UI Integration', () => {
       const webAiTab = container.querySelector<HTMLButtonElement>(
         '[data-ai-launcher-tab="web"]'
       );
+      const glider = container.querySelector<HTMLElement>(
+        '[data-testid="agent-launcher-glider"]'
+      );
+      expect(glider?.style.transform).toBe('translateX(100%)');
       expect(webAiTab).toBeTruthy();
       await act(async () => {
         webAiTab!.click();
       });
+      expect(glider?.style.transform).toBe('translateX(0%)');
       expect(container.querySelectorAll('[data-agent-target]').length).toBe(4);
       const deepseekBtn = container.querySelector<HTMLButtonElement>(
         '[data-agent-target="deepseek"]'

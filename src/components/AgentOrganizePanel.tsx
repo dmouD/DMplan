@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowRight,
   Bot,
@@ -303,12 +303,40 @@ export const AgentOrganizePanel: React.FC<AgentOrganizePanelProps> = ({
   onNotify,
 }) => {
   const [launcherTab, setLauncherTab] = useState<'web' | 'agent'>('agent');
+  const [launcherDir, setLauncherDir] = useState<'left' | 'right'>('right');
+  const [hasSwitchedLauncher, setHasSwitchedLauncher] = useState(false);
   const [materialInput, setMaterialInput] = useState('');
   const [rotatorIdx, setRotatorIdx] = useState(0);
   const [copiedKey, setCopiedKey] = useState<'prompt' | 'skill' | null>(null);
   const [skillDialogOpen, setSkillDialogOpen] = useState(false);
   const [skillDialogTab, setSkillDialogTab] = useState<'skill' | 'spec' | 'guide'>('skill');
   const copyTimerRef = useRef<number | null>(null);
+  const panelMeasureRef = useRef<HTMLDivElement | null>(null);
+  const [panelHeight, setPanelHeight] = useState<number | null>(null);
+
+  const switchLauncherTab = (next: 'web' | 'agent') => {
+    if (next === launcherTab) return;
+    setLauncherDir(next === 'agent' ? 'right' : 'left');
+    setHasSwitchedLauncher(true);
+    setLauncherTab(next);
+  };
+
+  // Smooth height interpolation when switching between 4 Web AI items and 8 Agent items
+  useLayoutEffect(() => {
+    const el = panelMeasureRef.current;
+    if (!el) return;
+    const sync = () => {
+      const h = el.offsetHeight;
+      if (h > 0) setPanelHeight(h);
+    };
+    sync();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(sync);
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    return undefined;
+  }, [launcherTab]);
 
   // Subtle rotating placeholder prompt when input is empty (mirroring McpExample.astro)
   useEffect(() => {
@@ -407,7 +435,7 @@ export const AgentOrganizePanel: React.FC<AgentOrganizePanelProps> = ({
   const handleLauncherTabKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>) => {
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
-      setLauncherTab((prev) => (prev === 'web' ? 'agent' : 'web'));
+      switchLauncherTab(launcherTab === 'web' ? 'agent' : 'web');
     }
   };
 
@@ -591,12 +619,20 @@ export const AgentOrganizePanel: React.FC<AgentOrganizePanelProps> = ({
           </CardHeader>
 
           <CardContent className="flex flex-col gap-3 px-5">
-            {/* Sliding-style 2-Tab Segmented Switch (在 AI 中打开 / 在 Agent 中打开) */}
+            {/* Silky GPU Sliding Glider 2-Tab Switch (matching Sidebar ease-smooth motion) */}
             <div
               role="tablist"
               aria-label="AI 与 Agent 打开方式"
-              className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1"
+              className="relative grid grid-cols-2 rounded-xl bg-muted/90 p-1 select-none"
             >
+              <span
+                aria-hidden="true"
+                data-testid="agent-launcher-glider"
+                className="pointer-events-none absolute top-1 bottom-1 left-1 z-0 w-[calc(50%-4px)] rounded-lg bg-background shadow-sm ring-1 ring-border/50 transition-transform duration-[380ms] ease-smooth will-change-transform"
+                style={{
+                  transform: launcherTab === 'web' ? 'translateX(0%)' : 'translateX(100%)',
+                }}
+              />
               <button
                 type="button"
                 role="tab"
@@ -605,12 +641,12 @@ export const AgentOrganizePanel: React.FC<AgentOrganizePanelProps> = ({
                 aria-selected={launcherTab === 'web'}
                 aria-controls="dmplan-ai-panel-web"
                 tabIndex={launcherTab === 'web' ? 0 : -1}
-                onClick={() => setLauncherTab('web')}
+                onClick={() => switchLauncherTab('web')}
                 onKeyDown={handleLauncherTabKeyDown}
                 className={cn(
-                  'rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'relative z-10 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-[color,transform] duration-200 outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.98]',
                   launcherTab === 'web'
-                    ? 'bg-background text-primary shadow-sm'
+                    ? 'text-primary'
                     : 'text-muted-foreground hover:text-foreground'
                 )}
               >
@@ -624,12 +660,12 @@ export const AgentOrganizePanel: React.FC<AgentOrganizePanelProps> = ({
                 aria-selected={launcherTab === 'agent'}
                 aria-controls="dmplan-ai-panel-agent"
                 tabIndex={launcherTab === 'agent' ? 0 : -1}
-                onClick={() => setLauncherTab('agent')}
+                onClick={() => switchLauncherTab('agent')}
                 onKeyDown={handleLauncherTabKeyDown}
                 className={cn(
-                  'rounded-md px-2.5 py-1.5 text-xs font-semibold transition-all outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                  'relative z-10 rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-[color,transform] duration-200 outline-none focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.98]',
                   launcherTab === 'agent'
-                    ? 'bg-background text-primary shadow-sm'
+                    ? 'text-primary'
                     : 'text-muted-foreground hover:text-foreground'
                 )}
               >
@@ -637,59 +673,81 @@ export const AgentOrganizePanel: React.FC<AgentOrganizePanelProps> = ({
               </button>
             </div>
 
-            {/* Launcher Items List */}
+            {/* Smooth Height-Animated Directional Panel */}
             <div
-              role="tabpanel"
-              id={launcherTab === 'web' ? 'dmplan-ai-panel-web' : 'dmplan-ai-panel-agent'}
-              aria-labelledby={launcherTab === 'web' ? 'dmplan-ai-tab-web' : 'dmplan-ai-tab-agent'}
-              className="flex flex-col gap-1"
+              className="overflow-hidden transition-[height] duration-[360ms] ease-smooth"
+              style={panelHeight !== null ? { height: panelHeight } : undefined}
             >
-              {activeTargets.map((target) => {
-                const resolvedHref = buildAiTargetHref(target.pattern, promptText);
-                return (
-                  <button
-                    key={target.id}
-                    type="button"
-                    data-agent-target={target.id}
-                    data-agent-href={resolvedHref}
-                    onClick={() => handleLaunchTarget(target)}
-                    className="group flex w-full items-center justify-between gap-2.5 rounded-lg border border-transparent px-3 py-2 text-left text-[13px] font-medium text-foreground transition-all hover:border-border hover:bg-accent/70 active:scale-[0.99]"
-                  >
-                    <span className="flex min-w-0 items-center gap-2.5">
-                      <BrandGlyph
-                        id={target.icon}
-                        className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-primary"
-                      />
-                      <span className="truncate">{target.label}</span>
-                    </span>
-                    <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] text-muted-foreground/80">
-                      <span>{target.hint}</span>
-                      <ExternalLink className="size-3 opacity-60 transition-opacity group-hover:opacity-100" />
-                    </span>
-                  </button>
-                );
-              })}
-
-              {/* Bottom Fallback Entry (mirroring "没有你的 Agent？用 MCP") */}
-              <div className="mt-1 border-t pt-1.5">
-                <button
-                  type="button"
-                  data-testid="agent-fallback-skill-btn"
-                  onClick={() => {
-                    setSkillDialogTab('guide');
-                    setSkillDialogOpen(true);
-                  }}
-                  className="group flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
+              <div ref={panelMeasureRef}>
+                <div
+                  key={launcherTab}
+                  role="tabpanel"
+                  id={launcherTab === 'web' ? 'dmplan-ai-panel-web' : 'dmplan-ai-panel-agent'}
+                  aria-labelledby={launcherTab === 'web' ? 'dmplan-ai-tab-web' : 'dmplan-ai-tab-agent'}
+                  className={cn(
+                    'flex flex-col gap-1',
+                    hasSwitchedLauncher &&
+                      (launcherDir === 'right'
+                        ? 'agent-panel-from-right'
+                        : 'agent-panel-from-left')
+                  )}
                 >
-                  <span className="flex items-center gap-2.5">
-                    <BrandGlyph
-                      id="ai-mcp"
-                      className="size-4 shrink-0 text-primary"
-                    />
-                    <span>没有你的 Agent？安装本地 SKILL.md</span>
-                  </span>
-                  <ArrowRight className="size-3.5 opacity-60 group-hover:opacity-100" />
-                </button>
+                  {activeTargets.map((target, idx) => {
+                    const resolvedHref = buildAiTargetHref(target.pattern, promptText);
+                    return (
+                      <button
+                        key={target.id}
+                        type="button"
+                        data-agent-target={target.id}
+                        data-agent-href={resolvedHref}
+                        onClick={() => handleLaunchTarget(target)}
+                        style={
+                          hasSwitchedLauncher
+                            ? { animationDelay: `${idx * 22}ms` }
+                            : undefined
+                        }
+                        className={cn(
+                          'group flex w-full items-center justify-between gap-2.5 rounded-lg border border-transparent px-3 py-2 text-left text-[13px] font-medium text-foreground transition-[background-color,border-color,color,transform] duration-150 hover:translate-x-0.5 hover:border-border hover:bg-accent/70 active:scale-[0.985]',
+                          hasSwitchedLauncher && 'agent-row-enter'
+                        )}
+                      >
+                        <span className="flex min-w-0 items-center gap-2.5">
+                          <BrandGlyph
+                            id={target.icon}
+                            className="size-4 shrink-0 text-muted-foreground transition-[color,transform] duration-200 ease-spring group-hover:scale-110 group-hover:text-primary"
+                          />
+                          <span className="truncate">{target.label}</span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-1 font-mono text-[11px] text-muted-foreground/80">
+                          <span>{target.hint}</span>
+                          <ExternalLink className="size-3 opacity-60 transition-[opacity,transform] duration-150 group-hover:translate-x-0.5 group-hover:opacity-100" />
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                  {/* Bottom Fallback Entry (mirroring "没有你的 Agent？用 MCP") */}
+                  <div className="mt-1 border-t pt-1.5">
+                    <button
+                      type="button"
+                      data-testid="agent-fallback-skill-btn"
+                      onClick={() => {
+                        setSkillDialogTab('guide');
+                        setSkillDialogOpen(true);
+                      }}
+                      className="group flex w-full items-center justify-between gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium text-muted-foreground transition-[background-color,color,transform] duration-150 hover:translate-x-0.5 hover:bg-accent/70 hover:text-foreground active:scale-[0.985]"
+                    >
+                      <span className="flex items-center gap-2.5">
+                        <BrandGlyph
+                          id="ai-mcp"
+                          className="size-4 shrink-0 text-primary transition-transform duration-200 ease-spring group-hover:scale-110"
+                        />
+                        <span>没有你的 Agent？安装本地 SKILL.md</span>
+                      </span>
+                      <ArrowRight className="size-3.5 opacity-60 transition-[opacity,transform] duration-150 group-hover:translate-x-0.5 group-hover:opacity-100" />
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           </CardContent>

@@ -823,6 +823,52 @@ html.theme-switching *::after {
   }
 }
 
+/* ---------- Agent launcher directional glide & staggered rows ---------- */
+.agent-panel-from-right {
+  animation: agent-glide-right 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.agent-panel-from-left {
+  animation: agent-glide-left 0.34s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.agent-row-enter {
+  animation: agent-row-in 0.3s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes agent-glide-right {
+  from {
+    opacity: 0;
+    transform: translateX(18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes agent-glide-left {
+  from {
+    opacity: 0;
+    transform: translateX(-18px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes agent-row-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 /* ---------- Respect reduced-motion preference ---------- */
 @media (prefers-reduced-motion: reduce) {
   *,
