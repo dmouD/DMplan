@@ -17,6 +17,8 @@
 
 ## 一、 快速运行与打包指南
 
+> 完整的跨平台安装包构建指令、分场景封装流程、无头冒烟验证与常见报错排查，请参阅 **[`docs/build-and-packaging.md`](./docs/build-and-packaging.md)**。
+
 ### 1. Windows 平台（`.exe` 安装包与免安装便携版）
 
 - **标准安装向导版（含桌面与开始菜单快捷方式）**：
@@ -67,6 +69,9 @@
 ## 三、 工程目录结构
 
 ```text
+├── docs/
+│   ├── README.md             # 项目工程文档索引与打包速查
+│   └── build-and-packaging.md # Windows (.exe) 与 Ubuntu (.deb / .AppImage) 构建打包完整指南
 ├── electron/
 │   ├── main.cjs              # Electron 跨平台主进程（原子化存储、自动备份、原生文件对话框、Wayland适配）
 │   └── preload.cjs           # 安全隔离 IPC 桥接层
