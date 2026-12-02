@@ -58,10 +58,23 @@ export interface SaveResult {
   path: string;
 }
 
+/** UpdateCheckResult describes the latest GitHub release compared against the running version. */
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseName?: string;
+  releaseNotes?: string;
+  releaseUrl?: string;
+  publishedAt?: string;
+}
+
 // ---- Services ----
 
 /** DMplanAPI exposes typed IPC methods bound via mygo.Bind. */
 export const DMplanAPI = {
+  /** CheckForUpdates queries GitHub Releases for the latest published version of DMplan. */
+  checkForUpdates: bind<[], UpdateCheckResult>("DMplanAPI.CheckForUpdates", () => []),
   /** ExportFile opens a native save dialog and writes UTF-8 content to the chosen file. */
   exportFile: bind<[ExportFileOptions], ExportFileResult>("DMplanAPI.ExportFile", (opts: ExportFileOptions) => [opts]),
   /** GetPlatformInfo returns host platform, architecture, data paths, and version metadata. */
@@ -72,6 +85,8 @@ export const DMplanAPI = {
   loadDatabase: bind<[], string | null>("DMplanAPI.LoadDatabase", () => []),
   /** OpenDataFolder ensures the userData directory exists and opens it in the OS file manager. */
   openDataFolder: bind<[], string>("DMplanAPI.OpenDataFolder", () => []),
+  /** OpenExternalURL validates an http/https URL and opens it in the user's default system browser. */
+  openExternalURL: bind<[string], void>("DMplanAPI.OpenExternalURL", (rawURL: string) => [rawURL]),
   /** SaveDatabase validates and atomically persists the JSON database string. */
   saveDatabase: bind<[string], SaveResult>("DMplanAPI.SaveDatabase", (jsonString: string) => [jsonString]),
 } as const;

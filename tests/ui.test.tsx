@@ -808,6 +808,15 @@ describe('DMplan End-to-End UI Integration', () => {
     await act(async () => {
       clearBtn!.click();
     });
+    // Clicking clear now opens a confirmation dialog instead of wiping immediately
+    expect(document.body.textContent).toContain('确认清空为纯净空白工作区？');
+    const confirmClearBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('确认清空全部数据')
+    );
+    expect(confirmClearBtn).toBeTruthy();
+    await act(async () => {
+      confirmClearBtn!.click();
+    });
 
     await clickNav('制卡与导入');
     expect(container.textContent).not.toContain('编辑现有卡片');
@@ -872,5 +881,133 @@ describe('DMplan End-to-End UI Integration', () => {
     });
     const saved = JSON.parse(window.localStorage.getItem('dmplan_database_v1') || '{}');
     expect(saved.settings?.theme).toBe('dark');
+  });
+
+  it('opens Check-in Calendar from streak badge with checked-in days marked, supports hiding Tutorial in sidebar, confirms before clearing data, and pops up GitHub Release update reminder', async () => {
+    window.dmplanAPI = {
+      getPlatformInfo: async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan',
+        storeFilePath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan\\dmplan-store.json',
+        appVersion: '1.0.2',
+        isElectron: false,
+      }),
+      loadDatabase: async () => null,
+      saveDatabase: async () => ({ ok: true, path: 'dmplan-store.json' }),
+      openDataFolder: async () => 'C:\\Users\\Test\\AppData\\Roaming\\DMplan',
+      exportFile: async () => ({ canceled: true }),
+      importFile: async () => ({ canceled: true, files: [] }),
+      checkForUpdates: async () => ({
+        currentVersion: '1.0.2',
+        latestVersion: '1.2.0',
+        hasUpdate: true,
+        releaseName: 'DMplan v1.2.0 正式版',
+        releaseNotes: '- 新增打卡日历与动态使用教程',
+        releaseUrl: 'https://github.com/dmouD/DMplan/releases/tag/v1.2.0',
+      }),
+      openExternalURL: async () => {},
+    };
+
+    try {
+      await act(async () => {
+        root.render(<App />);
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 60));
+      });
+
+      // 1. GitHub Release update notification dialog pops up automatically on newer version
+      expect(document.body.textContent).toContain('GitHub Release 更新提醒');
+      expect(document.body.textContent).toContain('v1.0.2 → v1.2.0');
+      expect(document.body.textContent).toContain('DMplan v1.2.0 正式版');
+
+      const remindLaterBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('稍后提醒')
+      );
+      expect(remindLaterBtn).toBeTruthy();
+      await act(async () => {
+        remindLaterBtn!.click();
+      });
+
+      // 2. Load demo data via Settings so review logs exist, verify version card & cancelable clear confirmation
+      const settingsNav = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes('数据与设置'));
+      await act(async () => {
+        settingsNav!.click();
+      });
+
+      expect(container.textContent).toContain('当前版本 v1.0.2');
+
+      const seedBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('加载演示示例知识库')
+      );
+      await act(async () => {
+        seedBtn!.click();
+      });
+
+      // Clicking clear opens confirmation dialog; clicking "取消" keeps cards intact!
+      const clearBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('清空为纯净空白工作区')
+      );
+      await act(async () => {
+        clearBtn!.click();
+      });
+      expect(document.body.textContent).toContain('确认清空为纯净空白工作区？');
+      const cancelClearBtn = Array.from(document.body.querySelectorAll('button')).find(
+        (b) => b.textContent?.trim() === '取消'
+      );
+      expect(cancelClearBtn).toBeTruthy();
+      await act(async () => {
+        cancelClearBtn!.click();
+      });
+      // Cards remain untouched after canceling
+      const decksBadgeNav = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes('知识牌组'));
+      expect(decksBadgeNav?.textContent).not.toContain('知识牌组0');
+
+      // 3. Tutorial nav exists in sidebar, opens animated tutorial, and can be hidden from Settings
+      const tutorialNav = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes('使用教程'));
+      expect(tutorialNav).toBeTruthy();
+      await act(async () => {
+        tutorialNav!.click();
+      });
+      expect(container.textContent).toContain('3 分钟上手 DMplan 抗遗忘学习与渐进精读闭环');
+      expect(container.textContent).toContain('实时动画预览');
+
+      // Hide tutorial in Settings
+      await act(async () => {
+        settingsNav!.click();
+      });
+      const hideTutorialSwitch = container.querySelector<HTMLButtonElement>(
+        '#setting-hide-tutorial'
+      );
+      expect(hideTutorialSwitch).toBeTruthy();
+      await act(async () => {
+        hideTutorialSwitch!.click();
+      });
+      const tutorialNavAfterHide = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes('使用教程'));
+      expect(tutorialNavAfterHide).toBeUndefined();
+
+      // 4. Clicking bottom "连续坚持 X 天" button opens Check-in Calendar with marked checked-in days
+      const streakBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="sidebar-streak-btn"]'
+      );
+      expect(streakBtn).toBeTruthy();
+      await act(async () => {
+        streakBtn!.click();
+      });
+      expect(container.textContent).toContain('学习打卡日历');
+      const checkedCells = container.querySelectorAll('[data-checked-in="true"]');
+      expect(checkedCells.length).toBeGreaterThan(0);
+    } finally {
+      delete window.dmplanAPI;
+    }
   });
 });

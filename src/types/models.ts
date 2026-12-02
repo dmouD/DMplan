@@ -152,6 +152,9 @@ export interface AppSettings {
   focusDurationMinutes: number;
   showKeyboardHints: boolean;
   vacationPostponeDays: number;
+  hideTutorialInSidebar?: boolean;
+  autoCheckUpdates?: boolean;
+  skippedUpdateVersion?: string;
 }
 
 export interface DMplanDatabase {
@@ -214,6 +217,16 @@ export interface ImportFileResult {
   files: ImportedFile[];
 }
 
+export interface UpdateCheckResult {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseName?: string;
+  releaseNotes?: string;
+  releaseUrl?: string;
+  publishedAt?: string;
+}
+
 export interface DMplanDesktopAPI {
   getPlatformInfo: () => Promise<PlatformInfo>;
   loadDatabase: () => Promise<string | null>;
@@ -221,6 +234,8 @@ export interface DMplanDesktopAPI {
   openDataFolder: () => Promise<string>;
   exportFile: (options: ExportFileOptions) => Promise<ExportFileResult>;
   importFile: (options?: ImportFileOptions | null) => Promise<ImportFileResult>;
+  checkForUpdates?: () => Promise<UpdateCheckResult>;
+  openExternalURL?: (url: string) => Promise<void>;
 }
 
 declare global {

@@ -1,6 +1,6 @@
 import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { BookOpen, Play, Plus, Upload } from 'lucide-react';
+import { BookOpen, ExternalLink, Play, Plus, Sparkles, Upload } from 'lucide-react';
 import {
   AppSettings,
   Deck,
@@ -12,6 +12,7 @@ import {
   ReviewLogEntry,
   StudyCard,
   StudySessionMode,
+  UpdateCheckResult,
 } from './types/models';
 import {
   createInitialFSRSState,
@@ -35,9 +36,13 @@ import {
   validateImportedDatabase,
 } from './core/importer';
 import {
+  checkAppUpdate,
+  DEFAULT_APP_VERSION,
   fetchPlatformInfo,
   getDesktopAPI,
+  GITHUB_RELEASES_URL,
   loadDMplanDatabaseWithStatus,
+  openExternalLink,
   saveDMplanDatabase,
 } from './core/storage';
 import { createEmptyDatabase, createSeedDatabase } from './core/seedData';
@@ -49,8 +54,19 @@ import { ReaderStudio } from './components/ReaderStudio';
 import { CardEditorStudio } from './components/CardEditorStudio';
 import { StatsView } from './components/StatsView';
 import { PlannerFocusView } from './components/PlannerFocusView';
+import { CheckInCalendarView } from './components/CheckInCalendarView';
+import { TutorialView } from './components/TutorialView';
 import { SettingsDataView } from './components/SettingsDataView';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Separator } from '@/components/ui/separator';
 import { TooltipProvider } from '@/components/ui/tooltip';
 
@@ -73,6 +89,8 @@ const TAB_TITLES: Record<NavTab, string> = {
   editor: '富文本制卡与批量导入',
   stats: '记忆曲线与学习统计看板',
   planner: '日程规划与番茄专注',
+  tutorial: '交互式动态使用教程',
+  calendar: '学习坚持打卡日历',
   settings: '跨平台存储与偏好设置',
 };
 
@@ -95,8 +113,10 @@ export const App: React.FC = () => {
 
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
+  const [updateDialogInfo, setUpdateDialogInfo] = useState<UpdateCheckResult | null>(null);
   const scrollBodyRef = useRef<HTMLElement | null>(null);
   const themeSwitchCleanupRef = useRef<number | null>(null);
+  const autoCheckedUpdateRef = useRef<boolean>(false);
   const dbRef = useRef<DMplanDatabase | null>(null);
   const skipAutoSaveDbRef = useRef<DMplanDatabase | null>(null);
   const pendingSaveTimerRef = useRef<number | null>(null);
@@ -143,12 +163,38 @@ export const App: React.FC = () => {
         if (warning) {
           showToast(warning);
         }
+
+        if (!autoCheckedUpdateRef.current && loadedDb.settings.autoCheckUpdates !== false) {
+          autoCheckedUpdateRef.current = true;
+          checkAppUpdate(pInfo.appVersion || DEFAULT_APP_VERSION)
+            .then((res) => {
+              if (!mounted) return;
+              if (
+                res.hasUpdate &&
+                res.latestVersion &&
+                res.latestVersion !== loadedDb.settings.skippedUpdateVersion
+              ) {
+                setUpdateDialogInfo(res);
+              }
+            })
+            .catch(() => {
+              // Silent in offline / restricted network environments
+            });
+        }
       }
     );
     return () => {
       mounted = false;
     };
   }, [showToast]);
+
+  const handleManualCheckUpdate = useCallback(async (): Promise<UpdateCheckResult> => {
+    const res = await checkAppUpdate(platformInfo?.appVersion || DEFAULT_APP_VERSION);
+    if (res.hasUpdate) {
+      setUpdateDialogInfo(res);
+    }
+    return res;
+  }, [platformInfo?.appVersion]);
 
   const applyThemeSmoothly = useCallback((nextTheme: 'light' | 'dark') => {
     const root = document.documentElement;
@@ -597,6 +643,7 @@ export const App: React.FC = () => {
               db={db}
               streak={streak}
               onStartSession={handleStartSession}
+              onOpenCalendar={() => setActiveTab('calendar')}
               onOpenReaderDoc={(docId) => {
                 if (docId) setReaderDocId(docId);
                 setActiveTab('reader');
@@ -1086,11 +1133,28 @@ export const App: React.FC = () => {
             />
           )}
 
+          {activeTab === 'calendar' && (
+            <CheckInCalendarView
+              db={db}
+              streak={streak}
+              onStartStudy={() => handleStartSession(selectedDeckId, 'smart')}
+            />
+          )}
+
+          {activeTab === 'tutorial' && (
+            <TutorialView
+              onNavigate={setActiveTab}
+              onStartStudy={() => handleStartSession(selectedDeckId, 'smart')}
+            />
+          )}
+
           {activeTab === 'settings' && (
             <SettingsDataView
               db={db}
               theme={theme}
               platformInfo={platformInfo}
+              onOpenTutorial={() => setActiveTab('tutorial')}
+              onManualCheckUpdate={handleManualCheckUpdate}
               onNotifyError={showToast}
               onUpdateSettings={(patch: Partial<AppSettings>) => {
                 if (patch.theme && Object.keys(patch).length === 1) {
@@ -1230,6 +1294,89 @@ export const App: React.FC = () => {
           <span>{toast.message}</span>
         </div>
       )}
+
+      {/* Automatic & Manual GitHub Release Update Notification Dialog */}
+      <Dialog
+        open={Boolean(updateDialogInfo)}
+        onOpenChange={(open) => {
+          if (!open) setUpdateDialogInfo(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-[500px]">
+          <DialogHeader>
+            <div className="flex items-center gap-2">
+              <Badge variant="soft" className="gap-1">
+                <Sparkles className="size-3.5" />
+                <span>GitHub Release 更新提醒</span>
+              </Badge>
+              {updateDialogInfo && (
+                <Badge variant="outline" className="font-mono text-xs tabular-nums">
+                  v{updateDialogInfo.currentVersion} → v{updateDialogInfo.latestVersion}
+                </Badge>
+              )}
+            </div>
+            <DialogTitle className="pt-1 text-lg font-extrabold">
+              发现新版本 {updateDialogInfo?.releaseName || `v${updateDialogInfo?.latestVersion}`}
+            </DialogTitle>
+            <DialogDescription>
+              DMplan 在 GitHub 发布了新的正式版安装包，前往下载安装即可获得最新功能与性能优化（本地学习数据将完整保留）。
+            </DialogDescription>
+          </DialogHeader>
+
+          {updateDialogInfo?.releaseNotes && (
+            <div className="max-h-48 overflow-y-auto rounded-xl border bg-subtle p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground/90">
+              {updateDialogInfo.releaseNotes}
+            </div>
+          )}
+
+          <DialogFooter className="mt-1 flex-wrap gap-2 sm:justify-between">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                if (updateDialogInfo?.latestVersion) {
+                  setDb((prev) =>
+                    prev
+                      ? {
+                          ...prev,
+                          settings: {
+                            ...prev.settings,
+                            skippedUpdateVersion: updateDialogInfo.latestVersion,
+                          },
+                        }
+                      : prev
+                  );
+                }
+                setUpdateDialogInfo(null);
+              }}
+            >
+              忽略此版本
+            </Button>
+
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setUpdateDialogInfo(null)}
+              >
+                稍后提醒
+              </Button>
+              <Button
+                type="button"
+                onClick={() => {
+                  const targetUrl = updateDialogInfo?.releaseUrl || GITHUB_RELEASES_URL;
+                  setUpdateDialogInfo(null);
+                  openExternalLink(targetUrl);
+                }}
+              >
+                <ExternalLink className="size-4" />
+                <span>前往 GitHub 下载更新</span>
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
     </TooltipProvider>
   );

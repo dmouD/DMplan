@@ -3,6 +3,8 @@ import {
   BarChart3,
   BookOpen,
   CalendarCheck2,
+  CalendarDays,
+  Compass,
   FolderTree,
   Flame,
   Layers,
@@ -25,6 +27,8 @@ export type NavTab =
   | 'editor'
   | 'stats'
   | 'planner'
+  | 'tutorial'
+  | 'calendar'
   | 'settings';
 
 interface SidebarProps {
@@ -81,7 +85,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const measure = () => {
       const nav = navRef.current;
       const activeBtn = nav?.querySelector<HTMLElement>(`[data-nav-id="${activeTab}"]`);
-      if (!nav || !activeBtn) return;
+      if (!nav || !activeBtn) {
+        setIndicator((prev) =>
+          prev.top === 0 && prev.height === 0 ? prev : { top: 0, height: 0 }
+        );
+        return;
+      }
       setIndicator((prev) =>
         prev.top === activeBtn.offsetTop && prev.height === activeBtn.offsetHeight
           ? prev
@@ -91,7 +100,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     measure();
     window.addEventListener('resize', measure);
     return () => window.removeEventListener('resize', measure);
-  }, [activeTab]);
+  }, [activeTab, db.settings.hideTutorialInSidebar]);
 
   const navItems: {
     id: NavTab;
@@ -135,6 +144,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
       icon: <CalendarCheck2 className="size-[17px]" />,
       badge: db.tasks.filter((t) => !t.completed).length || undefined,
     },
+    ...(!db.settings.hideTutorialInSidebar
+      ? [
+          {
+            id: 'tutorial' as NavTab,
+            label: '使用教程',
+            icon: <Compass className="size-[17px]" />,
+          },
+        ]
+      : []),
     {
       id: 'settings',
       label: '数据与设置',
@@ -256,13 +274,27 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       <div className="mt-auto border-t border-sidebar-border pt-3">
-        <div className="flex items-center justify-between rounded-lg border bg-subtle px-3 py-2.5 text-[12.5px]">
+        <button
+          type="button"
+          data-testid="sidebar-streak-btn"
+          onClick={() => onSelectTab('calendar')}
+          title="点击查看学习打卡日历"
+          className={cn(
+            'group flex w-full items-center justify-between rounded-lg border px-3 py-2.5 text-left text-[12.5px] transition-all duration-150 outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring active:scale-[0.98]',
+            activeTab === 'calendar'
+              ? 'border-primary/50 bg-primary/12 text-brand-ink shadow-xs'
+              : 'bg-subtle hover:border-primary/35 hover:bg-sidebar-accent'
+          )}
+        >
           <span className="flex items-center gap-1.5 font-semibold text-foreground">
-            <Flame className="size-4 text-amber-500" />
-            连续坚持 {streak.currentStreak} 天
+            <Flame className="size-4 text-amber-500 transition-transform duration-200 group-hover:scale-110" />
+            <span>连续坚持 {streak.currentStreak} 天</span>
           </span>
-          <span className="text-xs text-muted-foreground">今日 {streak.todayCards} 卡</span>
-        </div>
+          <span className="flex items-center gap-1 text-xs text-muted-foreground">
+            <span>今日 {streak.todayCards} 卡</span>
+            <CalendarDays className="size-3.5 text-primary/80" />
+          </span>
+        </button>
       </div>
     </aside>
   );

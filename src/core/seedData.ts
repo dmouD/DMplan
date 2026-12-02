@@ -70,6 +70,9 @@ export function createEmptyDatabase(): DMplanDatabase {
       focusDurationMinutes: 25,
       showKeyboardHints: true,
       vacationPostponeDays: 0,
+      hideTutorialInSidebar: false,
+      autoCheckUpdates: true,
+      skippedUpdateVersion: '',
     },
   };
 }
@@ -740,6 +743,9 @@ if (auto parent = weak_parent_.lock()) {
       focusDurationMinutes: 25,
       showKeyboardHints: true,
       vacationPostponeDays: 0,
+      hideTutorialInSidebar: false,
+      autoCheckUpdates: true,
+      skippedUpdateVersion: '',
     },
   };
 }
