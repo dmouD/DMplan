@@ -1030,7 +1030,7 @@ describe('DMplan End-to-End UI Integration', () => {
       expect(checkedBadge).toBeTruthy();
       expect(checkedBadge!.className).toContain('whitespace-nowrap');
 
-      // 5. Clicking top-left brand emblem opens dynamic starfield About page with developer & version
+      // 5. Clicking top-left brand emblem opens full-viewport dynamic starfield About page with developer & version
       const brandAboutBtn = container.querySelector<HTMLButtonElement>(
         '[data-testid="brand-about-btn"]'
       );
@@ -1038,10 +1038,22 @@ describe('DMplan End-to-End UI Integration', () => {
       await act(async () => {
         brandAboutBtn!.click();
       });
-      expect(container.querySelector('[data-testid="about-starfield-view"]')).toBeTruthy();
+      const aboutOverlay = container.querySelector<HTMLElement>('[data-testid="about-starfield-view"]');
+      expect(aboutOverlay).toBeTruthy();
+      expect(aboutOverlay!.className).toContain('fixed');
+      expect(aboutOverlay!.className).toContain('inset-0');
       expect(container.querySelector('[data-testid="starfield-canvas"]')).toBeTruthy();
       expect(container.textContent).toContain('dmouD');
       expect(container.textContent).toContain('v1.0.2');
+
+      // Clicking floating top-left back button closes the full-viewport About page and restores previous tab
+      const aboutBackBtn = container.querySelector<HTMLButtonElement>('[data-testid="about-back-btn"]');
+      expect(aboutBackBtn).toBeTruthy();
+      await act(async () => {
+        aboutBackBtn!.click();
+      });
+      expect(container.querySelector('[data-testid="about-starfield-view"]')).toBeNull();
+      expect(container.textContent).toContain('学习打卡日历');
 
       // 6. Card editor cloze option displays clean "填空挖空题" without syntax suffix
       const editorNav = Array.from(

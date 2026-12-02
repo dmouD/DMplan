@@ -100,6 +100,7 @@ export const App: React.FC = () => {
   const [db, setDb] = useState<DMplanDatabase | null>(null);
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('today');
+  const [lastWorkspaceTab, setLastWorkspaceTab] = useState<NavTab>('today');
   const [selectedDeckId, setSelectedDeckId] = useState<string | null>(null);
   const [readerDocId, setReaderDocId] = useState<string | null>(null);
   const [editingCard, setEditingCard] = useState<StudyCard | null>(null);
@@ -130,6 +131,13 @@ export const App: React.FC = () => {
     window.setTimeout(() => {
       setToast((cur) => (cur && cur.id === id ? null : cur));
     }, 2850);
+  }, []);
+
+  const handleSelectTab = useCallback((tab: NavTab) => {
+    if (tab !== 'about') {
+      setLastWorkspaceTab(tab);
+    }
+    setActiveTab(tab);
   }, []);
 
   const flushPendingSave = useCallback(() => {
@@ -573,7 +581,7 @@ export const App: React.FC = () => {
         activeTab={activeTab}
         selectedDeckId={selectedDeckId}
         streak={streak}
-        onSelectTab={setActiveTab}
+        onSelectTab={handleSelectTab}
         onSelectDeck={setSelectedDeckId}
         onToggleTheme={() =>
           applyThemeSmoothly(theme === 'dark' ? 'light' : 'dark')
@@ -1145,15 +1153,8 @@ export const App: React.FC = () => {
 
           {activeTab === 'tutorial' && (
             <TutorialView
-              onNavigate={setActiveTab}
+              onNavigate={handleSelectTab}
               onStartStudy={() => handleStartSession(selectedDeckId, 'smart')}
-            />
-          )}
-
-          {activeTab === 'about' && (
-            <AboutStarfieldView
-              platformInfo={platformInfo}
-              onBackToToday={() => setActiveTab('today')}
             />
           )}
 
@@ -1230,6 +1231,14 @@ export const App: React.FC = () => {
           </div>
         </main>
       </div>
+
+      {/* Full-Viewport Starfield About & Developer Showcase Overlay */}
+      {activeTab === 'about' && (
+        <AboutStarfieldView
+          platformInfo={platformInfo}
+          onBackToToday={() => setActiveTab(lastWorkspaceTab)}
+        />
+      )}
 
       {/* Immersive Full-Screen Study & README Reader Overlay ("开始后...") */}
       {activeSession && (
