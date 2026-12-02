@@ -158,7 +158,7 @@ describe('DMplan End-to-End UI Integration', () => {
         arch: 'x64',
         userDataPath: 'C:\\DMplan',
         storeFilePath: 'C:\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.2',
+        appVersion: '1.0.3',
         isElectron: false,
       })),
       loadDatabase: vi.fn(async () => JSON.stringify(seeded)),
@@ -217,7 +217,7 @@ describe('DMplan End-to-End UI Integration', () => {
         arch: 'x64',
         userDataPath: 'C:\\DMplan',
         storeFilePath: 'C:\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.2',
+        appVersion: '1.0.3',
         isElectron: false,
       })),
       loadDatabase: vi.fn(async () => null),
@@ -464,7 +464,7 @@ describe('DMplan End-to-End UI Integration', () => {
         arch: 'x64',
         userDataPath: 'C:\\DMplan',
         storeFilePath: 'C:\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.2',
+        appVersion: '1.0.3',
         isElectron: false,
       })),
       loadDatabase: vi.fn(async () => null),
@@ -702,7 +702,7 @@ describe('DMplan End-to-End UI Integration', () => {
         arch: 'x64',
         userDataPath: 'C:\\DMplan',
         storeFilePath: 'C:\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.2',
+        appVersion: '1.0.3',
         isElectron: false,
       })),
       loadDatabase: vi.fn(async () => JSON.stringify(seeded)),
@@ -891,7 +891,7 @@ describe('DMplan End-to-End UI Integration', () => {
         arch: 'x64',
         userDataPath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan',
         storeFilePath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.2',
+        appVersion: '1.0.3',
         isElectron: false,
       }),
       loadDatabase: async () => null,
@@ -900,7 +900,7 @@ describe('DMplan End-to-End UI Integration', () => {
       exportFile: async () => ({ canceled: true }),
       importFile: async () => ({ canceled: true, files: [] }),
       checkForUpdates: async () => ({
-        currentVersion: '1.0.2',
+        currentVersion: '1.0.3',
         latestVersion: '1.2.0',
         hasUpdate: true,
         releaseName: 'DMplan v1.2.0 正式版',
@@ -922,7 +922,7 @@ describe('DMplan End-to-End UI Integration', () => {
 
       // 1. GitHub Release update notification dialog pops up automatically on newer version
       expect(document.body.textContent).toContain('GitHub Release 更新提醒');
-      expect(document.body.textContent).toContain('v1.0.2 → v1.2.0');
+      expect(document.body.textContent).toContain('v1.0.3 → v1.2.0');
       expect(document.body.textContent).toContain('DMplan v1.2.0 正式版');
 
       const remindLaterBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
@@ -941,7 +941,7 @@ describe('DMplan End-to-End UI Integration', () => {
         settingsNav!.click();
       });
 
-      expect(container.textContent).toContain('当前版本 v1.0.2');
+      expect(container.textContent).toContain('当前版本 v1.0.3');
 
       const seedBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('加载演示示例知识库')
@@ -1076,7 +1076,7 @@ describe('DMplan End-to-End UI Integration', () => {
       expect(aboutOverlay!.className).toContain('inset-0');
       expect(container.querySelector('[data-testid="starfield-canvas"]')).toBeTruthy();
       expect(container.textContent).toContain('dmouD');
-      expect(container.textContent).toContain('v1.0.2');
+      expect(container.textContent).toContain('v1.0.3');
 
       // Clicking floating top-left back button closes the full-viewport About page and restores previous tab
       const aboutBackBtn = container.querySelector<HTMLButtonElement>('[data-testid="about-back-btn"]');

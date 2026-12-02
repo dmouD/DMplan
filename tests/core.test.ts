@@ -294,7 +294,7 @@ describe('Storage & MyGo Desktop Bridge', () => {
 
     const info = await fetchPlatformInfo();
     expect(info.isElectron).toBe(false);
-    expect(info.appVersion).toBe('1.0.2');
+    expect(info.appVersion).toBe('1.0.3');
     expect(info.storeFilePath).toBe('dmplan_database_v1');
 
     const firstDb = await loadDMplanDatabase();
@@ -320,7 +320,7 @@ describe('Storage & MyGo Desktop Bridge', () => {
             arch: 'x64',
             userDataPath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan',
             storeFilePath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan\\dmplan-store.json',
-            appVersion: '1.0.2',
+            appVersion: '1.0.3',
             isElectron: false,
           };
         case 'DMplanAPI.LoadDatabase':
@@ -354,7 +354,7 @@ describe('Storage & MyGo Desktop Bridge', () => {
 
     const info = await fetchPlatformInfo();
     expect(info.isElectron).toBe(false);
-    expect(info.appVersion).toBe('1.0.2');
+    expect(info.appVersion).toBe('1.0.3');
     expect(callWith).toHaveBeenCalledWith('DMplanAPI.GetPlatformInfo', [], undefined);
 
     // Null LoadDatabase triggers empty workspace creation + auto-save via MyGo IPC (not localStorage)
@@ -413,7 +413,7 @@ describe('Storage & MyGo Desktop Bridge', () => {
         arch: 'x64',
         userDataPath: '/tmp/dmplan',
         storeFilePath: '/tmp/dmplan/dmplan-store.json',
-        appVersion: '1.0.2',
+        appVersion: '1.0.3',
         isElectron: false,
       })),
       loadDatabase: vi.fn(async () => null),

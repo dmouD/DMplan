@@ -1,7 +1,7 @@
 {
   "name": "dmplan",
   "productName": "DMplan",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "DMplan — Cross-platform Spaced Repetition, Incremental Reading & Study Planner for Windows and Ubuntu",
   "author": "DMplan Studio",
   "license": "MIT",

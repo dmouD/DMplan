@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	defaultAppVersion    = "1.0.2"
+	defaultAppVersion    = "1.0.3"
 	defaultReleaseAPIURL = "https://api.github.com/repos/dmouD/DMplan/releases/latest"
 	defaultReleasesURL   = "https://github.com/dmouD/DMplan/releases"
 )
