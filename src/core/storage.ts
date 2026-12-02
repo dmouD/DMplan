@@ -339,7 +339,18 @@ export async function openExternalLink(url: string): Promise<void> {
     await desktopAPI.openExternalURL(target);
     return;
   }
-  if (typeof window !== 'undefined' && typeof window.open === 'function') {
-    window.open(target, '_blank', 'noopener,noreferrer');
+  if (typeof window === 'undefined') return;
+  if (/^https?:\/\//i.test(target)) {
+    if (typeof window.open === 'function') {
+      window.open(target, '_blank', 'noopener,noreferrer');
+    }
+    return;
   }
+  // Custom local Agent deep-link schemes (codex://, cursor://, claude://, etc.)
+  const a = document.createElement('a');
+  a.href = target;
+  a.rel = 'noopener noreferrer';
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
 }

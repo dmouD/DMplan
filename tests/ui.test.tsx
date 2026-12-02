@@ -884,6 +884,7 @@ describe('DMplan End-to-End UI Integration', () => {
   });
 
   it('opens Check-in Calendar from streak badge with checked-in days marked, supports hiding Tutorial in sidebar, confirms before clearing data, and pops up GitHub Release update reminder', async () => {
+    const openedUrls: string[] = [];
     window.dmplanAPI = {
       getPlatformInfo: async () => ({
         platform: 'win32',
@@ -906,7 +907,9 @@ describe('DMplan End-to-End UI Integration', () => {
         releaseNotes: '- 新增打卡日历与动态使用教程',
         releaseUrl: 'https://github.com/dmouD/DMplan/releases/tag/v1.2.0',
       }),
-      openExternalURL: async () => {},
+      openExternalURL: async (u: string) => {
+        openedUrls.push(u);
+      },
     };
 
     try {
@@ -1068,6 +1071,62 @@ describe('DMplan End-to-End UI Integration', () => {
       );
       expect(clozeOption).toBeTruthy();
       expect(clozeOption!.textContent?.trim()).toBe('填空挖空题');
+
+      // 7. Agent Quick-Organize sub-tab in CardEditorStudio launches local Agent deep links & Web AI chats
+      const agentSubTab = container.querySelector<HTMLButtonElement>(
+        '[data-testid="editor-subtab-agent"]'
+      );
+      expect(agentSubTab).toBeTruthy();
+      await act(async () => {
+        agentSubTab!.click();
+      });
+      expect(container.querySelector('[data-testid="agent-organize-panel"]')).toBeTruthy();
+      expect(container.querySelectorAll('[data-agent-target]').length).toBe(8);
+
+      const cursorBtn = container.querySelector<HTMLButtonElement>(
+        '[data-agent-target="cursor"]'
+      );
+      expect(cursorBtn).toBeTruthy();
+      await act(async () => {
+        cursorBtn!.click();
+      });
+      expect(
+        openedUrls.some(
+          (u) =>
+            u.startsWith('cursor://anysphere.cursor-deeplink/prompt?text=') &&
+            u.includes('dmplan-card-maker')
+        )
+      ).toBe(true);
+
+      const webAiTab = container.querySelector<HTMLButtonElement>(
+        '[data-ai-launcher-tab="web"]'
+      );
+      expect(webAiTab).toBeTruthy();
+      await act(async () => {
+        webAiTab!.click();
+      });
+      expect(container.querySelectorAll('[data-agent-target]').length).toBe(4);
+      const deepseekBtn = container.querySelector<HTMLButtonElement>(
+        '[data-agent-target="deepseek"]'
+      );
+      expect(deepseekBtn).toBeTruthy();
+      await act(async () => {
+        deepseekBtn!.click();
+      });
+      expect(
+        openedUrls.some((u) => u.startsWith('https://chat.deepseek.com/?q='))
+      ).toBe(true);
+
+      // Loading built-in sample pack switches to Batch Import with parsed preview
+      const loadSampleBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="agent-load-sample-btn"]'
+      );
+      expect(loadSampleBtn).toBeTruthy();
+      await act(async () => {
+        loadSampleBtn!.click();
+      });
+      expect(container.textContent).toContain('强化学习核心定理速查');
+      expect(container.textContent).toContain('10 张记忆卡片');
     } finally {
       delete window.dmplanAPI;
     }

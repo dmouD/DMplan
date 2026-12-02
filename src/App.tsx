@@ -105,7 +105,7 @@ export const App: React.FC = () => {
   const [readerDocId, setReaderDocId] = useState<string | null>(null);
   const [editingCard, setEditingCard] = useState<StudyCard | null>(null);
   const [editorDefaultDeckId, setEditorDefaultDeckId] = useState<string | null>(null);
-  const [editorSubTab, setEditorSubTab] = useState<'create' | 'import'>('create');
+  const [editorSubTab, setEditorSubTab] = useState<'create' | 'import' | 'agent'>('create');
 
   // Active Study Session
   const [activeSession, setActiveSession] = useState<{

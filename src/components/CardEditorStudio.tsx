@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Bot,
   Brackets,
   Check,
   Code2,
@@ -25,6 +26,7 @@ import {
   parseMarkdownToStudyPack,
 } from '../core/importer';
 import { getDesktopAPI, hasDesktopAPI } from '../core/storage';
+import { AgentOrganizePanel } from './AgentOrganizePanel';
 import { RichContent } from './RichContent';
 import { cn } from '@/lib/utils';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -56,7 +58,7 @@ interface CardEditorStudioProps {
   db: DMplanDatabase;
   editingCard: StudyCard | null;
   defaultDeckId?: string | null;
-  initialSubTab?: 'create' | 'import';
+  initialSubTab?: 'create' | 'import' | 'agent';
   onSaveCard: (card: StudyCard, isEdit: boolean) => void;
   onCancelEdit: () => void;
   onImportMarkdownPack: (doc: ReadingDocument, cards: StudyCard[]) => void;
@@ -75,7 +77,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
   onImportBatchCards,
   onNotifyError,
 }) => {
-  const [subTab, setSubTab] = useState<'create' | 'import'>(initialSubTab);
+  const [subTab, setSubTab] = useState<'create' | 'import' | 'agent'>(initialSubTab);
   const [inlineError, setInlineError] = useState<string | null>(null);
 
   const reportError = (msg: string) => {
@@ -411,6 +413,22 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
             onClick={() => setSubTab('import')}
           >
             导入 README.md / Markdown 教程 / TSV 批量制卡
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            data-testid="editor-subtab-agent"
+            aria-pressed={subTab === 'agent'}
+            className={cn(
+              'h-auto min-h-8 gap-1.5 whitespace-normal text-muted-foreground',
+              subTab === 'agent' &&
+                'bg-background text-primary shadow-sm hover:bg-background'
+            )}
+            onClick={() => setSubTab('agent')}
+          >
+            <Bot className="size-3.5" />
+            <span>Agent 快速整理</span>
           </Button>
         </div>
 
@@ -829,6 +847,18 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
             </CardContent>
           </Card>
         </div>
+      ) : subTab === 'agent' ? (
+        <AgentOrganizePanel
+          onLoadSampleToImport={(sampleMd, fileName) => {
+            setImportMode('markdown');
+            setImportFileName(fileName);
+            setImportRawText(sampleMd);
+            setSubTab('import');
+            onNotifyError?.('已载入 Skill 示范 .md，点击「确认导入知识库」即可体验');
+          }}
+          onGoToImport={() => setSubTab('import')}
+          onNotify={onNotifyError}
+        />
       ) : (
         /* Batch README / Markdown / TSV Importer */
         <Card>
@@ -840,25 +870,35 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
               自动按二级/三级标题拆分精读章节，并智能提取长文精读卡与核心术语挖空闪卡。
             </CardDescription>
             <CardAction>
-              {hasDesktopAPI() ? (
-                <Button type="button" onClick={handleOpenSystemFile}>
-                  <FileUp />
-                  <span>选择本地文件 (.md / .csv / .tsv)</span>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setSubTab('agent')}
+                >
+                  <Bot className="size-4 text-primary" />
+                  <span>Agent 快速整理</span>
                 </Button>
-              ) : (
-                <Button asChild>
-                  <label className="cursor-pointer">
+                {hasDesktopAPI() ? (
+                  <Button type="button" onClick={handleOpenSystemFile}>
                     <FileUp />
                     <span>选择本地文件 (.md / .csv / .tsv)</span>
-                    <input
-                      type="file"
-                      accept=".md,.markdown,.txt,.csv,.tsv"
-                      hidden
-                      onChange={handleWebFilePick}
-                    />
-                  </label>
-                </Button>
-              )}
+                  </Button>
+                ) : (
+                  <Button asChild>
+                    <label className="cursor-pointer">
+                      <FileUp />
+                      <span>选择本地文件 (.md / .csv / .tsv)</span>
+                      <input
+                        type="file"
+                        accept=".md,.markdown,.txt,.csv,.tsv"
+                        hidden
+                        onChange={handleWebFilePick}
+                      />
+                    </label>
+                  </Button>
+                )}
+              </div>
             </CardAction>
           </CardHeader>
 
