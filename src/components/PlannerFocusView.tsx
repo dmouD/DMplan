@@ -1,16 +1,23 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  BookOpen,
   CalendarPlus,
   CheckCircle2,
   Circle,
   ClipboardList,
   Coffee,
+  Lock,
   Pause,
   Play,
   RotateCcw,
+  ShieldCheck,
+  Sparkles,
   Trash2,
+  Unlock,
 } from 'lucide-react';
 import { DMplanDatabase, PlanTask } from '../types/models';
+import { computeDeckStats } from '../core/analytics';
 import { toLocalDateKey } from '../core/fsrs';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -22,13 +29,23 @@ import {
   CardTitle,
 } from '@/components/ui/card';
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
   Empty,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
 } from '@/components/ui/empty';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 
 interface PlannerFocusViewProps {
@@ -43,6 +60,8 @@ interface PlannerFocusViewProps {
     note?: string;
   }) => void;
   onPostponeAllDue: (days: number) => void;
+  onFocusLockChange?: (locked: boolean) => void;
+  onStartDeckStudy?: (deckId: string) => void;
 }
 
 export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
@@ -52,6 +71,8 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
   onDeleteTask,
   onRecordFocusSession,
   onPostponeAllDue,
+  onFocusLockChange,
+  onStartDeckStudy,
 }) => {
   const todayKey = toLocalDateKey(new Date());
 
@@ -59,7 +80,7 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
   const [title, setTitle] = useState('');
   const [dueDate, setDueDate] = useState(todayKey);
   const [priority, setPriority] = useState<'high' | 'medium' | 'low'>('medium');
-  const [estimatedMinutes, setEstimatedMinutes] = useState(25);
+  const [estimatedMinutes] = useState(25);
   const [linkedDeckId, setLinkedDeckId] = useState('');
 
   // Pomodoro Timer state
@@ -68,10 +89,27 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
   );
   const [secondsLeft, setSecondsLeft] = useState(presetMinutes * 60);
   const [running, setRunning] = useState(false);
+  const [strictLock, setStrictLock] = useState(false);
+  const [abandonDialogOpen, setAbandonDialogOpen] = useState(false);
+  const [lastCompletedSummary, setLastCompletedSummary] = useState<{
+    minutes: number;
+    deckId?: string;
+    deckName?: string;
+  } | null>(null);
   const [focusDeckId, setFocusDeckId] = useState('');
   const [focusNote, setFocusNote] = useState('');
   const [postponeDays, setPostponeDays] = useState(1);
   const completedSessionRef = useRef(false);
+
+  const isStrictlyLocked = running && strictLock;
+
+  // Propagate strict focus lock to App shell so all navigation/shortcuts are hard-blocked
+  useEffect(() => {
+    onFocusLockChange?.(isStrictlyLocked);
+    return () => {
+      onFocusLockChange?.(false);
+    };
+  }, [isStrictlyLocked, onFocusLockChange]);
 
   useEffect(() => {
     if (!running) return;
@@ -81,6 +119,16 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
     return () => window.clearInterval(id);
   }, [running]);
 
+  const selectedFocusDeck = useMemo(
+    () => db.decks.find((d) => d.id === focusDeckId) ?? null,
+    [db.decks, focusDeckId]
+  );
+
+  const selectedFocusDeckStats = useMemo(() => {
+    if (!selectedFocusDeck) return null;
+    return computeDeckStats(db, selectedFocusDeck.id);
+  }, [db, selectedFocusDeck]);
+
   useEffect(() => {
     if (secondsLeft > 0) {
       completedSessionRef.current = false;
@@ -89,7 +137,13 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
     if (running && !completedSessionRef.current) {
       completedSessionRef.current = true;
       setRunning(false);
+      setAbandonDialogOpen(false);
       setSecondsLeft(presetMinutes * 60);
+      setLastCompletedSummary({
+        minutes: presetMinutes,
+        deckId: focusDeckId || undefined,
+        deckName: selectedFocusDeck?.name,
+      });
       onRecordFocusSession({
         minutes: presetMinutes,
         mode: 'pomodoro',
@@ -97,12 +151,27 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
         note: focusNote || `完成 ${presetMinutes} 分钟番茄专注`,
       });
     }
-  }, [running, secondsLeft, presetMinutes, focusDeckId, focusNote, onRecordFocusSession]);
+  }, [
+    running,
+    secondsLeft,
+    presetMinutes,
+    focusDeckId,
+    focusNote,
+    selectedFocusDeck?.name,
+    onRecordFocusSession,
+  ]);
 
   const selectPreset = (mins: number) => {
+    if (isStrictlyLocked) return;
     setRunning(false);
     setPresetMinutes(mins);
     setSecondsLeft(mins * 60);
+  };
+
+  const handleConfirmAbandon = () => {
+    setAbandonDialogOpen(false);
+    setRunning(false);
+    setSecondsLeft(presetMinutes * 60);
   };
 
   const handleCreateTask = (e: React.FormEvent) => {
@@ -118,6 +187,12 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
     });
     setTitle('');
   };
+
+  const totalSeconds = Math.max(1, presetMinutes * 60);
+  const progressRatio = Math.min(1, Math.max(0, (totalSeconds - secondsLeft) / totalSeconds));
+  const ringRadius = 112;
+  const ringCircumference = 2 * Math.PI * ringRadius;
+  const ringOffset = ringCircumference * (1 - progressRatio);
 
   const mm = String(Math.floor(secondsLeft / 60)).padStart(2, '0');
   const ss = String(secondsLeft % 60).padStart(2, '0');
@@ -247,7 +322,19 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
         <div className="flex flex-col gap-6">
           <Card className="hero-glow items-center text-center">
             <CardContent className="flex w-full flex-col items-center">
-              <Badge variant="soft">沉浸番茄专注钟</Badge>
+              <div className="flex items-center gap-2">
+                <Badge variant="soft">沉浸番茄专注钟</Badge>
+                {strictLock && (
+                  <Badge
+                    variant="outline"
+                    className="gap-1 border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                  >
+                    <Lock className="size-3" />
+                    <span>强制锁就绪</span>
+                  </Badge>
+                )}
+              </div>
+
               <div className="mt-4 mb-4 text-[54px] leading-none font-extrabold tracking-[0.03em] tabular-nums">
                 {mm}:{ss}
               </div>
@@ -261,6 +348,7 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                     className="rounded-full"
                     variant={presetMinutes === m ? 'default' : 'outline'}
                     aria-pressed={presetMinutes === m}
+                    disabled={isStrictlyLocked}
                     onClick={() => selectPreset(m)}
                   >
                     {m} 分钟
@@ -268,14 +356,15 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                 ))}
               </div>
 
-              <div className="mb-5 flex w-full flex-col gap-2 text-left">
+              <div className="mb-4 flex w-full flex-col gap-2 text-left">
                 <NativeSelect
                   className="select-field"
                   value={focusDeckId}
+                  disabled={isStrictlyLocked}
                   onChange={(e) => setFocusDeckId(e.target.value)}
                 >
                   <NativeSelectOption value="">
-                    选择本次专注关联的学科牌组（可选）
+                    选择本次专注关联的学科牌组（可选 · 用于打卡归类与快捷复习）
                   </NativeSelectOption>
                   {db.decks.map((d) => (
                     <NativeSelectOption key={d.id} value={d.id}>
@@ -283,23 +372,111 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                     </NativeSelectOption>
                   ))}
                 </NativeSelect>
+
+                {selectedFocusDeck && selectedFocusDeckStats && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/25 bg-primary/[0.06] px-3 py-2 text-xs">
+                    <span className="flex items-center gap-1.5 font-medium text-foreground">
+                      <BookOpen className="size-3.5 shrink-0 text-primary" />
+                      <span>
+                        已关联「<strong>{selectedFocusDeck.name}</strong>」· 待复习{' '}
+                        <strong className="tabular-nums">{selectedFocusDeckStats.dueCount}</strong> 张 · 完成后计入该牌组打卡
+                      </span>
+                    </span>
+                    {onStartDeckStudy && !isStrictlyLocked && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="h-6 px-2 text-primary hover:text-primary"
+                        onClick={() => onStartDeckStudy(selectedFocusDeck.id)}
+                      >
+                        <Play className="size-3" fill="currentColor" />
+                        <span>直接去刷该牌组</span>
+                      </Button>
+                    )}
+                  </div>
+                )}
+
                 <Input
                   className="input-field"
+                  disabled={isStrictlyLocked}
                   placeholder="专注目标备注（如：手推卡尔曼滤波增益公式）"
                   value={focusNote}
                   onChange={(e) => setFocusNote(e.target.value)}
                 />
               </div>
 
+              {/* Strict Focus Lock Switch */}
+              <div
+                className={cn(
+                  'mb-5 flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors',
+                  strictLock
+                    ? 'border-amber-500/45 bg-amber-500/[0.08]'
+                    : 'border-border bg-subtle/70'
+                )}
+              >
+                <div className="flex min-w-0 items-start gap-2.5">
+                  <div
+                    className={cn(
+                      'mt-0.5 grid size-7 shrink-0 place-items-center rounded-lg transition-colors',
+                      strictLock
+                        ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400'
+                        : 'bg-muted text-muted-foreground'
+                    )}
+                  >
+                    {strictLock ? <Lock className="size-3.5" /> : <Unlock className="size-3.5" />}
+                  </div>
+                  <div className="min-w-0">
+                    <Label
+                      htmlFor="pomodoro-strict-lock"
+                      className="cursor-pointer text-xs font-bold text-foreground"
+                    >
+                      开启强制专注锁
+                    </Label>
+                    <p className="mt-0.5 text-[11px] leading-snug text-muted-foreground">
+                      开启计时后全屏锁定当前界面，倒计时结束前禁止切换其他页面。
+                    </p>
+                  </div>
+                </div>
+                <Switch
+                  id="pomodoro-strict-lock"
+                  data-testid="pomodoro-strict-lock"
+                  checked={strictLock}
+                  disabled={isStrictlyLocked}
+                  onCheckedChange={(checked) => setStrictLock(checked === true)}
+                />
+              </div>
+
               <div className="flex flex-wrap justify-center gap-2.5">
-                <Button type="button" size="xl" onClick={() => setRunning((r) => !r)}>
-                  {running ? <Pause /> : <Play fill="currentColor" />}
-                  <span>{running ? '暂停计时' : '开始专注'}</span>
+                <Button
+                  type="button"
+                  size="xl"
+                  data-testid="pomodoro-start-btn"
+                  onClick={() => {
+                    setLastCompletedSummary(null);
+                    setRunning((r) => !r);
+                  }}
+                >
+                  {running ? (
+                    <Pause />
+                  ) : strictLock ? (
+                    <Lock />
+                  ) : (
+                    <Play fill="currentColor" />
+                  )}
+                  <span>
+                    {running
+                      ? '暂停计时'
+                      : strictLock
+                      ? '锁定并开始专注'
+                      : '开始专注'}
+                  </span>
                 </Button>
                 <Button
                   type="button"
                   size="xl"
                   variant="outline"
+                  disabled={isStrictlyLocked}
                   onClick={() => {
                     setRunning(false);
                     setSecondsLeft(presetMinutes * 60);
@@ -309,6 +486,27 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                   <span>重置</span>
                 </Button>
               </div>
+
+              {lastCompletedSummary && (
+                <div className="mt-4 flex w-full flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-3.5 py-2.5 text-left text-xs">
+                  <span className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                    <Sparkles className="size-3.5 shrink-0" />
+                    <span>
+                      已完成 {lastCompletedSummary.minutes} 分钟番茄专注，已记入今日打卡！
+                    </span>
+                  </span>
+                  {lastCompletedSummary.deckId && onStartDeckStudy && (
+                    <Button
+                      type="button"
+                      size="xs"
+                      onClick={() => onStartDeckStudy(lastCompletedSummary.deckId!)}
+                    >
+                      <Play className="size-3" fill="currentColor" />
+                      <span>立即复习「{lastCompletedSummary.deckName}」</span>
+                    </Button>
+                  )}
+                </div>
+              )}
             </CardContent>
           </Card>
 
@@ -348,6 +546,120 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
           </Card>
         </div>
       </div>
+
+      {/* Full-Viewport Strict Focus Lock Overlay */}
+      {isStrictlyLocked && (
+        <div
+          data-testid="pomodoro-lock-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="番茄钟强制专注锁定中"
+          className="fixed inset-0 z-[45] flex flex-col items-center justify-center bg-[radial-gradient(ellipse_at_top,color-mix(in_srgb,var(--primary)_14%,var(--background))_0%,var(--background)_70%)] px-6 py-10 text-center backdrop-blur-2xl animate-fade-in select-none"
+        >
+          <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-amber-500/40 bg-amber-500/12 px-4 py-1.5 text-xs font-bold text-amber-700 dark:text-amber-300">
+            <ShieldCheck className="size-4" />
+            <span>强制专注锁生效中 · 倒计时结束前已禁止切换其他界面</span>
+          </div>
+
+          {/* Animated Circular Progress Ring + Giant Countdown */}
+          <div className="relative flex size-[268px] items-center justify-center">
+            <svg
+              aria-hidden="true"
+              className="absolute inset-0 size-full -rotate-90"
+              viewBox="0 0 268 268"
+            >
+              <circle
+                cx="134"
+                cy="134"
+                r={ringRadius}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="8"
+                className="text-muted/70"
+              />
+              <circle
+                cx="134"
+                cy="134"
+                r={ringRadius}
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="8"
+                strokeLinecap="round"
+                strokeDasharray={ringCircumference}
+                strokeDashoffset={ringOffset}
+                className="text-primary transition-[stroke-dashoffset] duration-700 ease-out"
+              />
+            </svg>
+            <div className="relative flex flex-col items-center">
+              <div className="text-[64px] leading-none font-black tracking-tight tabular-nums text-foreground">
+                {mm}:{ss}
+              </div>
+              <div className="mt-2 font-mono text-xs font-semibold text-muted-foreground tabular-nums">
+                专注进度 {Math.round(progressRatio * 100)}% · 目标 {presetMinutes} 分钟
+              </div>
+            </div>
+          </div>
+
+          {/* Active Goal & Linked Deck Info */}
+          <div className="mt-7 flex max-w-md flex-col items-center gap-2.5">
+            {selectedFocusDeck && (
+              <Badge variant="soft" className="gap-1.5 px-3 py-1 text-xs">
+                <BookOpen className="size-3.5" />
+                <span>当前专注牌组：{selectedFocusDeck.name}</span>
+              </Badge>
+            )}
+            <p className="text-sm font-medium text-muted-foreground">
+              {focusNote.trim() || '保持心流，远离干扰，完成本轮倒计时后将自动解锁并记录今日打卡。'}
+            </p>
+          </div>
+
+          {/* High-Friction Emergency Exit Trigger */}
+          <div className="mt-10">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="pomodoro-abandon-trigger"
+              onClick={() => setAbandonDialogOpen(true)}
+              className="text-xs text-muted-foreground/75 hover:bg-again-soft/60 hover:text-again"
+            >
+              <AlertTriangle className="size-3.5" />
+              <span>紧急提前终止（不计入本次专注记录）</span>
+            </Button>
+          </div>
+        </div>
+      )}
+
+      {/* Secondary Confirmation Dialog for Emergency Unlock */}
+      <Dialog open={abandonDialogOpen} onOpenChange={setAbandonDialogOpen}>
+        <DialogContent className="sm:max-w-[420px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-extrabold text-again">
+              <AlertTriangle className="size-4" />
+              <span>确认提前终止强制专注？</span>
+            </DialogTitle>
+            <DialogDescription className="pt-1 leading-relaxed">
+              当前仍剩余 <strong className="font-mono text-foreground">{mm}:{ss}</strong>。如果现在提前解锁，本次专注将被视为放弃，<strong>不会计入今日专注时长与学习打卡</strong>。
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:justify-end">
+            <Button
+              type="button"
+              onClick={() => setAbandonDialogOpen(false)}
+            >
+              继续保持专注
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              data-testid="pomodoro-confirm-abandon-btn"
+              onClick={handleConfirmAbandon}
+            >
+              确认放弃并解锁
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

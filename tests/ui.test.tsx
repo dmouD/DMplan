@@ -1132,6 +1132,68 @@ describe('DMplan End-to-End UI Integration', () => {
       });
       expect(container.textContent).toContain('强化学习核心定理速查');
       expect(container.textContent).toContain('10 张记忆卡片');
+
+      // 8. Pomodoro strict focus lock blocks switching tabs until unlocked/abandoned
+      const plannerNav = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes('计划与专注'));
+      expect(plannerNav).toBeTruthy();
+      await act(async () => {
+        plannerNav!.click();
+      });
+
+      const strictLockSwitch = container.querySelector<HTMLButtonElement>(
+        '[data-testid="pomodoro-strict-lock"]'
+      );
+      expect(strictLockSwitch).toBeTruthy();
+      await act(async () => {
+        strictLockSwitch!.click();
+      });
+
+      const startPomodoroBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="pomodoro-start-btn"]'
+      );
+      expect(startPomodoroBtn).toBeTruthy();
+      expect(startPomodoroBtn!.textContent).toContain('锁定并开始专注');
+      await act(async () => {
+        startPomodoroBtn!.click();
+      });
+      expect(container.querySelector('[data-testid="pomodoro-lock-overlay"]')).toBeTruthy();
+
+      // Attempting to switch to Today tab while strict lock is active must be blocked!
+      const todayNav = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes('今日学习'));
+      expect(todayNav).toBeTruthy();
+      await act(async () => {
+        todayNav!.click();
+      });
+      expect(container.querySelector('[data-testid="pomodoro-lock-overlay"]')).toBeTruthy();
+      expect(container.textContent).toContain('番茄钟强制专注锁生效中');
+
+      // Emergency abandon dialog unlocks cleanly without recording focus session
+      const abandonTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-testid="pomodoro-abandon-trigger"]'
+      );
+      expect(abandonTrigger).toBeTruthy();
+      await act(async () => {
+        abandonTrigger!.click();
+      });
+      expect(document.body.textContent).toContain('确认提前终止强制专注？');
+      const confirmAbandonBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="pomodoro-confirm-abandon-btn"]'
+      );
+      expect(confirmAbandonBtn).toBeTruthy();
+      await act(async () => {
+        confirmAbandonBtn!.click();
+      });
+      expect(container.querySelector('[data-testid="pomodoro-lock-overlay"]')).toBeNull();
+
+      // Navigation works again after unlocking
+      await act(async () => {
+        todayNav!.click();
+      });
+      expect(container.textContent).toContain('今日学习与抗遗忘规划');
     } finally {
       delete window.dmplanAPI;
     }

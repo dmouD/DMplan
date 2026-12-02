@@ -101,6 +101,7 @@ export const App: React.FC = () => {
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('today');
   const [lastWorkspaceTab, setLastWorkspaceTab] = useState<NavTab>('today');
+  const [pomodoroLocked, setPomodoroLocked] = useState(false);
   const [selectedDeckId, setSelectedDeckId] = useState<string | null>(null);
   const [readerDocId, setReaderDocId] = useState<string | null>(null);
   const [editingCard, setEditingCard] = useState<StudyCard | null>(null);
@@ -133,12 +134,19 @@ export const App: React.FC = () => {
     }, 2850);
   }, []);
 
-  const handleSelectTab = useCallback((tab: NavTab) => {
-    if (tab !== 'about') {
-      setLastWorkspaceTab(tab);
-    }
-    setActiveTab(tab);
-  }, []);
+  const handleSelectTab = useCallback(
+    (tab: NavTab) => {
+      if (pomodoroLocked && tab !== 'planner') {
+        showToast('番茄钟强制专注锁生效中，倒计时结束前无法切换其他界面');
+        return;
+      }
+      if (tab !== 'about') {
+        setLastWorkspaceTab(tab);
+      }
+      setActiveTab(tab);
+    },
+    [pomodoroLocked, showToast]
+  );
 
   const flushPendingSave = useCallback(() => {
     if (!hasPendingSaveRef.current || !dbRef.current) return;
@@ -357,7 +365,7 @@ export const App: React.FC = () => {
   // Global desktop shortcuts (Ctrl+N new card, Ctrl+I import Markdown)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (activeSession) return;
+      if (activeSession || pomodoroLocked) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         setEditingCard(null);
@@ -372,7 +380,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeSession]);
+  }, [activeSession, pomodoroLocked]);
 
   const streak = useMemo(
     () =>
@@ -582,7 +590,13 @@ export const App: React.FC = () => {
         selectedDeckId={selectedDeckId}
         streak={streak}
         onSelectTab={handleSelectTab}
-        onSelectDeck={setSelectedDeckId}
+        onSelectDeck={(deckId) => {
+          if (pomodoroLocked) {
+            showToast('番茄钟强制专注锁生效中，倒计时结束前无法切换其他界面');
+            return;
+          }
+          setSelectedDeckId(deckId);
+        }}
         onToggleTheme={() =>
           applyThemeSmoothly(theme === 'dark' ? 'light' : 'dark')
         }
@@ -604,9 +618,13 @@ export const App: React.FC = () => {
               type="button"
               variant="outline"
               onClick={() => {
+                if (pomodoroLocked) {
+                  showToast('番茄钟强制专注锁生效中，倒计时结束前无法切换其他界面');
+                  return;
+                }
                 setEditingCard(null);
                 setEditorSubTab('import');
-                setActiveTab('editor');
+                handleSelectTab('editor');
               }}
               title="导入 README.md 或词库 (Ctrl+I)"
             >
@@ -617,9 +635,13 @@ export const App: React.FC = () => {
               type="button"
               variant="outline"
               onClick={() => {
+                if (pomodoroLocked) {
+                  showToast('番茄钟强制专注锁生效中，倒计时结束前无法切换其他界面');
+                  return;
+                }
                 setEditingCard(null);
                 setEditorSubTab('create');
-                setActiveTab('editor');
+                handleSelectTab('editor');
               }}
               title="新建卡片 (Ctrl+N)"
             >
@@ -629,7 +651,7 @@ export const App: React.FC = () => {
             <Button
               type="button"
               variant="outline"
-              onClick={() => setActiveTab('reader')}
+              onClick={() => handleSelectTab('reader')}
               title="长文精读"
             >
               <BookOpen />
@@ -638,7 +660,13 @@ export const App: React.FC = () => {
             <Separator orientation="vertical" className="mx-1 data-[orientation=vertical]:h-5" />
             <Button
               type="button"
-              onClick={() => handleStartSession(selectedDeckId, 'smart')}
+              onClick={() => {
+                if (pomodoroLocked) {
+                  showToast('番茄钟强制专注锁生效中，倒计时结束前无法切换其他界面');
+                  return;
+                }
+                handleStartSession(selectedDeckId, 'smart');
+              }}
             >
               <Play className="size-3.5" fill="currentColor" />
               <span>开始学习</span>
@@ -1070,6 +1098,8 @@ export const App: React.FC = () => {
           {activeTab === 'planner' && (
             <PlannerFocusView
               db={db}
+              onFocusLockChange={setPomodoroLocked}
+              onStartDeckStudy={(dId) => handleStartSession(dId, 'smart')}
               onAddTask={(taskInput: Omit<PlanTask, 'id' | 'createdAt'>) => {
                 const task: PlanTask = {
                   ...taskInput,
