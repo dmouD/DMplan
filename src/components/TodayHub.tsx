@@ -49,6 +49,7 @@ interface TodayHubProps {
   onOpenImporter: () => void;
   onOpenNewCard: (deckId?: string) => void;
   onToggleTask: (taskId: string) => void;
+  onOpenCalendar?: () => void;
 }
 
 export const TodayHub: React.FC<TodayHubProps> = ({
@@ -59,6 +60,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
   onOpenImporter,
   onOpenNewCard,
   onToggleTask,
+  onOpenCalendar,
 }) => {
   const [selectedMode, setSelectedMode] = useState<StudySessionMode>('smart');
   const { globalStats, deckRoots, rootStatsMap } = useMemo(() => {
@@ -263,11 +265,23 @@ export const TodayHub: React.FC<TodayHubProps> = ({
             </div>
           </div>
 
-          <div className="flex flex-wrap justify-center gap-[18px] text-[13px] text-muted-foreground">
-            <span className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center justify-center gap-3 text-[13px] text-muted-foreground">
+            <button
+              type="button"
+              data-testid="hero-streak-btn"
+              onClick={onOpenCalendar}
+              title="点击查看学习打卡日历"
+              className="inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 transition-all duration-150 hover:border-amber-500/55 hover:bg-amber-500/18 active:scale-95"
+            >
               <Flame className="size-[15px] text-amber-500" />
-              <strong className="text-foreground tabular-nums">{streak.currentStreak}</strong> 天连签
-            </span>
+              <span>
+                连续坚持{' '}
+                <strong className="text-foreground tabular-nums">
+                  {streak.currentStreak}
+                </strong>{' '}
+                天
+              </span>
+            </button>
             <span className="flex items-center gap-1.5">
               <Timer className="size-[15px] text-primary" />
               今日专注{' '}

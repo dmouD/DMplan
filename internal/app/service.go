@@ -2,17 +2,29 @@ package app
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
+	"strings"
+	"time"
 
 	"dmplan/internal/store"
 
 	"github.com/egoist/mygo"
 )
 
-const defaultAppVersion = "1.0.2"
+const (
+	defaultAppVersion    = "1.0.2"
+	defaultReleaseAPIURL = "https://api.github.com/repos/dmouD/DMplan/releases/latest"
+	defaultReleasesURL   = "https://github.com/dmouD/DMplan/releases"
+)
 
 // PlatformInfo describes the host environment exposed to the frontend.
 type PlatformInfo struct {
@@ -63,6 +75,17 @@ type ImportFileResult struct {
 	Files    []ImportedFile `json:"files"`
 }
 
+// UpdateCheckResult describes the latest GitHub release compared against the running version.
+type UpdateCheckResult struct {
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion"`
+	HasUpdate      bool   `json:"hasUpdate"`
+	ReleaseName    string `json:"releaseName,omitempty"`
+	ReleaseNotes   string `json:"releaseNotes,omitempty"`
+	ReleaseURL     string `json:"releaseUrl,omitempty"`
+	PublishedAt    string `json:"publishedAt,omitempty"`
+}
+
 // DialogProvider abstracts native open/save file dialogs for testing.
 type DialogProvider interface {
 	Open(ctx context.Context, opts mygo.OpenDialogOptions) ([]string, error)
@@ -87,22 +110,28 @@ func (mygoDialogProvider) Save(ctx context.Context, opts mygo.SaveDialogOptions)
 
 // Config configures DMplanAPI dependencies.
 type Config struct {
-	Store      *store.Store
-	Dialog     DialogProvider
-	OpenFolder func(path string) error
-	AppVersion string
-	GOOS       string
-	GOARCH     string
+	Store         *store.Store
+	Dialog        DialogProvider
+	OpenFolder    func(path string) error
+	OpenExternal  func(url string) error
+	HTTPClient    *http.Client
+	ReleaseAPIURL string
+	AppVersion    string
+	GOOS          string
+	GOARCH        string
 }
 
 // DMplanAPI exposes typed IPC methods bound via mygo.Bind.
 type DMplanAPI struct {
-	store      *store.Store
-	dialog     DialogProvider
-	openFolder func(path string) error
-	appVersion string
-	goos       string
-	goarch     string
+	store         *store.Store
+	dialog        DialogProvider
+	openFolder    func(path string) error
+	openExternal  func(url string) error
+	httpClient    *http.Client
+	releaseAPIURL string
+	appVersion    string
+	goos          string
+	goarch        string
 }
 
 // NewDMplanAPI constructs a DMplanAPI service with production defaults for omitted dependencies.
@@ -118,6 +147,18 @@ func NewDMplanAPI(cfg Config) (*DMplanAPI, error) {
 	if openFolder == nil {
 		openFolder = mygo.Shell.OpenPath
 	}
+	openExternal := cfg.OpenExternal
+	if openExternal == nil {
+		openExternal = mygo.Shell.OpenExternal
+	}
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 8 * time.Second}
+	}
+	releaseAPIURL := strings.TrimSpace(cfg.ReleaseAPIURL)
+	if releaseAPIURL == "" {
+		releaseAPIURL = defaultReleaseAPIURL
+	}
 	appVersion := cfg.AppVersion
 	if appVersion == "" {
 		appVersion = defaultAppVersion
@@ -131,12 +172,15 @@ func NewDMplanAPI(cfg Config) (*DMplanAPI, error) {
 		goarch = runtime.GOARCH
 	}
 	return &DMplanAPI{
-		store:      cfg.Store,
-		dialog:     dialog,
-		openFolder: openFolder,
-		appVersion: appVersion,
-		goos:       goos,
-		goarch:     goarch,
+		store:         cfg.Store,
+		dialog:        dialog,
+		openFolder:    openFolder,
+		openExternal:  openExternal,
+		httpClient:    httpClient,
+		releaseAPIURL: releaseAPIURL,
+		appVersion:    appVersion,
+		goos:          goos,
+		goarch:        goarch,
 	}, nil
 }
 
@@ -266,6 +310,145 @@ func (a *DMplanAPI) ImportFile(ctx context.Context, opts *ImportFileOptions) (Im
 		Canceled: false,
 		Files:    files,
 	}, nil
+}
+
+type githubReleasePayload struct {
+	TagName     string `json:"tag_name"`
+	Name        string `json:"name"`
+	Body        string `json:"body"`
+	HTMLURL     string `json:"html_url"`
+	PublishedAt string `json:"published_at"`
+	Draft       bool   `json:"draft"`
+	Prerelease  bool   `json:"prerelease"`
+}
+
+// CheckForUpdates queries GitHub Releases for the latest published version of DMplan.
+func (a *DMplanAPI) CheckForUpdates(ctx context.Context) (UpdateCheckResult, error) {
+	currentClean := normalizeVersion(a.appVersion)
+	base := UpdateCheckResult{
+		CurrentVersion: currentClean,
+		LatestVersion:  currentClean,
+		HasUpdate:      false,
+		ReleaseURL:     defaultReleasesURL,
+	}
+
+	reqCtx := ctx
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	reqCtx, cancel := context.WithTimeout(reqCtx, 8*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, a.releaseAPIURL, nil)
+	if err != nil {
+		return base, err
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("User-Agent", "DMplan-Desktop/"+currentClean)
+
+	resp, err := a.httpClient.Do(req)
+	if err != nil {
+		return base, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound {
+		return base, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return base, fmt.Errorf("github release check returned HTTP %d", resp.StatusCode)
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 512*1024))
+	if err != nil {
+		return base, err
+	}
+
+	var payload githubReleasePayload
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return base, err
+	}
+	if payload.Draft || payload.Prerelease || strings.TrimSpace(payload.TagName) == "" {
+		return base, nil
+	}
+
+	latestClean := normalizeVersion(payload.TagName)
+	releaseURL := strings.TrimSpace(payload.HTMLURL)
+	if releaseURL == "" {
+		releaseURL = defaultReleasesURL
+	}
+	releaseName := strings.TrimSpace(payload.Name)
+	if releaseName == "" {
+		releaseName = "v" + latestClean
+	}
+
+	return UpdateCheckResult{
+		CurrentVersion: currentClean,
+		LatestVersion:  latestClean,
+		HasUpdate:      compareSemver(latestClean, currentClean) > 0,
+		ReleaseName:    releaseName,
+		ReleaseNotes:   strings.TrimSpace(payload.Body),
+		ReleaseURL:     releaseURL,
+		PublishedAt:    strings.TrimSpace(payload.PublishedAt),
+	}, nil
+}
+
+// OpenExternalURL validates an http/https URL and opens it in the user's default system browser.
+func (a *DMplanAPI) OpenExternalURL(rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return errors.New("app: invalid external URL")
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "https" && scheme != "http" {
+		return errors.New("app: external URL must use http or https")
+	}
+	return a.openExternal(trimmed)
+}
+
+func normalizeVersion(v string) string {
+	s := strings.TrimSpace(v)
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "v"), "V")
+	if idx := strings.IndexByte(s, '+'); idx >= 0 {
+		s = s[:idx]
+	}
+	return s
+}
+
+func compareSemver(a, b string) int {
+	aCore, aPre, aHasPre := strings.Cut(normalizeVersion(a), "-")
+	bCore, bPre, bHasPre := strings.Cut(normalizeVersion(b), "-")
+
+	aParts := parseVersionNums(aCore)
+	bParts := parseVersionNums(bCore)
+	for i := 0; i < 3; i++ {
+		if aParts[i] != bParts[i] {
+			if aParts[i] > bParts[i] {
+				return 1
+			}
+			return -1
+		}
+	}
+	if aHasPre != bHasPre {
+		if !aHasPre {
+			return 1
+		}
+		return -1
+	}
+	return strings.Compare(aPre, bPre)
+}
+
+func parseVersionNums(core string) [3]int {
+	var out [3]int
+	segs := strings.Split(core, ".")
+	for i := 0; i < len(out) && i < len(segs); i++ {
+		n, err := strconv.Atoi(strings.TrimSpace(segs[i]))
+		if err == nil && n >= 0 {
+			out[i] = n
+		}
+	}
+	return out
 }
 
 func callerWindow(ctx context.Context) *mygo.Window {

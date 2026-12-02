@@ -636,6 +636,9 @@ describe('Adversarial Analytics & FSRS Edge Cases', () => {
       focusDurationMinutes: 25,
       showKeyboardHints: true,
       vacationPostponeDays: 0,
+      hideTutorialInSidebar: false,
+      autoCheckUpdates: true,
+      skippedUpdateVersion: '',
     });
 
     const malformedFields = migrateDatabaseIfNeeded({

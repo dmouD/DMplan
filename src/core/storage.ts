@@ -1,9 +1,17 @@
 import { isMyGo } from 'mygo-runtime';
 import { DMplanAPI } from '../mygo';
-import { DMplanDatabase, DMplanDesktopAPI, PlatformInfo } from '../types/models';
+import {
+  DMplanDatabase,
+  DMplanDesktopAPI,
+  PlatformInfo,
+  UpdateCheckResult,
+} from '../types/models';
 import { createEmptyDatabase } from './seedData';
 
 const WEB_STORAGE_KEY = 'dmplan_database_v1';
+export const DEFAULT_APP_VERSION = '1.0.2';
+export const GITHUB_RELEASES_URL = 'https://github.com/dmouD/DMplan/releases';
+const GITHUB_LATEST_API_URL = 'https://api.github.com/repos/dmouD/DMplan/releases/latest';
 
 const mygoDesktopAdapter: DMplanDesktopAPI = {
   getPlatformInfo: () => DMplanAPI.getPlatformInfo(),
@@ -12,6 +20,8 @@ const mygoDesktopAdapter: DMplanDesktopAPI = {
   openDataFolder: () => DMplanAPI.openDataFolder(),
   exportFile: (options) => DMplanAPI.exportFile(options),
   importFile: (options) => DMplanAPI.importFile(options ?? null),
+  checkForUpdates: () => DMplanAPI.checkForUpdates(),
+  openExternalURL: (url: string) => DMplanAPI.openExternalURL(url),
 };
 
 export function getDesktopAPI(): DMplanDesktopAPI | null {
@@ -214,6 +224,122 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
         rawSettings.vacationPostponeDays >= 0
           ? rawSettings.vacationPostponeDays
           : 0,
+      hideTutorialInSidebar:
+        typeof rawSettings.hideTutorialInSidebar === 'boolean'
+          ? rawSettings.hideTutorialInSidebar
+          : false,
+      autoCheckUpdates:
+        typeof rawSettings.autoCheckUpdates === 'boolean'
+          ? rawSettings.autoCheckUpdates
+          : true,
+      skippedUpdateVersion:
+        typeof rawSettings.skippedUpdateVersion === 'string'
+          ? rawSettings.skippedUpdateVersion
+          : '',
     },
   };
+}
+
+export function normalizeSemver(version: string): string {
+  return String(version || '')
+    .trim()
+    .replace(/^[vV]/, '')
+    .split('+')[0];
+}
+
+export function compareSemverClient(a: string, b: string): number {
+  const [aCore, aPre] = normalizeSemver(a).split('-', 2);
+  const [bCore, bPre] = normalizeSemver(b).split('-', 2);
+  const aNums = aCore.split('.').map((n) => Math.max(0, parseInt(n, 10) || 0));
+  const bNums = bCore.split('.').map((n) => Math.max(0, parseInt(n, 10) || 0));
+  for (let i = 0; i < 3; i++) {
+    const av = aNums[i] ?? 0;
+    const bv = bNums[i] ?? 0;
+    if (av !== bv) return av > bv ? 1 : -1;
+  }
+  if (Boolean(aPre) !== Boolean(bPre)) {
+    return aPre ? -1 : 1;
+  }
+  return (aPre || '').localeCompare(bPre || '');
+}
+
+export async function checkAppUpdate(
+  currentVersion: string = DEFAULT_APP_VERSION
+): Promise<UpdateCheckResult> {
+  const cleanCurrent = normalizeSemver(currentVersion || DEFAULT_APP_VERSION);
+  const desktopAPI = getDesktopAPI();
+  if (desktopAPI?.checkForUpdates) {
+    return await desktopAPI.checkForUpdates();
+  }
+
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  if (/jsdom/i.test(ua) || typeof fetch !== 'function') {
+    return {
+      currentVersion: cleanCurrent,
+      latestVersion: cleanCurrent,
+      hasUpdate: false,
+      releaseUrl: GITHUB_RELEASES_URL,
+    };
+  }
+
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => ctrl.abort(), 7000) : null;
+  try {
+    const resp = await fetch(GITHUB_LATEST_API_URL, {
+      headers: { Accept: 'application/vnd.github+json' },
+      signal: ctrl?.signal,
+    });
+    if (resp.status === 404) {
+      return {
+        currentVersion: cleanCurrent,
+        latestVersion: cleanCurrent,
+        hasUpdate: false,
+        releaseUrl: GITHUB_RELEASES_URL,
+      };
+    }
+    if (!resp.ok) {
+      throw new Error(`HTTP ${resp.status}`);
+    }
+    const payload = (await resp.json()) as {
+      tag_name?: string;
+      name?: string;
+      body?: string;
+      html_url?: string;
+      published_at?: string;
+      draft?: boolean;
+      prerelease?: boolean;
+    };
+    if (payload.draft || payload.prerelease || !payload.tag_name) {
+      return {
+        currentVersion: cleanCurrent,
+        latestVersion: cleanCurrent,
+        hasUpdate: false,
+        releaseUrl: GITHUB_RELEASES_URL,
+      };
+    }
+    const latestClean = normalizeSemver(payload.tag_name);
+    return {
+      currentVersion: cleanCurrent,
+      latestVersion: latestClean,
+      hasUpdate: compareSemverClient(latestClean, cleanCurrent) > 0,
+      releaseName: payload.name || `v${latestClean}`,
+      releaseNotes: payload.body || '',
+      releaseUrl: payload.html_url || GITHUB_RELEASES_URL,
+      publishedAt: payload.published_at || '',
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+export async function openExternalLink(url: string): Promise<void> {
+  const target = (url || GITHUB_RELEASES_URL).trim();
+  const desktopAPI = getDesktopAPI();
+  if (desktopAPI?.openExternalURL) {
+    await desktopAPI.openExternalURL(target);
+    return;
+  }
+  if (typeof window !== 'undefined' && typeof window.open === 'function') {
+    window.open(target, '_blank', 'noopener,noreferrer');
+  }
 }

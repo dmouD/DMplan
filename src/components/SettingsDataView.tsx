@@ -1,11 +1,16 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
+  CheckCircle2,
+  Compass,
   Database,
   Download,
+  ExternalLink,
   FolderOpen,
   Monitor,
   Palette,
   RefreshCw,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -14,9 +19,17 @@ import {
   DMplanDatabase,
   PlatformInfo,
   SchedulerAlgorithm,
+  UpdateCheckResult,
 } from '../types/models';
-import { getDesktopAPI, hasDesktopAPI } from '../core/storage';
+import {
+  DEFAULT_APP_VERSION,
+  getDesktopAPI,
+  GITHUB_RELEASES_URL,
+  hasDesktopAPI,
+  openExternalLink,
+} from '../core/storage';
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Card,
@@ -25,8 +38,18 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Field, FieldLabel } from '@/components/ui/field';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Switch } from '@/components/ui/switch';
+import { cn } from '@/lib/utils';
 
 interface SettingsDataViewProps {
   db: DMplanDatabase;
@@ -37,6 +60,8 @@ interface SettingsDataViewProps {
   onImportFullBackup: (jsonText: string) => void;
   onResetToSeed: () => void;
   onClearAllData: () => void;
+  onOpenTutorial?: () => void;
+  onManualCheckUpdate?: () => Promise<UpdateCheckResult>;
   onNotifyError?: (message: string) => void;
 }
 
@@ -49,10 +74,20 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
   onImportFullBackup,
   onResetToSeed,
   onClearAllData,
+  onOpenTutorial,
+  onManualCheckUpdate,
   onNotifyError,
 }) => {
   const effectiveTheme = theme ?? db.settings.theme;
+  const currentVersion = platformInfo?.appVersion || DEFAULT_APP_VERSION;
+
   const [inlineError, setInlineError] = useState<string | null>(null);
+  const [confirmClearOpen, setConfirmClearOpen] = useState<boolean>(false);
+  const [checkingUpdate, setCheckingUpdate] = useState<boolean>(false);
+  const [updateStatusMsg, setUpdateStatusMsg] = useState<{
+    tone: 'ok' | 'update' | 'muted';
+    text: string;
+  } | null>(null);
 
   const reportError = (msg: string) => {
     if (onNotifyError) {
@@ -105,6 +140,33 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
     }
   };
 
+  const handleCheckUpdateClick = async () => {
+    if (!onManualCheckUpdate || checkingUpdate) return;
+    setCheckingUpdate(true);
+    setUpdateStatusMsg(null);
+    try {
+      const res = await onManualCheckUpdate();
+      if (res.hasUpdate) {
+        setUpdateStatusMsg({
+          tone: 'update',
+          text: `发现新版本 v${res.latestVersion}（已为你打开更新详情）`,
+        });
+      } else {
+        setUpdateStatusMsg({
+          tone: 'ok',
+          text: `当前已是最新版本 (v${res.currentVersion})`,
+        });
+      }
+    } catch {
+      setUpdateStatusMsg({
+        tone: 'muted',
+        text: '暂无法连接 GitHub Releases，请检查网络后重试',
+      });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
   return (
     <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6">
       {/* Appearance & Study Experience */}
@@ -115,7 +177,7 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
             界面视觉与精读排版偏好
           </CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="flex flex-col gap-5">
           <div className="grid gap-5 sm:grid-cols-2">
             <Field>
               <FieldLabel htmlFor="setting-theme">色彩主题模式</FieldLabel>
@@ -203,6 +265,44 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
               </NativeSelect>
             </Field>
           </div>
+
+          {/* Sidebar Tutorial Visibility Switch */}
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-subtle px-4 py-3.5">
+            <div className="space-y-0.5">
+              <label
+                htmlFor="setting-hide-tutorial"
+                className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-foreground"
+              >
+                <Compass className="size-4 text-primary" />
+                <span>隐藏左侧任务栏的「使用教程」</span>
+              </label>
+              <p className="text-xs text-muted-foreground">
+                熟悉操作后可开启此项精简左侧导航栏；隐藏后仍可随时通过右侧按钮打开动态教程。
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3">
+              {onOpenTutorial && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={onOpenTutorial}
+                >
+                  <Compass className="size-3.5" />
+                  <span>打开使用教程</span>
+                </Button>
+              )}
+              <Switch
+                id="setting-hide-tutorial"
+                checked={Boolean(db.settings.hideTutorialInSidebar)}
+                onCheckedChange={(checked) =>
+                  onUpdateSettings({ hideTutorialInSidebar: checked })
+                }
+                aria-label="隐藏左侧任务栏的使用教程"
+              />
+            </div>
+          </div>
         </CardContent>
       </Card>
 
@@ -274,13 +374,166 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
               <span>加载演示示例知识库（可选）</span>
             </Button>
 
-            <Button type="button" variant="destructive-soft" onClick={onClearAllData}>
+            <Button
+              type="button"
+              variant="destructive-soft"
+              onClick={() => setConfirmClearOpen(true)}
+            >
               <Trash2 />
               <span>清空为纯净空白工作区</span>
             </Button>
           </div>
         </CardContent>
       </Card>
+
+      {/* Version Info & GitHub Release Update Checker */}
+      <Card>
+        <CardHeader>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <CardTitle className="flex items-center gap-2 text-[17px] font-bold">
+                <Sparkles className="size-[18px] text-primary" />
+                <span>版本信息与软件更新</span>
+              </CardTitle>
+              <CardDescription className="mt-1">
+                查看当前客户端版本号，管理 GitHub Releases 新版本自动检测与更新提醒。
+              </CardDescription>
+            </div>
+            <Badge variant="soft" className="px-3 py-1 text-xs font-bold tabular-nums">
+              当前版本 v{currentVersion}
+            </Badge>
+          </div>
+        </CardHeader>
+
+        <CardContent className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-subtle px-4 py-3.5 text-sm">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 font-semibold text-foreground">
+                <span>DMplan 桌面学习工作台</span>
+                <Badge variant="outline" className="font-mono text-[11px]">
+                  v{currentVersion}
+                </Badge>
+                <Badge variant="secondary" className="text-[11px]">
+                  MyGo · Pure Go · Shadcn UI
+                </Badge>
+              </div>
+              <div className="text-xs text-muted-foreground">
+                开源仓库与发行版下载：github.com/dmouD/DMplan
+              </div>
+              {updateStatusMsg && (
+                <div
+                  className={cn(
+                    'mt-1 flex items-center gap-1.5 text-xs font-medium',
+                    updateStatusMsg.tone === 'ok'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : updateStatusMsg.tone === 'update'
+                      ? 'text-primary'
+                      : 'text-muted-foreground'
+                  )}
+                >
+                  {updateStatusMsg.tone === 'ok' && <CheckCircle2 className="size-3.5" />}
+                  <span>{updateStatusMsg.text}</span>
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={checkingUpdate}
+                onClick={handleCheckUpdateClick}
+              >
+                <RefreshCw className={cn('size-3.5', checkingUpdate && 'animate-spin')} />
+                <span>{checkingUpdate ? '正在检查...' : '检查新版本'}</span>
+              </Button>
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => openExternalLink(GITHUB_RELEASES_URL)}
+              >
+                <ExternalLink className="size-3.5" />
+                <span>前往 GitHub Releases</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3">
+            <div className="space-y-0.5">
+              <label
+                htmlFor="setting-auto-update"
+                className="cursor-pointer text-sm font-semibold text-foreground"
+              >
+                启动时自动检测 GitHub Release 更新提醒
+              </label>
+              <p className="text-xs text-muted-foreground">
+                当 GitHub 仓库发布高于 v{currentVersion} 的正式版 Release 时自动弹窗提醒（离线状态下静默跳过，不影响本地使用）。
+              </p>
+            </div>
+            <Switch
+              id="setting-auto-update"
+              checked={db.settings.autoCheckUpdates !== false}
+              onCheckedChange={(checked) =>
+                onUpdateSettings({ autoCheckUpdates: checked, skippedUpdateVersion: '' })
+              }
+              aria-label="启动时自动检测 GitHub Release 更新提醒"
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Confirmation Dialog before Clearing Workspace */}
+      <Dialog open={confirmClearOpen} onOpenChange={setConfirmClearOpen}>
+        <DialogContent className="sm:max-w-[460px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-destructive">
+              <AlertTriangle className="size-5 shrink-0" />
+              <span>确认清空为纯净空白工作区？</span>
+            </DialogTitle>
+            <DialogDescription className="pt-1 leading-relaxed">
+              当前工作区包含 <strong>{db.decks.length}</strong> 个牌组、
+              <strong>{db.cards.length}</strong> 张卡片、
+              <strong>{db.documents.length}</strong> 篇精读文档与{' '}
+              <strong>{db.reviewLogs.length}</strong> 条复习打卡记录。
+              <br />
+              确认清空后将重置为空白初始状态且无法直接撤回，建议操作前先导出全量备份。
+            </DialogDescription>
+          </DialogHeader>
+
+          <DialogFooter className="mt-2 gap-2 sm:justify-end">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                onExportFullBackup();
+              }}
+            >
+              <Download className="size-4" />
+              <span>先导出备份</span>
+            </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => setConfirmClearOpen(false)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                setConfirmClearOpen(false);
+                onClearAllData();
+              }}
+            >
+              <Trash2 className="size-4" />
+              <span>确认清空全部数据</span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

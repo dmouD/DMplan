@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -375,5 +377,79 @@ func TestImportFile_NilOptsCancelAndMultiFileRead(t *testing.T) {
 	}
 	if res.Files[1].Name != "cards.csv" || res.Files[1].Path != f2 || res.Files[1].Content != "front,back\na,b\n" {
 		t.Fatalf("Files[1] = %+v", res.Files[1])
+	}
+}
+
+func TestCheckForUpdatesAndOpenExternalURL(t *testing.T) {
+	st := newTestStore(t)
+
+	var currentPayload string
+	var statusCode = http.StatusOK
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(statusCode)
+		if currentPayload != "" {
+			_, _ = w.Write([]byte(currentPayload))
+		}
+	}))
+	defer srv.Close()
+
+	var openedURL string
+	api, err := NewDMplanAPI(Config{
+		Store:         st,
+		AppVersion:    "1.0.2",
+		ReleaseAPIURL: srv.URL,
+		HTTPClient:    srv.Client(),
+		OpenExternal: func(u string) error {
+			openedURL = u
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDMplanAPI: %v", err)
+	}
+
+	// 1. Newer release available
+	currentPayload = `{"tag_name":"v1.1.0","name":"DMplan v1.1.0","body":"- 新增打卡日历与动态教程","html_url":"https://github.com/dmouD/DMplan/releases/tag/v1.1.0","published_at":"2026-12-02T12:00:00Z"}`
+	res, err := api.CheckForUpdates(context.Background())
+	if err != nil {
+		t.Fatalf("CheckForUpdates(newer) error: %v", err)
+	}
+	if !res.HasUpdate || res.LatestVersion != "1.1.0" || res.CurrentVersion != "1.0.2" {
+		t.Fatalf("CheckForUpdates(newer) = %+v", res)
+	}
+
+	// 2. Same version -> HasUpdate false
+	currentPayload = `{"tag_name":"v1.0.2","name":"DMplan v1.0.2","html_url":"https://github.com/dmouD/DMplan/releases/tag/v1.0.2"}`
+	resSame, err := api.CheckForUpdates(context.Background())
+	if err != nil {
+		t.Fatalf("CheckForUpdates(same) error: %v", err)
+	}
+	if resSame.HasUpdate || resSame.LatestVersion != "1.0.2" {
+		t.Fatalf("CheckForUpdates(same) = %+v", resSame)
+	}
+
+	// 3. 404 (no published release yet) -> graceful no-update
+	statusCode = http.StatusNotFound
+	currentPayload = `{"message":"Not Found"}`
+	res404, err := api.CheckForUpdates(context.Background())
+	if err != nil {
+		t.Fatalf("CheckForUpdates(404) error: %v", err)
+	}
+	if res404.HasUpdate {
+		t.Fatalf("CheckForUpdates(404) expected HasUpdate=false, got %+v", res404)
+	}
+
+	// 4. OpenExternalURL validates http/https only
+	if err := api.OpenExternalURL("https://github.com/dmouD/DMplan/releases"); err != nil {
+		t.Fatalf("OpenExternalURL(https) error: %v", err)
+	}
+	if openedURL != "https://github.com/dmouD/DMplan/releases" {
+		t.Fatalf("openedURL = %q", openedURL)
+	}
+	if err := api.OpenExternalURL("javascript:alert(1)"); err == nil {
+		t.Fatal("expected OpenExternalURL to reject javascript: scheme")
+	}
+	if err := api.OpenExternalURL("file:///C:/Windows/win.ini"); err == nil {
+		t.Fatal("expected OpenExternalURL to reject file: scheme")
 	}
 }
