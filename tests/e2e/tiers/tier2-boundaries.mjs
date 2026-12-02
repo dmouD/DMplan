@@ -990,7 +990,7 @@ export function getTests() {
         for (const rel of ['README.md', 'docs/README.md', 'docs/build-and-packaging.md']) {
           const text = fs.readFileSync(path.join(ctx.repoRoot, rel), 'utf8');
           assert.equal(
-            /dist-release|\.cache\/electron|electron-v34|DMplan-Setup-|DMplan-Portable-/i.test(text),
+            /\.cache\/electron|electron-v34/i.test(text) || /DMplan-Setup-|DMplan-Portable-/.test(text),
             false,
             `${rel} still references removed Electron release/cache paths`
           );

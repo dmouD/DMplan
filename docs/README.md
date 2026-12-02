@@ -19,13 +19,16 @@
 # 1. 安装前端与 MyGo CLI 依赖（首次拉取代码后执行）
 pnpm install
 
-# 2. 仅构建 Windows 桌面可执行文件（输出至 build/windows-amd64/DMplan.exe）
+# 2. 一键构建 Windows + Linux 全部安装包并按平台整理至 dist-release/windows 与 dist-release/linux
+pnpm run dist:all
+
+# 3. 仅构建 Windows 桌面可执行文件（输出至 build/windows-amd64/DMplan.exe）
 pnpm run build:win
 
-# 3. 跨平台构建并后处理/校验 Linux amd64 二进制、.deb 与 .tar.gz（输出至 build/linux-amd64/）
+# 4. 跨平台构建并后处理/校验 Linux amd64 二进制、.deb 与 .tar.gz（输出至 build/linux-amd64/）
 pnpm run build:linux
 
-# 4. 执行包含 Vitest、Go 单测、Windows 构建与 --smoke-test 隔离自检的完整流水线
+# 5. 执行包含 Vitest、Go 单测、Windows 构建与 --smoke-test 隔离自检的完整流水线
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1
 ```
 
@@ -36,4 +39,4 @@ chmod +x scripts/*.sh
 ./scripts/build-ubuntu.sh
 ```
 
-所有构建产物统一输出在项目根目录下的 `build/` 目录中（已被 `.gitignore` 忽略）。详细环境配置与排障方法请参阅 **[`build-and-packaging.md`](./build-and-packaging.md)**。
+MyGo 原始编译产物输出在 `build/` 目录，执行 `pnpm run dist:all`（或 `pnpm run dist:stage`）会自动按平台整理到 `dist-release/windows/` 与 `dist-release/linux/` 目录中（均已被 `.gitignore` 忽略）。详细环境配置与排障方法请参阅 **[`build-and-packaging.md`](./build-and-packaging.md)**。

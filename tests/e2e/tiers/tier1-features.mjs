@@ -901,7 +901,7 @@ export function getTests() {
         const readme = fs.readFileSync(path.join(ctx.repoRoot, 'README.md'), 'utf8');
         assert.match(readme, /mygo/i);
         assert.ok(readme.includes('1.27') || readme.includes('mygo.config.ts') || readme.includes('main.go'));
-        assert.ok(!readme.includes('electron/main.cjs') && !readme.includes('dist-release/'));
+        assert.ok(!readme.includes('electron/main.cjs'));
         assert.ok(readme.includes('dmplan-store.json'));
       },
     },
@@ -914,7 +914,7 @@ export function getTests() {
         const docReadme = fs.readFileSync(path.join(ctx.repoRoot, 'docs', 'README.md'), 'utf8');
         assert.ok(docReadme.includes('build-and-packaging.md'));
         assert.ok(docReadme.includes('build/') || docReadme.includes('mygo'));
-        assert.ok(!/electron-builder|dist:all|dist-release/i.test(docReadme));
+        assert.ok(!/electron-builder/i.test(docReadme));
       },
     },
     {

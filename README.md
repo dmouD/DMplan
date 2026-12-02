@@ -29,11 +29,14 @@
 ```powershell
 pnpm install
 pnpm run dev:desktop   # 启动 MyGo 开发桌面窗口（前端热更新 + Go IPC）
-pnpm run build:win     # 构建 build/windows-amd64/DMplan.exe
+pnpm run dist:all      # 一键构建双平台安装包并按平台归档至 dist-release/windows 与 dist-release/linux
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全量测试 + 构建 + --smoke-test 校验
 ```
 
-- **Windows 产物路径**：`build/windows-amd64/DMplan.exe`（单文件免安装，内置嵌入式前端资源）。
+- **发版归档目录（`dist-release/`）**：
+  - Windows：`dist-release/windows/dmplan-setup-1.0.2-amd64.exe`（安装向导版）与 `dist-release/windows/dmplan-portable-1.0.2-amd64.exe`（单文件便携版）。
+  - Ubuntu / Linux：`dist-release/linux/dmplan_1.0.2_amd64.deb` 与 `dist-release/linux/dmplan-1.0.2-linux-amd64.tar.gz`。
+- **MyGo 编译输出目录**：`build/windows-amd64/DMplan.exe`、`build/linux-amd64/`。
 - **Windows 本地数据目录**：`%APPDATA%\DMplan\dmplan-store.json`（自动维护 `.bak` 滚动备份、`.tmp` 原子写入与每日 UTC 快照至 `backups/dmplan-YYYY-MM-DD.json`）。
 
 ### 3. Ubuntu Linux 平台（纯 Go + WebKitGTK，兼容 X11 / Wayland）

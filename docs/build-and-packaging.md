@@ -43,6 +43,13 @@
 | `build/linux-amd64/dmplan-1.0.2-linux-amd64.tar.gz` | Linux (`amd64`) | **Linux 便携压缩包**（包含 `0755` 权限 `dmplan` 二进制与 `.desktop` 启动器文件） |
 | `build/smoke-artifacts/smoke-report.json` | Windows 冒烟校验报告 | 执行 `--smoke-test` 后生成的隔离自检报告 |
 
+此外，执行 `pnpm run dist:all`（或在已有 `build/` 产物基础上运行 `pnpm run dist:stage`）会自动清理并按目标平台将最终发行安装包归档到 `dist-release/` 下：
+
+- `dist-release/windows/dmplan-setup-1.0.2-amd64.exe`（Windows NSIS 安装向导版，约 4.2 MB）
+- `dist-release/windows/dmplan-portable-1.0.2-amd64.exe`（Windows 单文件免安装便携版，约 11.8 MB）
+- `dist-release/linux/dmplan_1.0.2_amd64.deb`（Ubuntu / Debian 标准安装包，约 4.9 MB）
+- `dist-release/linux/dmplan-1.0.2-linux-amd64.tar.gz`（Linux 免 root 便携压缩包，约 4.9 MB）
+
 ---
 
 ## 2. 环境要求与前置准备
@@ -96,6 +103,8 @@ go test -count=1 ./...
 | `pnpm run dev:desktop` | Windows / Linux | 启动 `mygo dev` 热更新桌面调试窗口 |
 | `pnpm run generate` | Windows / Linux | 运行 `mygo generate`，根据 `DMplanAPI` 重新生成 `src/mygo.ts` |
 | `pnpm run build:web` | 任意平台 | 执行 `tsc --noEmit && vite build`，产出 `dist/` 前端静态资源 |
+| `pnpm run dist:all` | Windows / Linux | 一键执行 Windows（含 NSIS 安装包）与 Linux 构建校验，并按平台自动归档至 `dist-release/windows/` 与 `dist-release/linux/` |
+| `pnpm run dist:stage` | 任意平台 | 将 `build/` 下已构建完成的产物按平台整理归档至 `dist-release/windows/` 与 `dist-release/linux/` |
 | `pnpm run build:win` | Windows `x64` | 运行 `mygo build -platform windows/amd64 -skip-installer`，生成 `build/windows-amd64/DMplan.exe` |
 | `pnpm run build:linux` | Windows / Linux | 运行 `mygo build -platform linux/amd64` 并自动调用 `scripts/pack_linux_deb.py` 修复 `0755` 权限与校验 `.deb`/`.tar.gz` |
 | `pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1` | Windows `x64` | 一站式执行 Vitest、`go test`、`build:win` 与 `--smoke-test` 隔离校验 |
