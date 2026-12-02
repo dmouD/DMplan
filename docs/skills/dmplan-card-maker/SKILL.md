@@ -62,7 +62,7 @@ description: >-
 1. 将结果保存为 UTF-8 编码的 `.md` 文件（如 `<资料名>-dmplan-cards.md`）。若需完整排版范本，参考 [sample-study-pack.md](./examples/sample-study-pack.md)。
 2. 运行内置校验脚本（模拟 DMplan 真实解析器，统计抽卡数量并检测全部陷阱）：
    ```bash
-   node .agents/skills/dmplan-card-maker/scripts/validate-md.mjs "<生成的md路径>"
+   node docs/skills/dmplan-card-maker/scripts/validate-md.mjs "<生成的md路径>"
    ```
 3. 若校验脚本输出任何 `WARN` 或 `ERROR`，立即修正 `.md` 文件并重新校验，直到 **0 告警**。
 4. 向用户汇报：生成文件路径、预计导入的精读章节数 / 精读卡数 / 挖空卡数，并提示导入操作：

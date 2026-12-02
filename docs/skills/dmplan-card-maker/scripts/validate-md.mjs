@@ -5,7 +5,7 @@
  * common formatting pitfalls before the user imports the `.md` file into DMplan.
  *
  * Usage:
- *   node .agents/skills/dmplan-card-maker/scripts/validate-md.mjs <file.md>
+ *   node docs/skills/dmplan-card-maker/scripts/validate-md.mjs <file.md>
  */
 import fs from 'node:fs';
 import path from 'node:path';
