@@ -747,6 +747,82 @@ html.theme-switching *::after {
   }
 }
 
+/* ---------- Tutorial directional graphic transitions & Starfield about ---------- */
+.tutorial-stage-next {
+  animation: tutorial-slide-next 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.tutorial-stage-prev {
+  animation: tutorial-slide-prev 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes tutorial-slide-next {
+  from {
+    opacity: 0;
+    transform: translateX(36px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+@keyframes tutorial-slide-prev {
+  from {
+    opacity: 0;
+    transform: translateX(-36px) scale(0.975);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0) scale(1);
+  }
+}
+
+.tutorial-graphic-pop {
+  animation: tutorial-graphic-pop 0.48s cubic-bezier(0.34, 1.36, 0.64, 1) both;
+}
+
+@keyframes tutorial-graphic-pop {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.starfield-nebula {
+  animation: starfield-nebula-drift 16s ease-in-out infinite alternate;
+}
+
+.starfield-nebula-alt {
+  animation: starfield-nebula-drift 20s ease-in-out infinite alternate-reverse;
+}
+
+@keyframes starfield-nebula-drift {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(28px, 18px, 0) scale(1.12);
+  }
+}
+
+.starfield-orbit {
+  animation: starfield-orbit-spin 26s linear infinite;
+}
+
+@keyframes starfield-orbit-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 /* ---------- Respect reduced-motion preference ---------- */
 @media (prefers-reduced-motion: reduce) {
   *,

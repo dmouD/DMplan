@@ -56,6 +56,7 @@ import { StatsView } from './components/StatsView';
 import { PlannerFocusView } from './components/PlannerFocusView';
 import { CheckInCalendarView } from './components/CheckInCalendarView';
 import { TutorialView } from './components/TutorialView';
+import { AboutStarfieldView } from './components/AboutStarfieldView';
 import { SettingsDataView } from './components/SettingsDataView';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -89,8 +90,9 @@ const TAB_TITLES: Record<NavTab, string> = {
   editor: '富文本制卡与批量导入',
   stats: '记忆曲线与学习统计看板',
   planner: '日程规划与番茄专注',
-  tutorial: '交互式动态使用教程',
+  tutorial: '交互式图形使用教程',
   calendar: '学习坚持打卡日历',
+  about: '关于 DMplan · 开发者与版本',
   settings: '跨平台存储与偏好设置',
 };
 
@@ -1145,6 +1147,13 @@ export const App: React.FC = () => {
             <TutorialView
               onNavigate={setActiveTab}
               onStartStudy={() => handleStartSession(selectedDeckId, 'smart')}
+            />
+          )}
+
+          {activeTab === 'about' && (
+            <AboutStarfieldView
+              platformInfo={platformInfo}
+              onBackToToday={() => setActiveTab('today')}
             />
           )}
 

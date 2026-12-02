@@ -968,7 +968,7 @@ describe('DMplan End-to-End UI Integration', () => {
       ).find((b) => b.textContent?.includes('知识牌组'));
       expect(decksBadgeNav?.textContent).not.toContain('知识牌组0');
 
-      // 3. Tutorial nav exists in sidebar, opens animated tutorial, and can be hidden from Settings
+      // 3. Tutorial nav exists in sidebar, opens manual graphical tutorial with 5 card type diagrams, and can be hidden from Settings
       const tutorialNav = Array.from(
         container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
       ).find((b) => b.textContent?.includes('使用教程'));
@@ -976,8 +976,26 @@ describe('DMplan End-to-End UI Integration', () => {
       await act(async () => {
         tutorialNav!.click();
       });
-      expect(container.textContent).toContain('3 分钟上手 DMplan 抗遗忘学习与渐进精读闭环');
-      expect(container.textContent).toContain('实时动画预览');
+      expect(container.textContent).toContain('DMplan 图形化交互使用教程');
+      expect(container.textContent).toContain('五大卡片题型图形对比');
+      expect(container.querySelectorAll('[data-card-guide]').length).toBe(5);
+
+      const occlusionGuideBtn = container.querySelector<HTMLButtonElement>(
+        '[data-card-guide="occlusion"]'
+      );
+      expect(occlusionGuideBtn).toBeTruthy();
+      await act(async () => {
+        occlusionGuideBtn!.click();
+      });
+      expect(container.textContent).toContain('图片遮罩挖空');
+
+      const step2Btn = container.querySelector<HTMLButtonElement>('[data-tutorial-step="2"]');
+      expect(step2Btn).toBeTruthy();
+      await act(async () => {
+        step2Btn!.click();
+      });
+      expect(container.textContent).toContain('DMplan 图形化交互使用教程（3 / 5）');
+      expect(container.textContent).toContain('四档反馈记忆曲线');
 
       // Hide tutorial in Settings
       await act(async () => {
@@ -995,7 +1013,7 @@ describe('DMplan End-to-End UI Integration', () => {
       ).find((b) => b.textContent?.includes('使用教程'));
       expect(tutorialNavAfterHide).toBeUndefined();
 
-      // 4. Clicking bottom "连续坚持 X 天" button opens Check-in Calendar with marked checked-in days
+      // 4. Clicking bottom "连续坚持 X 天" button opens Check-in Calendar with single-line "已打卡" badge
       const streakBtn = container.querySelector<HTMLButtonElement>(
         '[data-testid="sidebar-streak-btn"]'
       );
@@ -1006,6 +1024,38 @@ describe('DMplan End-to-End UI Integration', () => {
       expect(container.textContent).toContain('学习打卡日历');
       const checkedCells = container.querySelectorAll('[data-checked-in="true"]');
       expect(checkedCells.length).toBeGreaterThan(0);
+      const checkedBadge = Array.from(checkedCells[0].querySelectorAll('span')).find(
+        (s) => s.textContent?.trim() === '已打卡'
+      );
+      expect(checkedBadge).toBeTruthy();
+      expect(checkedBadge!.className).toContain('whitespace-nowrap');
+
+      // 5. Clicking top-left brand emblem opens dynamic starfield About page with developer & version
+      const brandAboutBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="brand-about-btn"]'
+      );
+      expect(brandAboutBtn).toBeTruthy();
+      await act(async () => {
+        brandAboutBtn!.click();
+      });
+      expect(container.querySelector('[data-testid="about-starfield-view"]')).toBeTruthy();
+      expect(container.querySelector('[data-testid="starfield-canvas"]')).toBeTruthy();
+      expect(container.textContent).toContain('dmouD');
+      expect(container.textContent).toContain('v1.0.2');
+
+      // 6. Card editor cloze option displays clean "填空挖空题" without syntax suffix
+      const editorNav = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes('制卡与导入'));
+      expect(editorNav).toBeTruthy();
+      await act(async () => {
+        editorNav!.click();
+      });
+      const clozeOption = container.querySelector<HTMLOptionElement>(
+        '#card-editor-type option[value="cloze"]'
+      );
+      expect(clozeOption).toBeTruthy();
+      expect(clozeOption!.textContent?.trim()).toBe('填空挖空题');
     } finally {
       delete window.dmplanAPI;
     }

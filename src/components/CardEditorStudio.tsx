@@ -462,7 +462,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                         问答题 / 单词闪卡 (正反答案线)
                       </NativeSelectOption>
                       <NativeSelectOption value="cloze">
-                        填空挖空题 ({'{{c1::答案}}'})
+                        填空挖空题
                       </NativeSelectOption>
                       <NativeSelectOption value="passage">
                         README / 长文大段精读卡
