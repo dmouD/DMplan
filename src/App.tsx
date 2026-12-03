@@ -58,6 +58,7 @@ import { PlannerFocusView } from './components/PlannerFocusView';
 import { CheckInCalendarView } from './components/CheckInCalendarView';
 import { TutorialView } from './components/TutorialView';
 import { AboutStarfieldView } from './components/AboutStarfieldView';
+import { RichContent } from './components/RichContent';
 import { SettingsDataView } from './components/SettingsDataView';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1425,7 +1426,7 @@ export const App: React.FC = () => {
           if (!open) setUpdateDialogInfo(null);
         }}
       >
-        <DialogContent className="sm:max-w-[500px]">
+        <DialogContent className="sm:max-w-[580px]">
           <DialogHeader>
             <div className="flex items-center gap-2">
               <Badge variant="soft" className="gap-1">
@@ -1447,8 +1448,24 @@ export const App: React.FC = () => {
           </DialogHeader>
 
           {updateDialogInfo?.releaseNotes && (
-            <div className="max-h-48 overflow-y-auto rounded-xl border bg-subtle p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground/90">
-              {updateDialogInfo.releaseNotes}
+            <div
+              data-testid="update-release-notes"
+              className="max-h-72 overflow-y-auto rounded-xl border bg-subtle px-4 py-3.5 text-foreground/95"
+              onClick={(e) => {
+                const anchor = (e.target as HTMLElement).closest('a[href]') as HTMLAnchorElement | null;
+                if (!anchor) return;
+                const href = anchor.getAttribute('href') || '';
+                if (/^https?:\/\//i.test(href)) {
+                  e.preventDefault();
+                  openExternalLink(href);
+                }
+              }}
+            >
+              <RichContent
+                markdown={updateDialogInfo.releaseNotes}
+                revealAllCloze={true}
+                className="dmplan-release-notes"
+              />
             </div>
           )}
 
