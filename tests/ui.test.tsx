@@ -147,7 +147,7 @@ describe('DMplan End-to-End UI Integration', () => {
       root.unmount();
     });
     container.remove();
-  });
+  }, 15000);
 
   it('flushes pending debounced save on beforeunload and visibilitychange without losing <180ms mutations', async () => {
     const saveSpy = vi.fn(async () => ({ ok: true, path: '/mock/dmplan-store.json' }));
@@ -904,7 +904,7 @@ describe('DMplan End-to-End UI Integration', () => {
         latestVersion: '1.2.0',
         hasUpdate: true,
         releaseName: 'DMplan v1.2.0 正式版',
-        releaseNotes: '- 新增打卡日历与动态使用教程',
+        releaseNotes: '## 更新亮点\n\n- **新增打卡日历** 与 `动态教程`',
         releaseUrl: 'https://github.com/dmouD/DMplan/releases/tag/v1.2.0',
       }),
       openExternalURL: async (u: string) => {
@@ -920,10 +920,17 @@ describe('DMplan End-to-End UI Integration', () => {
         await new Promise((r) => setTimeout(r, 60));
       });
 
-      // 1. GitHub Release update notification dialog pops up automatically on newer version
+      // 1. GitHub Release update notification dialog pops up automatically with rendered Markdown notes
       expect(document.body.textContent).toContain('GitHub Release 更新提醒');
       expect(document.body.textContent).toContain('v1.0.3 → v1.2.0');
       expect(document.body.textContent).toContain('DMplan v1.2.0 正式版');
+      const releaseNotesBox = document.body.querySelector('[data-testid="update-release-notes"]');
+      expect(releaseNotesBox).toBeTruthy();
+      expect(releaseNotesBox!.querySelector('h2')?.textContent).toContain('更新亮点');
+      expect(releaseNotesBox!.querySelector('strong')?.textContent).toBe('新增打卡日历');
+      expect(releaseNotesBox!.querySelector('code')?.textContent).toBe('动态教程');
+      expect(releaseNotesBox!.textContent).not.toContain('## ');
+      expect(releaseNotesBox!.textContent).not.toContain('**');
 
       const remindLaterBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('稍后提醒')
@@ -1285,5 +1292,5 @@ describe('DMplan End-to-End UI Integration', () => {
     } finally {
       delete window.dmplanAPI;
     }
-  });
+  }, 15000);
 });

@@ -869,6 +869,51 @@ html.theme-switching *::after {
   }
 }
 
+/* ---------- Compact prose styling for Release Notes modal ---------- */
+.dmplan-release-notes {
+  --prose-size: 13px;
+  line-height: 1.65;
+}
+
+.dmplan-release-notes .dmplan-h1 {
+  font-size: 1.25em;
+  margin: 0.2em 0 0.55em;
+  padding-bottom: 0.25em;
+}
+
+.dmplan-release-notes .dmplan-h2 {
+  font-size: 1.12em;
+  margin: 0.9em 0 0.45em;
+  padding-bottom: 0.2em;
+}
+
+.dmplan-release-notes .dmplan-h3 {
+  font-size: 1.02em;
+  margin: 0.75em 0 0.35em;
+}
+
+.dmplan-release-notes p,
+.dmplan-release-notes ul,
+.dmplan-release-notes ol {
+  margin: 0.45em 0;
+}
+
+.dmplan-release-notes li {
+  margin: 0.22em 0;
+}
+
+.dmplan-release-notes table {
+  display: block;
+  overflow-x: auto;
+  font-size: 12px;
+  margin: 0.6em 0;
+}
+
+.dmplan-release-notes th,
+.dmplan-release-notes td {
+  padding: 5px 8px;
+}
+
 /* ---------- Respect reduced-motion preference ---------- */
 @media (prefers-reduced-motion: reduce) {
   *,
