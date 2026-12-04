@@ -2000,4 +2000,205 @@ describe('DMplan End-to-End UI Integration', () => {
       container.querySelector('[data-testid="deck-tree-node-d_ch1"]')?.textContent
     ).toContain('1');
   });
+
+  it('prioritizes sub-chapters in the right panel before drilling into cards, and supports right-click deck edit & delete', async () => {
+    const nowIso = new Date('2026-12-04T12:00:00Z').toISOString();
+    const initialDb = createEmptyDatabase();
+    initialDb.decks = [
+      {
+        id: 'd_os',
+        name: '操作系统',
+        parentId: null,
+        description: '课程总目录',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_ch1',
+        name: '操作系统·第1章 操作系统概述',
+        parentId: 'd_os',
+        description: '第1章',
+        icon: 'Layers',
+        accentColor: '#3B82F6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_sec11',
+        name: '操作系统1.1',
+        parentId: 'd_ch1',
+        description: '1.1 节',
+        icon: 'Layers',
+        accentColor: '#8B5CF6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_sec12',
+        name: '操作系统1.2',
+        parentId: 'd_ch1',
+        description: '1.2 节',
+        icon: 'Layers',
+        accentColor: '#F59E0B',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+    initialDb.cards = [
+      {
+        id: 'c_sec11_1',
+        deckId: 'd_sec11',
+        cardType: 'cloze',
+        title: '1.1 系统调用概念卡',
+        front: '题目 {{c1::系统调用}}',
+        back: '解析',
+        tags: ['OS'],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        fsrs: createInitialFSRSState(new Date('2026-12-04T12:00:00Z')),
+      },
+    ];
+
+    const Harness: React.FC = () => {
+      const [dbState, setDbState] = React.useState(initialDb);
+      const [selId, setSelId] = React.useState<string | null>('d_os');
+      return (
+        <DecksView
+          db={dbState}
+          selectedDeckId={selId}
+          onSelectDeck={setSelId}
+          onStartSession={() => {}}
+          onCreateDeck={() => {}}
+          onUpdateDeck={(id, patch) =>
+            setDbState((prev) => ({
+              ...prev,
+              decks: prev.decks.map((d) => (d.id === id ? { ...d, ...patch } : d)),
+            }))
+          }
+          onReparentDeck={(id, parentId) =>
+            setDbState((prev) => ({
+              ...prev,
+              decks: prev.decks.map((d) => (d.id === id ? { ...d, parentId } : d)),
+            }))
+          }
+          onMoveCards={() => {}}
+          onDeleteDeck={(id) => {
+            const target = dbState.decks.find((d) => d.id === id);
+            setDbState((prev) => ({
+              ...prev,
+              decks: prev.decks.filter((d) => d.id !== id),
+              cards: prev.cards.filter((c) => c.deckId !== id),
+            }));
+            setSelId((cur) => (cur === id ? (target?.parentId ?? null) : cur));
+          }}
+          onEditCard={() => {}}
+          onNewCard={() => {}}
+          onToggleStarCard={() => {}}
+          onToggleMasterCard={() => {}}
+          onToggleSuspendCard={() => {}}
+          onDeleteCard={() => {}}
+          onExportDeck={() => {}}
+        />
+      );
+    };
+
+    await act(async () => {
+      root.render(<Harness />);
+    });
+
+    // 1. On root folder 'd_os' (has child d_ch1, 0 direct cards): shows sub-chapter d_ch1 ONLY, NOT c_sec11_1!
+    expect(container.querySelector('[data-testid="subchapters-panel"]')).toBeTruthy();
+    const ch1SubCard = container.querySelector<HTMLElement>(
+      '[data-testid="subchapter-card-d_ch1"]'
+    )!;
+    expect(ch1SubCard).toBeTruthy();
+    expect(container.textContent).not.toContain('1.1 系统调用概念卡');
+
+    // 2. Click sub-chapter card d_ch1 -> drills into d_ch1, shows d_sec11 & d_sec12 sub-chapters, still hides d_sec11's cards
+    await act(async () => {
+      ch1SubCard.click();
+    });
+    expect(container.querySelector('[data-testid="subchapter-card-d_sec11"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="subchapter-card-d_sec12"]')).toBeTruthy();
+    expect(container.textContent).not.toContain('1.1 系统调用概念卡');
+
+    // 3. Click into leaf sub-chapter d_sec11 -> now displays d_sec11's cards!
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="subchapter-card-d_sec11"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="subchapters-panel"]')).toBeNull();
+    expect(container.textContent).toContain('1.1 系统调用概念卡');
+
+    // Click '返回上级' -> returns to d_ch1
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="deck-back-parent-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="subchapter-card-d_sec12"]')).toBeTruthy();
+
+    // 4. Right-click deck node d_sec12 -> edit name via context menu
+    const sec12TreeNode = container.querySelector<HTMLElement>(
+      '[data-testid="deck-tree-node-d_sec12"]'
+    )!;
+    await act(async () => {
+      sec12TreeNode.dispatchEvent(
+        new MouseEvent('contextmenu', { bubbles: true, clientX: 180, clientY: 220 })
+      );
+    });
+    expect(document.body.querySelector('[data-testid="deck-context-menu"]')).toBeTruthy();
+
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="ctx-edit-deck"]')!.click();
+    });
+    const editInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="deck-edit-name-input"]'
+    )!;
+    expect(editInput.value).toBe('操作系统1.2');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    await act(async () => {
+      setter?.call(editInput, '1.2 操作系统的发展历程');
+      editInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="deck-edit-save-btn"]')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="subchapter-card-d_sec12"]')?.textContent
+    ).toContain('1.2 操作系统的发展历程');
+
+    // 5. Right-click sub-chapter card d_sec12 -> delete deck via confirmation dialog
+    await act(async () => {
+      container
+        .querySelector<HTMLElement>('[data-testid="subchapter-card-d_sec12"]')!
+        .dispatchEvent(
+          new MouseEvent('contextmenu', { bubbles: true, clientX: 420, clientY: 300 })
+        );
+    });
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="ctx-delete-deck"]')!.click();
+    });
+    expect(
+      document.body.querySelector('[data-testid="delete-deck-confirm-dialog"]')
+    ).toBeTruthy();
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="confirm-delete-deck-btn"]')!
+        .click();
+    });
+    expect(container.querySelector('[data-testid="subchapter-card-d_sec12"]')).toBeNull();
+    expect(container.querySelector('[data-testid="deck-tree-node-d_sec12"]')).toBeNull();
+  });
 });

@@ -1124,6 +1124,7 @@ export const App: React.FC = () => {
                 showToast(`已将 ${movedCount} 张卡片移动至「${targetDeck.name}」`);
               }}
               onDeleteDeck={(dId) => {
+                const deletedDeck = db.decks.find((d) => d.id === dId);
                 const toRemove = getDescendantDeckIds(db.decks, dId);
                 setDb((prev) =>
                   prev
@@ -1134,14 +1135,20 @@ export const App: React.FC = () => {
                       }
                     : prev
                 );
-                setSelectedDeckId(null);
+                setSelectedDeckId((cur) =>
+                  cur && toRemove.has(cur) ? (deletedDeck?.parentId ?? null) : cur
+                );
                 setEditingCard((cur) =>
                   cur && toRemove.has(cur.deckId) ? null : cur
                 );
                 setEditorDefaultDeckId((cur) =>
                   cur && toRemove.has(cur) ? null : cur
                 );
-                showToast('已删除该牌组及其下属卡片');
+                showToast(
+                  deletedDeck
+                    ? `已删除牌组「${deletedDeck.name}」及其下属卡片`
+                    : '已删除该牌组及其下属卡片'
+                );
               }}
               onEditCard={(card) => {
                 setEditingCard(card);
