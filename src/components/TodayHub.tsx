@@ -1,8 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
-  CheckCircle2,
-  Circle,
   Flame,
   Layers,
   Play,
@@ -22,8 +20,11 @@ import { AnimatedNumber } from './AnimatedNumber';
 import {
   getPriorityMeta,
   sortTasksByPriority,
+  TaskCheckIcon,
   TaskPriorityBadge,
   TaskPriorityStripe,
+  TaskTitleText,
+  useTaskListFlip,
 } from './TaskPriority';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -158,6 +159,8 @@ export const TodayHub: React.FC<TodayHubProps> = ({
     () => sortTasksByPriority(db.tasks.filter((t) => t.dueDate <= todayKey)),
     [db.tasks, todayKey]
   );
+  const { containerRef: todayTasksRef, getRowAnimClass: getTodayRowAnimClass } =
+    useTaskListFlip(todayTasks);
 
   const totalPlannedToday =
     globalStats.dueCount +
@@ -580,13 +583,16 @@ export const TodayHub: React.FC<TodayHubProps> = ({
               暂无今日学习行动项，可在左侧「计划与专注」中添加阶段目标。
             </div>
           ) : (
-            <div className="flex flex-col gap-2.5">
+            <div ref={todayTasksRef} className="flex flex-col gap-2.5">
               {todayTasks.map((task) => (
                 <div
                   key={task.id}
+                  data-task-flip-id={task.id}
+                  data-completed={task.completed ? 'true' : 'false'}
                   data-priority={task.priority}
                   className={cn(
-                    'list-row-enter relative flex items-center justify-between gap-3 overflow-hidden rounded-lg border bg-subtle py-[11px] pr-3.5 pl-4 transition-colors hover:bg-muted',
+                    getTodayRowAnimClass(task.id),
+                    'relative flex items-center justify-between gap-3 overflow-hidden rounded-lg border bg-subtle py-[11px] pr-3.5 pl-4 transition-[background-color,border-color,opacity] duration-300 ease-smooth hover:bg-muted',
                     !task.completed && getPriorityMeta(task.priority).rowClass
                   )}
                 >
@@ -594,25 +600,12 @@ export const TodayHub: React.FC<TodayHubProps> = ({
                   <button
                     type="button"
                     onClick={() => onToggleTask(task.id)}
-                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md bg-transparent p-0 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                    className="group/task flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md bg-transparent p-0 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
                   >
-                    {task.completed ? (
-                      <CheckCircle2 className="size-[19px] shrink-0 text-good" />
-                    ) : (
-                      <Circle className="size-[19px] shrink-0 text-muted-foreground" />
-                    )}
-                    <div className="min-w-0">
+                    <TaskCheckIcon completed={task.completed} className="size-[19px]" />
+                    <div className="min-w-0 flex-1">
                       <div className="flex min-w-0 items-center gap-2">
-                        <span
-                          className={cn(
-                            'truncate text-sm font-semibold',
-                            task.completed
-                              ? 'text-muted-foreground line-through'
-                              : 'text-foreground'
-                          )}
-                        >
-                          {task.title}
-                        </span>
+                        <TaskTitleText title={task.title} completed={task.completed} />
                         <TaskPriorityBadge
                           priority={task.priority}
                           className={task.completed ? 'opacity-50' : undefined}
