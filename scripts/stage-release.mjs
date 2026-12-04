@@ -143,7 +143,31 @@ const winOutDir = path.join(distRelease, 'windows');
 const linuxOutDir = path.join(distRelease, 'linux');
 
 // Clean legacy flat artifacts and recreate platform subdirectories
-fs.rmSync(distRelease, { recursive: true, force: true });
+// (gracefully fall back to per-entry cleanup when Windows Explorer holds an open handle on dist-release/)
+try {
+  fs.rmSync(distRelease, { recursive: true, force: true, maxRetries: 4, retryDelay: 150 });
+} catch {
+  if (fs.existsSync(distRelease)) {
+    for (const entry of fs.readdirSync(distRelease, { withFileTypes: true })) {
+      const fullPath = path.join(distRelease, entry.name);
+      if (entry.isDirectory()) {
+        for (const sub of fs.readdirSync(fullPath)) {
+          try {
+            fs.rmSync(path.join(fullPath, sub), { force: true, maxRetries: 4, retryDelay: 150 });
+          } catch {
+            // Will surface if copyFileSync below also cannot overwrite a locked running binary
+          }
+        }
+      } else {
+        try {
+          fs.rmSync(fullPath, { force: true });
+        } catch {
+          // Ignore locked root file unless overwritten below
+        }
+      }
+    }
+  }
+}
 fs.mkdirSync(winOutDir, { recursive: true });
 fs.mkdirSync(linuxOutDir, { recursive: true });
 
@@ -151,7 +175,28 @@ const staged = [];
 
 function stageFile(platform, src, dst) {
   if (!fs.existsSync(src)) return;
-  fs.copyFileSync(src, dst);
+  try {
+    fs.copyFileSync(src, dst);
+  } catch (err) {
+    // On Windows, if the user currently has dmplan-portable-*.exe open, NTFS forbids overwriting
+    // in place (EBUSY/EPERM) but permits renaming the running image out of the way first.
+    if (
+      (err?.code === 'EBUSY' || err?.code === 'EPERM') &&
+      fs.existsSync(dst)
+    ) {
+      const movedOld = `${dst}.old`;
+      try {
+        if (fs.existsSync(movedOld)) fs.rmSync(movedOld, { force: true });
+      } catch {
+        // Ignore if previous .old is also still open
+      }
+      const fallbackOld = fs.existsSync(movedOld) ? `${dst}.${Date.now()}.old` : movedOld;
+      fs.renameSync(dst, fallbackOld);
+      fs.copyFileSync(src, dst);
+    } else {
+      throw err;
+    }
+  }
   staged.push({ platform, path: dst, size: fs.statSync(dst).size });
 }
 

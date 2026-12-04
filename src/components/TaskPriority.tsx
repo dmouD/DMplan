@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronsUp, Flag, Minus } from 'lucide-react';
 import { PlanTask } from '../types/models';
 import { cn } from '@/lib/utils';
@@ -92,7 +92,7 @@ export const TaskPriorityBadge: React.FC<{
       data-testid="task-priority-badge"
       data-priority={priority ?? 'medium'}
       className={cn(
-        'inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] leading-none font-semibold whitespace-nowrap',
+        'inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] leading-none font-semibold whitespace-nowrap transition-opacity duration-300 ease-smooth',
         meta.badgeClass,
         className
       )}
@@ -111,12 +111,243 @@ export const TaskPriorityStripe: React.FC<{
   <span
     aria-hidden="true"
     className={cn(
-      'absolute inset-y-0 left-0 w-1',
+      'absolute inset-y-0 left-0 w-1 transition-opacity duration-300 ease-smooth',
       getPriorityMeta(priority).accentClass,
       muted && 'opacity-35'
     )}
   />
 );
+
+/** Animated circular checkbox with spring pop + SVG stroke-dashoffset draw on completion. */
+export const TaskCheckIcon: React.FC<{
+  completed: boolean;
+  className?: string;
+}> = ({ completed, className }) => {
+  const prevCompletedRef = useRef<boolean>(completed);
+  const [popping, setPopping] = useState(false);
+
+  useEffect(() => {
+    const wasCompleted = prevCompletedRef.current;
+    prevCompletedRef.current = completed;
+    if (!wasCompleted && completed) {
+      setPopping(true);
+      const timer = window.setTimeout(() => setPopping(false), 400);
+      return () => window.clearTimeout(timer);
+    }
+    setPopping(false);
+    return undefined;
+  }, [completed]);
+
+  return (
+    <span
+      aria-hidden="true"
+      data-testid="task-check-icon"
+      data-completed={completed ? 'true' : 'false'}
+      className={cn(
+        'relative inline-flex size-[18px] shrink-0 items-center justify-center rounded-full border-[1.75px] transition-[border-color,background-color,transform] duration-250 ease-smooth',
+        completed
+          ? 'border-good bg-good/14 text-good'
+          : 'border-muted-foreground/65 bg-transparent text-transparent group-hover/task:border-good/70',
+        popping && 'task-check-pop',
+        className
+      )}
+    >
+      <svg
+        viewBox="0 0 18 18"
+        fill="none"
+        className="size-full"
+      >
+        <path
+          d="M5 9.3L7.7 12L13.1 6.4"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          pathLength={1}
+          strokeDasharray={1}
+          strokeDashoffset={completed ? 0 : 1}
+          className={cn(
+            'transition-[stroke-dashoffset,opacity] duration-300 ease-smooth motion-reduce:transition-none',
+            completed ? 'opacity-100 delay-[35ms]' : 'opacity-0'
+          )}
+        />
+      </svg>
+    </span>
+  );
+};
+
+/** Task title with smooth left-to-right animated strikethrough sweep line. */
+export const TaskTitleText: React.FC<{
+  title: string;
+  completed: boolean;
+  className?: string;
+}> = ({ title, completed, className }) => {
+  const prevCompletedRef = useRef<boolean>(completed);
+  const [sweeping, setSweeping] = useState(false);
+
+  useEffect(() => {
+    const wasCompleted = prevCompletedRef.current;
+    prevCompletedRef.current = completed;
+    if (!wasCompleted && completed) {
+      setSweeping(true);
+      const timer = window.setTimeout(() => setSweeping(false), 450);
+      return () => window.clearTimeout(timer);
+    }
+    setSweeping(false);
+    return undefined;
+  }, [completed]);
+
+  return (
+    <span
+      data-testid="task-title-text"
+      data-completed={completed ? 'true' : 'false'}
+      className={cn(
+        'relative inline-flex max-w-full min-w-0 items-center text-sm font-semibold transition-colors duration-300 ease-smooth',
+        completed ? 'text-muted-foreground/75' : 'text-foreground',
+        className
+      )}
+    >
+      <span className="min-w-0 truncate">{title}</span>
+      <span
+        aria-hidden="true"
+        data-testid="task-strikethrough-line"
+        data-active={completed ? 'true' : 'false'}
+        style={{
+          transform: completed
+            ? 'translateY(-50%) scaleX(1)'
+            : 'translateY(-50%) scaleX(0)',
+        }}
+        className={cn(
+          'pointer-events-none absolute top-1/2 -right-0.5 -left-0.5 h-[2px] origin-left rounded-full transition-[transform,background-color,opacity] duration-350 ease-smooth motion-reduce:transition-none',
+          completed
+            ? sweeping
+              ? 'scale-x-100 bg-good opacity-100'
+              : 'scale-x-100 bg-foreground/55 opacity-100 dark:bg-foreground/60'
+            : 'scale-x-0 bg-good opacity-0'
+        )}
+      />
+    </span>
+  );
+};
+
+/**
+ * FLIP vertical reorder + completion flash choreography for sorted task lists.
+ * Prevents CSS enter-animation restarts on existing rows when `sortTasksByPriority` moves them,
+ * and smoothly glides rows from their old Y position to their new Y position.
+ */
+export function useTaskListFlip(tasks: ReadonlyArray<Pick<PlanTask, 'id' | 'completed'>>) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const prevRectsRef = useRef<Map<string, number>>(new Map());
+  const prevCompletedRef = useRef<Map<string, boolean>>(new Map());
+  const mountedIdsRef = useRef<Set<string>>(new Set());
+  const [flashingIds, setFlashingIds] = useState<Record<string, boolean>>({});
+
+  const signature = tasks.map((t) => `${t.id}:${t.completed ? 1 : 0}`).join('|');
+
+  useLayoutEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+
+    const children = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-task-flip-id]')
+    );
+    const nextRects = new Map<string, number>();
+    const newlyCompleted: string[] = [];
+
+    for (const el of children) {
+      const id = el.dataset.taskFlipId;
+      if (!id) continue;
+      nextRects.set(id, el.getBoundingClientRect().top);
+    }
+
+    for (const t of tasks) {
+      const wasCompleted = prevCompletedRef.current.get(t.id);
+      if (wasCompleted === false && t.completed) {
+        newlyCompleted.push(t.id);
+      }
+      prevCompletedRef.current.set(t.id, t.completed);
+      mountedIdsRef.current.add(t.id);
+    }
+
+    if (newlyCompleted.length > 0) {
+      setFlashingIds((prev) => {
+        const next = { ...prev };
+        for (const id of newlyCompleted) next[id] = true;
+        return next;
+      });
+      const timer = window.setTimeout(() => {
+        setFlashingIds((prev) => {
+          const next = { ...prev };
+          for (const id of newlyCompleted) delete next[id];
+          return next;
+        });
+      }, 540);
+      // Clean up timer if unmounted, without cancelling FLIP below
+      void timer;
+    }
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (!prefersReducedMotion && prevRectsRef.current.size > 0) {
+      const newlyCompletedSet = new Set(newlyCompleted);
+      const movedEls: Array<{ el: HTMLElement; isToggled: boolean }> = [];
+
+      for (const el of children) {
+        const id = el.dataset.taskFlipId;
+        if (!id) continue;
+        const prevTop = prevRectsRef.current.get(id);
+        const nextTop = nextRects.get(id);
+        if (prevTop === undefined || nextTop === undefined) continue;
+        const deltaY = prevTop - nextTop;
+        if (Math.abs(deltaY) < 1) continue;
+
+        const isToggled = newlyCompletedSet.has(id);
+        el.style.transition = 'none';
+        el.style.transform = `translateY(${deltaY}px)`;
+        el.style.zIndex = isToggled ? '2' : '1';
+        movedEls.push({ el, isToggled });
+      }
+
+      if (movedEls.length > 0) {
+        // Force synchronous layout before playing FLIP transform back to 0
+        void container.offsetHeight;
+        const raf = window.requestAnimationFrame(() => {
+          for (const { el, isToggled } of movedEls) {
+            const delayMs = isToggled ? 95 : 45;
+            el.style.transition = `transform 400ms cubic-bezier(0.22, 1, 0.36, 1) ${delayMs}ms`;
+            el.style.transform = 'translateY(0)';
+          }
+        });
+        const cleanupTimer = window.setTimeout(() => {
+          for (const { el } of movedEls) {
+            el.style.transition = '';
+            el.style.transform = '';
+            el.style.zIndex = '';
+          }
+        }, 540);
+        prevRectsRef.current = nextRects;
+        return () => {
+          window.cancelAnimationFrame(raf);
+          window.clearTimeout(cleanupTimer);
+        };
+      }
+    }
+
+    prevRectsRef.current = nextRects;
+    return undefined;
+  }, [signature, tasks]);
+
+  const getRowAnimClass = (taskId: string) =>
+    cn(
+      !mountedIdsRef.current.has(taskId) && 'list-row-enter',
+      flashingIds[taskId] && 'task-row-complete-flash'
+    );
+
+  return { containerRef, getRowAnimClass };
+}
 
 export const TaskPriorityPicker: React.FC<{
   value: TaskPriority;

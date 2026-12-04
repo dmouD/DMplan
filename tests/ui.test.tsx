@@ -10,6 +10,7 @@ import { CardEditorStudio } from '../src/components/CardEditorStudio';
 import { DecksView } from '../src/components/DecksView';
 import { Sidebar } from '../src/components/Sidebar';
 import { TodayHub } from '../src/components/TodayHub';
+import { TutorialView } from '../src/components/TutorialView';
 import { AgentOrganizePanel } from '../src/components/AgentOrganizePanel';
 import { canReparentDeck } from '../src/core/analytics';
 import { parseMarkdownToStudyPack, planHierarchicalImport } from '../src/core/importer';
@@ -2517,5 +2518,181 @@ describe('DMplan End-to-End UI Integration', () => {
     });
     expect(sectionToggle.getAttribute('aria-expanded')).toBe('true');
     expect(sectionBody.className).toContain('grid-rows-[1fr]');
+  });
+
+  it('animates task completion strikethrough & renders complete floating month calendar in PlannerFocusView', async () => {
+    const initialDb = createEmptyDatabase();
+    initialDb.tasks = [
+      {
+        id: 't_anim_1',
+        title: '明天有事需要处理',
+        dueDate: '2026-12-05',
+        priority: 'high',
+        completed: false,
+        estimatedMinutes: 25,
+        createdAt: '2026-12-05T00:00:00Z',
+      },
+      {
+        id: 't_anim_2',
+        title: '精读操作系统第1章',
+        dueDate: '2026-12-06',
+        priority: 'medium',
+        completed: false,
+        estimatedMinutes: 30,
+        createdAt: '2026-12-05T00:00:00Z',
+      },
+    ];
+
+    const Harness: React.FC = () => {
+      const [dbState, setDbState] = React.useState(initialDb);
+      return (
+        <PlannerFocusView
+          db={dbState}
+          onAddTask={(task) =>
+            setDbState((prev) => ({
+              ...prev,
+              tasks: [
+                ...prev.tasks,
+                { ...task, id: `t_${prev.tasks.length + 1}`, createdAt: '2026-12-05T01:00:00Z' },
+              ],
+            }))
+          }
+          onToggleTask={(taskId) =>
+            setDbState((prev) => ({
+              ...prev,
+              tasks: prev.tasks.map((t) =>
+                t.id === taskId ? { ...t, completed: !t.completed } : t
+              ),
+            }))
+          }
+          onDeleteTask={() => {}}
+          onPostponeAllDue={() => {}}
+        />
+      );
+    };
+
+    await act(async () => {
+      root.render(<Harness />);
+    });
+
+    // 1. Verify full month calendar popover opens with all 7 weekdays & 42 day cells and updates date
+    const dateTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="planner-due-date-trigger"]'
+    )!;
+    expect(dateTrigger).toBeTruthy();
+    await act(async () => {
+      dateTrigger.click();
+    });
+
+    const popover = document.body.querySelector<HTMLElement>(
+      '[data-testid="planner-calendar-popover"]'
+    )!;
+    expect(popover).toBeTruthy();
+    expect(popover.querySelectorAll('[data-testid="calendar-days-grid"] button').length).toBe(42);
+    expect(popover.textContent).toContain('一');
+    expect(popover.textContent).toContain('日');
+
+    const nextMonthBtn = popover.querySelector<HTMLButtonElement>(
+      '[data-testid="calendar-next-month"]'
+    )!;
+    await act(async () => {
+      nextMonthBtn.click();
+    });
+    const fifteenthBtn = Array.from(
+      popover.querySelectorAll<HTMLButtonElement>('[data-testid="calendar-days-grid"] button')
+    ).find((b) => b.textContent === '15')!;
+    const pickedDateKey = fifteenthBtn.getAttribute('data-date-key')!;
+    await act(async () => {
+      fifteenthBtn.click();
+    });
+    expect(document.body.querySelector('[data-testid="planner-calendar-popover"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="planner-due-date-value"]')?.textContent
+    ).toBe(pickedDateKey);
+
+    // 2. Verify animated strikethrough sweep line & check-pop on task completion
+    const firstRow = container.querySelector<HTMLElement>('[data-task-flip-id="t_anim_1"]')!;
+    const strikeBefore = firstRow.querySelector<HTMLElement>(
+      '[data-testid="task-strikethrough-line"]'
+    )!;
+    expect(strikeBefore.className).toContain('scale-x-0');
+
+    await act(async () => {
+      firstRow.querySelector('button')!.click();
+    });
+
+    const toggledRow = container.querySelector<HTMLElement>('[data-task-flip-id="t_anim_1"]')!;
+    expect(toggledRow.getAttribute('data-completed')).toBe('true');
+    expect(
+      toggledRow.querySelector('[data-testid="task-strikethrough-line"]')!.className
+    ).toContain('scale-x-100');
+    expect(
+      toggledRow.querySelector('[data-testid="task-check-icon"]')!.className
+    ).toContain('task-check-pop');
+  });
+
+  it('keeps Tutorial STEP 01 layout frame stable, reveals STEP 02 answer on Space without scrolling, and starts STEP 03 at phase ①', async () => {
+    await act(async () => {
+      root.render(<TutorialView onNavigate={() => {}} onStartStudy={() => {}} />);
+    });
+
+    // 1. STEP 01: Outer card pool container stays mounted & locked at uniform height across deck switches
+    const gridEl = container.querySelector<HTMLElement>(
+      '[data-testid="tutorial-step1-diagram-grid"]'
+    )!;
+    const poolBefore = container.querySelector<HTMLElement>(
+      '[data-testid="tutorial-step1-card-pool"]'
+    )!;
+    expect(gridEl.className).toContain('sm:h-[316px]');
+    expect(poolBefore.textContent).toContain('共 4 张');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-demo-deck="child-mdp"]')!.click();
+    });
+    const poolAfterChild = container.querySelector<HTMLElement>(
+      '[data-testid="tutorial-step1-card-pool"]'
+    )!;
+    expect(poolAfterChild).toBe(poolBefore);
+    expect(poolAfterChild.textContent).toContain('共 2 张');
+
+    // 2. STEP 02: Space key prevents default page scroll and toggles flashcard answer reveal
+    const step2Btn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('STEP 02')
+    )!;
+    await act(async () => {
+      step2Btn.click();
+    });
+    expect(container.textContent).not.toContain(
+      '背面解析：未来状态的概率分布仅取决于当前状态与当前动作'
+    );
+
+    let spaceEvent!: KeyboardEvent;
+    await act(async () => {
+      spaceEvent = new KeyboardEvent('keydown', {
+        key: ' ',
+        code: 'Space',
+        bubbles: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(spaceEvent);
+    });
+    expect(spaceEvent.defaultPrevented).toBe(true);
+    expect(container.textContent).toContain(
+      '背面解析：未来状态的概率分布仅取决于当前状态与当前动作'
+    );
+
+    // 3. STEP 03: Opens initially at ① 原始笔记输入 (phase 0) instead of phase 1
+    const step3Btn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('STEP 03')
+    )!;
+    await act(async () => {
+      step3Btn.click();
+    });
+    const phase0Btn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="tutorial-step3-phase-0"]'
+    )!;
+    expect(phase0Btn.getAttribute('aria-pressed')).toBe('true');
+    expect(container.textContent).toContain('编辑态源码');
+    expect(container.textContent).toContain('{{c1::50%::关键数值}}');
   });
 });
