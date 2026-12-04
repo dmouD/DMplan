@@ -8,6 +8,7 @@ import { PlannerFocusView } from '../src/components/PlannerFocusView';
 import { SettingsDataView } from '../src/components/SettingsDataView';
 import { CardEditorStudio } from '../src/components/CardEditorStudio';
 import { DecksView } from '../src/components/DecksView';
+import { Sidebar } from '../src/components/Sidebar';
 import { TodayHub } from '../src/components/TodayHub';
 import { AgentOrganizePanel } from '../src/components/AgentOrganizePanel';
 import { canReparentDeck } from '../src/core/analytics';
@@ -2389,5 +2390,132 @@ describe('DMplan End-to-End UI Integration', () => {
     });
     expect(container.textContent).toContain('专项挖空：新版替换题');
     expect(container.textContent).not.toContain('系统调用');
+  });
+
+  it('supports collapsing and expanding both the Sidebar quick deck tree section and individual parent decks', async () => {
+    const nowIso = new Date('2026-12-05T00:00:00Z').toISOString();
+    const db = createEmptyDatabase();
+    db.decks = [
+      {
+        id: 'd_os',
+        name: '操作系统',
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_ch1',
+        name: '操作系统·第1章',
+        parentId: 'd_os',
+        description: '',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_sec11',
+        name: '操作系统1.1',
+        parentId: 'd_ch1',
+        description: '',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    await act(async () => {
+      root.render(
+        <Sidebar
+          db={db}
+          activeTab="decks"
+          selectedDeckId="d_os"
+          streak={{
+            currentStreak: 1,
+            longestStreak: 1,
+            totalActiveDays: 1,
+            todayCards: 0,
+            todayMinutes: 0,
+          }}
+          onSelectTab={() => {}}
+          onSelectDeck={() => {}}
+          onToggleTheme={() => {}}
+        />
+      );
+    });
+
+    const sectionToggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-deck-tree-toggle"]'
+    )!;
+    const sectionBody = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-deck-tree-body"]'
+    )!;
+    const collapseAllBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-deck-collapse-all-btn"]'
+    )!;
+    const ch1CollapseBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-deck-collapse-d_ch1"]'
+    )!;
+    const ch1Children = container.querySelector<HTMLElement>(
+      '[data-testid="sidebar-deck-children-d_ch1"]'
+    )!;
+
+    expect(sectionToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(ch1CollapseBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(ch1Children.className).toContain('grid-rows-[1fr]');
+
+    // 1. Collapse single parent node d_ch1 -> hides d_sec11 smoothly
+    await act(async () => {
+      ch1CollapseBtn.click();
+    });
+    expect(ch1CollapseBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(ch1Children.className).toContain('grid-rows-[0fr]');
+
+    // 2. Click collapse-all button -> collapses all expandable subtrees (d_os + d_ch1), then expands all on second click
+    await act(async () => {
+      collapseAllBtn.click();
+    });
+    expect(
+      container
+        .querySelector('[data-testid="sidebar-deck-collapse-d_os"]')!
+        .getAttribute('aria-expanded')
+    ).toBe('false');
+
+    await act(async () => {
+      collapseAllBtn.click();
+    });
+    expect(
+      container
+        .querySelector('[data-testid="sidebar-deck-collapse-d_os"]')!
+        .getAttribute('aria-expanded')
+    ).toBe('true');
+    expect(ch1CollapseBtn.getAttribute('aria-expanded')).toBe('true');
+
+    // 3. Collapse the entire "快捷牌组树" section and expand it back
+    await act(async () => {
+      sectionToggle.click();
+    });
+    expect(sectionToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(sectionBody.className).toContain('grid-rows-[0fr]');
+    expect(sectionToggle.textContent).toContain('(1)');
+
+    await act(async () => {
+      sectionToggle.click();
+    });
+    expect(sectionToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(sectionBody.className).toContain('grid-rows-[1fr]');
   });
 });

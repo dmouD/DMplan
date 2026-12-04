@@ -510,7 +510,7 @@ def main() -> None:
 
     root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(root_dir, "package.json"), "r", encoding="utf-8") as f:
-        version = json.load(f).get("version", "1.0.4")
+        version = json.load(f).get("version", "1.0.5")
 
     if args.build:
         run_mygo_linux_build(root_dir)

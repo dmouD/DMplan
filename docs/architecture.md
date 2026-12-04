@@ -1,6 +1,6 @@
 # DMplan 仓库架构与模块职责指南
 
-本文档面向 **DMplan (`v1.0.4`)** 开发者与维护者，基于当前仓库源码梳理整体系统架构、双模运行拓扑、目录布局、Go 桌面宿主与后端模块、React/TypeScript 前端核心引擎与 UI 组件边界、样式与安全策略，以及测试与打包基础设施的职责分工。
+本文档面向 **DMplan (`v1.0.5`)** 开发者与维护者，基于当前仓库源码梳理整体系统架构、双模运行拓扑、目录布局、Go 桌面宿主与后端模块、React/TypeScript 前端核心引擎与 UI 组件边界、样式与安全策略，以及测试与打包基础设施的职责分工。
 
 > 相关文档：
 > - 构建、交叉编译、签名与安装说明：[`build-and-packaging.md`](./build-and-packaging.md)
@@ -102,7 +102,7 @@ studyplan_app/
 ├── .gitignore                          # 忽略 node_modules/、dist/、dist-release/、build/{windows-amd64,linux-amd64,smoke-artifacts}、*.apk、mygo-update.key 等
 ├── .npmrc                              # npm/pnpm 国内镜像源（registry.npmmirror.com）
 ├── AGENT.md                            # 协作分支策略、Conventional Commits 规范与工具链说明
-├── CHANGELOG.md                        # 版本变更记录（当前为 1.0.4）
+├── CHANGELOG.md                        # 版本变更记录（当前为 1.0.5）
 ├── README.md                           # 项目主说明文档
 ├── components.json                     # shadcn/ui 配置（style: new-york, rsc: false, tsx: true, iconLibrary: lucide）
 ├── go.mod                              # Go 1.27.4 模块声明（module dmplan, require github.com/egoist/mygo v0.10.0）
@@ -110,7 +110,7 @@ studyplan_app/
 ├── index.html                          # 前端 HTML 入口，配置严格离线 CSP 与挂载节点 #root
 ├── main.go                             # Go 桌面宿主入口：fallback FS、--smoke-test、单实例锁、窗口与 URL 守卫
 ├── main_test.go                        # main.go 导航守卫单元测试（TestHandleWillNavigate_SchemeGuard）
-├── mygo.config.ts                      # MyGo v0.10.0 配置（版本 1.0.4、输出目录、绑定目标 src/mygo.ts、Ed25519 公钥与 GitHub 仓库）
+├── mygo.config.ts                      # MyGo v0.10.0 配置（版本 1.0.5、输出目录、绑定目标 src/mygo.ts、Ed25519 公钥与 GitHub 仓库）
 ├── package.json                        # 前端依赖与脚本清单（dev/build/generate/dist/test/typecheck）
 ├── pnpm-lock.yaml                      # pnpm 依赖锁定文件
 ├── pnpm-workspace.yaml                 # pnpm 工作区与 allowBuilds（esbuild）白名单
@@ -216,15 +216,15 @@ studyplan_app/
 
 | 文件 | 关键配置与职责 |
 | :--- | :--- |
-| [`package.json`](../package.json) | 声明包名 `dmplan`、版本 `1.0.4`、全部脚本（`dev`, `dev:desktop`, `generate`, `build:web`, `build:win`, `build:linux`, `dist:stage`, `dist:all`, `preview`, `test`, `test:watch`, `typecheck`）及前后端 JS 依赖 |
+| [`package.json`](../package.json) | 声明包名 `dmplan`、版本 `1.0.5`、全部脚本（`dev`, `dev:desktop`, `generate`, `build:web`, `build:win`, `build:linux`, `dist:stage`, `dist:all`, `preview`, `test`, `test:watch`, `typecheck`）及前后端 JS 依赖 |
 | [`go.mod`](../go.mod) | 声明 `module dmplan`、`go 1.27.4` 与 `github.com/egoist/mygo v0.10.0`（间接依赖含 `ebitengine/purego`、`golang.org/x/net`、`golang.org/x/text`） |
-| [`mygo.config.ts`](../mygo.config.ts) | 配置 MyGo 应用标识 `com.dmplan.studyapp`、版本 `1.0.4`、产物目录 `build/`、前端目录 `dist/`、绑定生成路径 `src/mygo.ts`、开发地址 `http://127.0.0.1:5178`、Ed25519 `updates.publicKey`、GitHub 仓库 `dmouD/DMplan` 及 `deltas: 3` |
+| [`mygo.config.ts`](../mygo.config.ts) | 配置 MyGo 应用标识 `com.dmplan.studyapp`、版本 `1.0.5`、产物目录 `build/`、前端目录 `dist/`、绑定生成路径 `src/mygo.ts`、开发地址 `http://127.0.0.1:5178`、Ed25519 `updates.publicKey`、GitHub 仓库 `dmouD/DMplan` 及 `deltas: 3` |
 | [`tsconfig.json`](../tsconfig.json) | 启用 `strict: true`、`jsx: "react-jsx"`、`noEmit: true`，包含 `src` 与 `tests`，定义路径别名 `@/* -> ./src/*` |
 | [`vite.config.ts`](../vite.config.ts) | 设置 `base: './'`、React 与 `@tailwindcss/vite` 插件、`@` 别名、开发端口 `5178`、预览端口 `4178`、构建输出 `dist/`，以及 Vitest `jsdom` 测试配置 |
 | [`components.json`](../components.json) | shadcn/ui CLI 元数据（`style: "new-york"`、`rsc: false`、`tsx: true`、`css: "src/styles/globals.css"`、`iconLibrary: "lucide"`） |
 | [`index.html`](../index.html) | 设置 `lang="zh-CN"`、严格离线 CSP `<meta>`、引用 `./dmplan-icon.svg` 与 `/src/main.tsx` |
 | [`.agents/skills.json`](../.agents/skills.json) | 将本地 AI 技能扫描目录注册为 `docs/skills` |
-| [`CHANGELOG.md`](../CHANGELOG.md) | 维护发版说明（当前记录 `1.0.4` 特性清单） |
+| [`CHANGELOG.md`](../CHANGELOG.md) | 维护发版说明（当前记录 `1.0.5` 特性清单） |
 | [`AGENT.md`](../AGENT.md) | 维护分支保护、`rebase` 同步要求与 Conventional Commits 格式约定 |
 
 ---
