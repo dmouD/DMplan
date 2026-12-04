@@ -89,6 +89,23 @@ export function getDescendantDeckIds(decks: Deck[], rootDeckId: string | null): 
   return result;
 }
 
+export function canReparentDeck(
+  decks: Deck[],
+  deckId: string,
+  nextParentId: string | null
+): boolean {
+  const deck = decks.find((d) => d.id === deckId);
+  if (!deck) return false;
+  const curParent = deck.parentId ?? null;
+  const targetParent = nextParentId ?? null;
+  if (curParent === targetParent) return false;
+  if (targetParent === null) return true;
+  if (deckId === targetParent) return false;
+  if (!decks.some((d) => d.id === targetParent)) return false;
+  const descendants = getDescendantDeckIds(decks, deckId);
+  return !descendants.has(targetParent);
+}
+
 export function computeDeckStats(
   db: DMplanDatabase,
   deckId: string | null,

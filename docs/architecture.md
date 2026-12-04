@@ -1,6 +1,6 @@
 # DMplan 仓库架构与模块职责指南
 
-本文档面向 **DMplan (`v1.0.4`)** 开发者与维护者，基于当前仓库源码梳理整体系统架构、双模运行拓扑、目录布局、Go 桌面宿主与后端模块、React/TypeScript 前端核心引擎与 UI 组件边界、样式与安全策略，以及测试与打包基础设施的职责分工。
+本文档面向 **DMplan (`v1.0.5`)** 开发者与维护者，基于当前仓库源码梳理整体系统架构、双模运行拓扑、目录布局、Go 桌面宿主与后端模块、React/TypeScript 前端核心引擎与 UI 组件边界、样式与安全策略，以及测试与打包基础设施的职责分工。
 
 > 相关文档：
 > - 构建、交叉编译、签名与安装说明：[`build-and-packaging.md`](./build-and-packaging.md)
@@ -102,7 +102,7 @@ studyplan_app/
 ├── .gitignore                          # 忽略 node_modules/、dist/、dist-release/、build/{windows-amd64,linux-amd64,smoke-artifacts}、*.apk、mygo-update.key 等
 ├── .npmrc                              # npm/pnpm 国内镜像源（registry.npmmirror.com）
 ├── AGENT.md                            # 协作分支策略、Conventional Commits 规范与工具链说明
-├── CHANGELOG.md                        # 版本变更记录（当前为 1.0.4）
+├── CHANGELOG.md                        # 版本变更记录（当前为 1.0.5）
 ├── README.md                           # 项目主说明文档
 ├── components.json                     # shadcn/ui 配置（style: new-york, rsc: false, tsx: true, iconLibrary: lucide）
 ├── go.mod                              # Go 1.27.4 模块声明（module dmplan, require github.com/egoist/mygo v0.10.0）
@@ -110,7 +110,7 @@ studyplan_app/
 ├── index.html                          # 前端 HTML 入口，配置严格离线 CSP 与挂载节点 #root
 ├── main.go                             # Go 桌面宿主入口：fallback FS、--smoke-test、单实例锁、窗口与 URL 守卫
 ├── main_test.go                        # main.go 导航守卫单元测试（TestHandleWillNavigate_SchemeGuard）
-├── mygo.config.ts                      # MyGo v0.10.0 配置（版本 1.0.4、输出目录、绑定目标 src/mygo.ts、Ed25519 公钥与 GitHub 仓库）
+├── mygo.config.ts                      # MyGo v0.10.0 配置（版本 1.0.5、输出目录、绑定目标 src/mygo.ts、Ed25519 公钥与 GitHub 仓库）
 ├── package.json                        # 前端依赖与脚本清单（dev/build/generate/dist/test/typecheck）
 ├── pnpm-lock.yaml                      # pnpm 依赖锁定文件
 ├── pnpm-workspace.yaml                 # pnpm 工作区与 allowBuilds（esbuild）白名单
@@ -216,15 +216,15 @@ studyplan_app/
 
 | 文件 | 关键配置与职责 |
 | :--- | :--- |
-| [`package.json`](../package.json) | 声明包名 `dmplan`、版本 `1.0.4`、全部脚本（`dev`, `dev:desktop`, `generate`, `build:web`, `build:win`, `build:linux`, `dist:stage`, `dist:all`, `preview`, `test`, `test:watch`, `typecheck`）及前后端 JS 依赖 |
+| [`package.json`](../package.json) | 声明包名 `dmplan`、版本 `1.0.5`、全部脚本（`dev`, `dev:desktop`, `generate`, `build:web`, `build:win`, `build:linux`, `dist:stage`, `dist:all`, `preview`, `test`, `test:watch`, `typecheck`）及前后端 JS 依赖 |
 | [`go.mod`](../go.mod) | 声明 `module dmplan`、`go 1.27.4` 与 `github.com/egoist/mygo v0.10.0`（间接依赖含 `ebitengine/purego`、`golang.org/x/net`、`golang.org/x/text`） |
-| [`mygo.config.ts`](../mygo.config.ts) | 配置 MyGo 应用标识 `com.dmplan.studyapp`、版本 `1.0.4`、产物目录 `build/`、前端目录 `dist/`、绑定生成路径 `src/mygo.ts`、开发地址 `http://127.0.0.1:5178`、Ed25519 `updates.publicKey`、GitHub 仓库 `dmouD/DMplan` 及 `deltas: 3` |
+| [`mygo.config.ts`](../mygo.config.ts) | 配置 MyGo 应用标识 `com.dmplan.studyapp`、版本 `1.0.5`、产物目录 `build/`、前端目录 `dist/`、绑定生成路径 `src/mygo.ts`、开发地址 `http://127.0.0.1:5178`、Ed25519 `updates.publicKey`、GitHub 仓库 `dmouD/DMplan` 及 `deltas: 3` |
 | [`tsconfig.json`](../tsconfig.json) | 启用 `strict: true`、`jsx: "react-jsx"`、`noEmit: true`，包含 `src` 与 `tests`，定义路径别名 `@/* -> ./src/*` |
 | [`vite.config.ts`](../vite.config.ts) | 设置 `base: './'`、React 与 `@tailwindcss/vite` 插件、`@` 别名、开发端口 `5178`、预览端口 `4178`、构建输出 `dist/`，以及 Vitest `jsdom` 测试配置 |
 | [`components.json`](../components.json) | shadcn/ui CLI 元数据（`style: "new-york"`、`rsc: false`、`tsx: true`、`css: "src/styles/globals.css"`、`iconLibrary: "lucide"`） |
 | [`index.html`](../index.html) | 设置 `lang="zh-CN"`、严格离线 CSP `<meta>`、引用 `./dmplan-icon.svg` 与 `/src/main.tsx` |
 | [`.agents/skills.json`](../.agents/skills.json) | 将本地 AI 技能扫描目录注册为 `docs/skills` |
-| [`CHANGELOG.md`](../CHANGELOG.md) | 维护发版说明（当前记录 `1.0.4` 特性清单） |
+| [`CHANGELOG.md`](../CHANGELOG.md) | 维护发版说明（当前记录 `1.0.5` 特性清单） |
 | [`AGENT.md`](../AGENT.md) | 维护分支保护、`rebase` 同步要求与 Conventional Commits 格式约定 |
 
 ---
@@ -380,7 +380,7 @@ DMplanDatabase (schemaVersion = 1)
 | [`StudySessionModal.tsx`](../src/components/StudySessionModal.tsx) | 全屏沉浸式复习弹窗：自动区分常规闪卡居中布局（`860px`）与 `passage` 双栏学术阅读+粘性 TOC 布局（`1180px`/`1340px`）；支持交互式挖空、图片遮罩点击/全显、选择题即时判分、划词抽卡、`忘记`/`模糊` 当日重现队列插入、`Ctrl+Z` 撤销、快捷键（`Space`/`1-4`）及沉浸专注计时 |
 | [`ReaderStudio.tsx`](../src/components/ReaderStudio.tsx) | 三栏式 README / 长文渐进精读工作台：左侧文档与章节列表（支持标记读完进度），中间富文本阅读区，右侧实时目录（TOC）与文本划词一键生成挖空闪卡 |
 | [`CardEditorStudio.tsx`](../src/components/CardEditorStudio.tsx) | 制卡与导入工作室（滑动指示器三子页）：`create`（支持 5 种题型编辑器、排版工具栏、图片遮罩拖拽绘制与右侧实时预览）、`import`（Markdown/TSV 粘贴或系统文件选择导入并实时预览拆解结果）、`agent`（挂载 `AgentOrganizePanel`） |
-| [`AgentOrganizePanel.tsx`](../src/components/AgentOrganizePanel.tsx) | AI 一键制卡面板：通过 Vite `?raw` 编译期嵌入 [`docs/skills/dmplan-card-maker/SKILL.md`](./skills/dmplan-card-maker/SKILL.md)、[`references/import-spec.md`](./skills/dmplan-card-maker/references/import-spec.md) 与 [`examples/sample-study-pack.md`](./skills/dmplan-card-maker/examples/sample-study-pack.md)；支持一键拉起 4 个网页 AI（ChatGPT / Claude / Grok / DeepSeek）与 8 款本地 Coding Agent（Codex / Claude Desktop / Claude Code / Cursor / Devin / GitHub Copilot / OpenCode / Qoder）深链，或导出/预览离线 Skill 包 |
+| [`AgentOrganizePanel.tsx`](../src/components/AgentOrganizePanel.tsx) | AI 一键制卡面板：通过 Vite `?raw` 编译期嵌入单文件自包含版 [`docs/skills/dmplan-card-maker/SKILL.md`](./skills/dmplan-card-maker/SKILL.md)（内含完整导入语法规范、公式/挖空规则、TSV 规范与标准范本）及 [`examples/sample-study-pack.md`](./skills/dmplan-card-maker/examples/sample-study-pack.md)；支持一键拉起 4 个网页 AI（ChatGPT / Claude / Grok / DeepSeek）与 8 款本地 Coding Agent（Codex / Claude Desktop / Claude Code / Cursor / Devin / GitHub Copilot / OpenCode / Qoder）深链，或导出/预览离线 `SKILL.md` |
 | [`StatsView.tsx`](../src/components/StatsView.tsx) | 记忆科学统计看板：4 项核心 KPI、24 周学习热力图、DHP/FSRS 记忆曲线与最优保持率区间对比图（含经验复习散点）、14 天待复习负荷预测柱图及 5 阶持久度分层 |
 | [`PlannerFocusView.tsx`](../src/components/PlannerFocusView.tsx) | 学习任务 CRUD（`高 / 中 / 常规` 三档优先级分段选择、按「未完成 → 优先级 → 截止日期」排序展示）、同步根级 `usePomodoro` 计时器（含全屏强制专注锁遮罩与紧急放弃确认弹窗）、假期顺延（一键推迟到期卡片）与近期专注记录 |
 | [`TaskPriority.tsx`](../src/components/TaskPriority.tsx) | 任务优先级共享模块：`PRIORITY_META`（高优先级=玫红 `again`、中优先级=琥珀 `hard`、常规=中性灰）、`sortTasksByPriority` 稳定排序、`TaskPriorityBadge` 彩色徽章、`TaskPriorityStripe` 左侧色条与 `TaskPriorityPicker` 分段选择器，供 `PlannerFocusView` 与 `TodayHub` 复用 |

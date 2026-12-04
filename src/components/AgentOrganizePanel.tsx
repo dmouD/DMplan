@@ -13,7 +13,6 @@ import {
   Sparkles,
 } from 'lucide-react';
 import skillMdRaw from '../../docs/skills/dmplan-card-maker/SKILL.md?raw';
-import importSpecRaw from '../../docs/skills/dmplan-card-maker/references/import-spec.md?raw';
 import samplePackRaw from '../../docs/skills/dmplan-card-maker/examples/sample-study-pack.md?raw';
 import { getDesktopAPI, openExternalLink } from '../core/storage';
 import { Badge } from '@/components/ui/badge';
@@ -152,12 +151,12 @@ export const AI_AGENT_TARGETS: AiLaunchTarget[] = [
 ];
 
 const ROTATING_EXAMPLES = [
-  '把《强化学习第3章.pdf》整理为精读卡与核心公式挖空卡',
-  '读取当前目录 README.md，拆出概念定义挖空闪卡并校验格式',
-  '把《操作系统》进程调度与死锁笔记做成可直接导入 DMplan 的 .md',
+  '把《操作系统》第1～3章笔记按章分节生成可自动建三级目录树的 .md 卡片包',
+  '把《强化学习第3章.pdf》按小节整理为分层精读卡与核心公式挖空卡',
+  '读取当前目录 README.md，按章节拆出概念定义挖空闪卡并校验格式',
   '将这篇论文的方法与消融实验提炼成 15 张带提示词的挖空卡',
-  '整理考研政治马原高频易错点，按章节输出精读 + 挖空卡片',
-  '将计算机网络 TCP 拥塞控制讲义转为含 KaTeX 公式的 DMplan 卡片包',
+  '整理考研政治马原高频易错点，按章/节分层输出精读 + 挖空卡片',
+  '将计算机网络 TCP 拥塞控制讲义转为含 KaTeX 公式的分层 DMplan 卡片包',
 ];
 
 const BrandGlyph: React.FC<{ id: BrandIconId; className?: string }> = ({
@@ -282,9 +281,9 @@ async function copyTextSafe(text: string): Promise<boolean> {
 export function buildAgentOrganizePrompt(materialHint: string): string {
   const cleaned = materialHint.trim();
   if (!cleaned) {
-    return `阅读 ${DMPLAN_SKILL_RAW_URL} 并严格遵循其中的 DMplan 制卡规范，将以下学习资料整理为可直接批量导入 DMplan 的 .md 卡片文件：\n<替换为你的本地笔记路径、文章链接或直接粘贴资料内容>`;
+    return `阅读 ${DMPLAN_SKILL_RAW_URL} 并严格遵循其中的 DMplan 分层章节制卡规范（顶部声明 deck: 目录链，## 拆分子章节），将以下学习资料整理为可直接分层导入 DMplan 的 .md 卡片文件：\n<替换为你的本地笔记路径、文章链接或直接粘贴资料内容>`;
   }
-  return `阅读 ${DMPLAN_SKILL_RAW_URL} 并严格遵循其中的 DMplan 制卡规范，按以下要求整理为可直接批量导入 DMplan 的 .md 卡片文件：\n${cleaned}`;
+  return `阅读 ${DMPLAN_SKILL_RAW_URL} 并严格遵循其中的 DMplan 分层章节制卡规范（顶部声明 deck: 目录链，## 拆分子章节），按以下要求整理为可直接分层导入 DMplan 的 .md 卡片文件：\n${cleaned}`;
 }
 
 export function buildAiTargetHref(pattern: string, prompt: string): string {
@@ -309,7 +308,7 @@ export const AgentOrganizePanel: React.FC<AgentOrganizePanelProps> = ({
   const [rotatorIdx, setRotatorIdx] = useState(0);
   const [copiedKey, setCopiedKey] = useState<'prompt' | 'skill' | null>(null);
   const [skillDialogOpen, setSkillDialogOpen] = useState(false);
-  const [skillDialogTab, setSkillDialogTab] = useState<'skill' | 'spec' | 'guide'>('skill');
+  const [skillDialogTab, setSkillDialogTab] = useState<'skill' | 'sample' | 'guide'>('skill');
   const copyTimerRef = useRef<number | null>(null);
   const panelMeasureRef = useRef<HTMLDivElement | null>(null);
   const [panelHeight, setPanelHeight] = useState<number | null>(null);
@@ -388,7 +387,7 @@ export const AgentOrganizePanel: React.FC<AgentOrganizePanelProps> = ({
   const handleCopyFullSkill = async () => {
     await copyTextSafe(offlineFullPrompt);
     markCopied('skill');
-    onNotify?.('已复制完整离线 SKILL.md（无需联网读取 GitHub）');
+    onNotify?.('已复制完整离线 SKILL.md（已内含全部制卡与导入语法规范）');
   };
 
   const handleExportSkill = async () => {
@@ -763,7 +762,7 @@ export const AgentOrganizePanel: React.FC<AgentOrganizePanelProps> = ({
               <span>DMplan Agent 制卡技能（dmplan-card-maker）</span>
             </DialogTitle>
             <DialogDescription>
-              直接内嵌自仓库 <code>docs/skills/dmplan-card-maker/</code>，离线可用。可复制全文给任意模型，或导出放入 Agent 技能目录。
+              单文件 <code>SKILL.md</code> 已完整内嵌 DMplan 拆卡规则、挖空/公式语法表、TSV 规范与标准范本，直接复制或导出单文件即可独立投喂给任意 Agent。
             </DialogDescription>
           </DialogHeader>
 
@@ -771,8 +770,8 @@ export const AgentOrganizePanel: React.FC<AgentOrganizePanelProps> = ({
             <div className="inline-flex gap-1 rounded-lg bg-muted p-1">
               {(
                 [
-                  { id: 'skill', label: 'SKILL.md' },
-                  { id: 'spec', label: '导入语法规范' },
+                  { id: 'skill', label: 'SKILL.md（含完整导入规范）' },
+                  { id: 'sample', label: '标准示范 .md' },
                   { id: 'guide', label: 'Agent 目录配置' },
                 ] as const
               ).map((t) => (
@@ -814,10 +813,10 @@ export const AgentOrganizePanel: React.FC<AgentOrganizePanelProps> = ({
               </pre>
 
               <div className="font-bold text-foreground">
-                2. 永久安装到本机 Agent 技能目录（自动触发）
+                2. 永久安装到本机 Agent 技能目录（单文件即完整规范，自动触发）
               </div>
               <p className="text-muted-foreground">
-                点击右上角「导出 SKILL.md」，或从仓库 <code>docs/skills/dmplan-card-maker/</code> 复制整个目录至以下任意位置：
+                点击右上角「导出 SKILL.md」（已内含全部制卡与导入语法规范，无需附带额外文件），放入以下任意位置即可：
               </p>
               <ul className="list-disc space-y-1.5 pl-4 font-mono text-[11.5px] text-foreground/90">
                 <li>Antigravity 全局：~/.gemini/config/skills/dmplan-card-maker/SKILL.md</li>
@@ -835,7 +834,7 @@ export const AgentOrganizePanel: React.FC<AgentOrganizePanelProps> = ({
             </div>
           ) : (
             <pre className="max-h-[55vh] overflow-y-auto rounded-xl border bg-subtle/60 p-4 font-mono text-[11.5px] leading-relaxed whitespace-pre-wrap text-foreground/90">
-              {skillDialogTab === 'skill' ? skillMdRaw : importSpecRaw}
+              {skillDialogTab === 'skill' ? skillMdRaw : samplePackRaw}
             </pre>
           )}
         </DialogContent>

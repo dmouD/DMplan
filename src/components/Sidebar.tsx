@@ -4,6 +4,9 @@ import {
   BookOpen,
   CalendarCheck2,
   CalendarDays,
+  ChevronDown,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Compass,
   FolderTree,
   Flame,
@@ -15,7 +18,7 @@ import {
   Sun,
 } from 'lucide-react';
 import { DMplanDatabase } from '../types/models';
-import { buildDeckTree, computeDeckStats, StreakSummary } from '../core/analytics';
+import { buildDeckTree, computeDeckStats, DeckNode, StreakSummary } from '../core/analytics';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -81,6 +84,50 @@ export const Sidebar: React.FC<SidebarProps> = ({
   // Sliding active-tab indicator measured from the real DOM position
   const navRef = useRef<HTMLElement | null>(null);
   const [indicator, setIndicator] = useState({ top: 0, height: 0 });
+
+  // Quick deck tree collapse/expand state (whole section + per-parent-deck)
+  const [treeSectionCollapsed, setTreeSectionCollapsed] = useState(false);
+  const [collapsedDeckIds, setCollapsedDeckIds] = useState<Set<string>>(() => new Set());
+
+  const expandableDeckIds = useMemo(() => {
+    const ids: string[] = [];
+    const walk = (nodes: DeckNode[]) => {
+      for (const n of nodes) {
+        if (n.children.length > 0) {
+          ids.push(n.id);
+          walk(n.children);
+        }
+      }
+    };
+    walk(deckTree);
+    return ids;
+  }, [deckTree]);
+
+  const allSubtreesCollapsed =
+    expandableDeckIds.length > 0 &&
+    expandableDeckIds.every((id) => collapsedDeckIds.has(id));
+
+  const toggleDeckSubtree = (e: React.MouseEvent, deckId: string) => {
+    e.stopPropagation();
+    setCollapsedDeckIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(deckId)) {
+        next.delete(deckId);
+      } else {
+        next.add(deckId);
+      }
+      return next;
+    });
+  };
+
+  const toggleAllSubtrees = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (allSubtreesCollapsed) {
+      setCollapsedDeckIds(new Set());
+    } else {
+      setCollapsedDeckIds(new Set(expandableDeckIds));
+    }
+  };
 
   useLayoutEffect(() => {
     const measure = () => {
@@ -161,36 +208,91 @@ export const Sidebar: React.FC<SidebarProps> = ({
     },
   ];
 
-  const renderDeckNodes = (nodes: ReturnType<typeof buildDeckTree>) =>
+  const renderDeckNodes = (nodes: DeckNode[]): React.ReactNode =>
     nodes.map((node) => {
       const dueCount = dueByDeckId.get(node.id) ?? 0;
+      const hasChildren = node.children.length > 0;
+      const isCollapsed = collapsedDeckIds.has(node.id);
       const isSelected = activeTab === 'decks' && selectedDeckId === node.id;
+
       return (
-        <React.Fragment key={node.id}>
-          <button
-            type="button"
+        <div key={node.id} className="flex flex-col">
+          <div
+            data-testid={`sidebar-deck-row-${node.id}`}
+            style={{ paddingLeft: `${8 + node.depth * 13}px` }}
             className={cn(
-              navBtnClass,
-              'py-1.5 text-[13px]',
-              isSelected && 'is-active bg-primary/10 font-semibold text-brand-ink hover:bg-primary/10 hover:text-brand-ink'
+              'group/sdeck flex w-full items-center justify-between gap-1 rounded-lg py-1 pr-2.5 text-[13px] font-medium text-sidebar-foreground transition-[background-color,color] duration-150 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
+              isSelected &&
+                'is-active bg-primary/10 font-semibold text-brand-ink hover:bg-primary/12 hover:text-brand-ink'
             )}
-            style={{ paddingLeft: `${12 + node.depth * 14}px` }}
-            onClick={() => {
-              onSelectDeck(node.id);
-              onSelectTab('decks');
-            }}
           >
-            <span className="flex min-w-0 items-center gap-2.5">
-              <span
-                className="size-2 shrink-0 rounded-full"
-                style={{ background: node.accentColor || '#14B886' }}
-              />
-              <span className="truncate">{node.name}</span>
-            </span>
-            {dueCount > 0 && <Badge variant="due">{dueCount}</Badge>}
-          </button>
-          {node.children.length > 0 && renderDeckNodes(node.children)}
-        </React.Fragment>
+            <div className="flex min-w-0 flex-1 items-center gap-1">
+              {hasChildren ? (
+                <button
+                  type="button"
+                  data-testid={`sidebar-deck-collapse-${node.id}`}
+                  aria-expanded={!isCollapsed}
+                  aria-label={isCollapsed ? `展开 ${node.name}` : `收起 ${node.name}`}
+                  title={isCollapsed ? `展开「${node.name}」子章节` : `收起「${node.name}」子章节`}
+                  onClick={(e) => toggleDeckSubtree(e, node.id)}
+                  className="grid size-4 shrink-0 cursor-pointer place-items-center rounded text-muted-foreground transition-colors hover:bg-background/80 hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+                >
+                  <ChevronDown
+                    className={cn(
+                      'size-3.5 transition-transform duration-200 ease-smooth',
+                      isCollapsed && '-rotate-90'
+                    )}
+                  />
+                </button>
+              ) : (
+                <span className="size-4 shrink-0" aria-hidden="true" />
+              )}
+
+              <button
+                type="button"
+                data-testid={`sidebar-deck-btn-${node.id}`}
+                title={node.name}
+                onClick={() => {
+                  onSelectDeck(node.id);
+                  onSelectTab('decks');
+                }}
+                className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded py-0.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+              >
+                {node.depth === 0 ? (
+                  <span
+                    className="size-2 shrink-0 rounded-full"
+                    style={{ background: node.accentColor || '#14B886' }}
+                  />
+                ) : (
+                  <span className="shrink-0 text-[11px] text-muted-foreground/80">└</span>
+                )}
+                <span className="truncate">{node.name}</span>
+              </button>
+            </div>
+
+            {dueCount > 0 && (
+              <Badge variant="due" className="shrink-0 tabular-nums">
+                {dueCount}
+              </Badge>
+            )}
+          </div>
+
+          {hasChildren && (
+            <div
+              data-testid={`sidebar-deck-children-${node.id}`}
+              className={cn(
+                'grid transition-[grid-template-rows,opacity] duration-200 ease-smooth',
+                isCollapsed
+                  ? 'pointer-events-none grid-rows-[0fr] opacity-0'
+                  : 'grid-rows-[1fr] opacity-100'
+              )}
+            >
+              <div className="flex flex-col gap-0.5 overflow-hidden">
+                {renderDeckNodes(node.children)}
+              </div>
+            </div>
+          )}
+        </div>
       );
     });
 
@@ -274,17 +376,68 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </nav>
 
       <div className="flex flex-col gap-1">
-        <div className={navLabelClass}>
-          <FolderTree className="size-3" />
-          <span>快捷牌组树</span>
+        <div className="flex items-center justify-between gap-1 px-2 pt-1.5 pb-0.5">
+          <button
+            type="button"
+            data-testid="sidebar-deck-tree-toggle"
+            aria-expanded={!treeSectionCollapsed}
+            onClick={() => setTreeSectionCollapsed((v) => !v)}
+            title={treeSectionCollapsed ? '展开快捷牌组树' : '收起快捷牌组树'}
+            className="flex flex-1 cursor-pointer items-center justify-between gap-1.5 rounded-md px-1 py-0.5 text-[11px] font-semibold tracking-wider text-muted-foreground uppercase transition-colors hover:bg-sidebar-accent hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+          >
+            <span className="flex items-center gap-1.5">
+              <FolderTree className="size-3" />
+              <span>快捷牌组树</span>
+              {treeSectionCollapsed && deckTree.length > 0 && (
+                <span className="font-mono text-[10.5px] font-normal text-muted-foreground/80">
+                  ({deckTree.length})
+                </span>
+              )}
+            </span>
+            <ChevronDown
+              className={cn(
+                'size-3.5 shrink-0 transition-transform duration-200 ease-smooth',
+                treeSectionCollapsed && '-rotate-90'
+              )}
+            />
+          </button>
+
+          {!treeSectionCollapsed && expandableDeckIds.length > 0 && (
+            <button
+              type="button"
+              data-testid="sidebar-deck-collapse-all-btn"
+              onClick={toggleAllSubtrees}
+              title={allSubtreesCollapsed ? '展开全部子章节' : '收起全部子章节'}
+              className="grid size-5 shrink-0 cursor-pointer place-items-center rounded text-muted-foreground transition-colors hover:bg-sidebar-accent hover:text-foreground outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring"
+            >
+              {allSubtreesCollapsed ? (
+                <ChevronsUpDown className="size-3.5" />
+              ) : (
+                <ChevronsDownUp className="size-3.5" />
+              )}
+            </button>
+          )}
         </div>
-        {deckTree.length === 0 ? (
-          <div className="px-3 py-1.5 text-xs text-muted-foreground">
-            暂无牌组（点击知识牌组新建）
+
+        <div
+          data-testid="sidebar-deck-tree-body"
+          className={cn(
+            'grid transition-[grid-template-rows,opacity] duration-200 ease-smooth',
+            treeSectionCollapsed
+              ? 'pointer-events-none grid-rows-[0fr] opacity-0'
+              : 'grid-rows-[1fr] opacity-100'
+          )}
+        >
+          <div className="flex flex-col gap-0.5 overflow-hidden">
+            {deckTree.length === 0 ? (
+              <div className="px-3 py-1.5 text-xs text-muted-foreground">
+                暂无牌组（点击知识牌组新建）
+              </div>
+            ) : (
+              renderDeckNodes(deckTree)
+            )}
           </div>
-        ) : (
-          renderDeckNodes(deckTree)
-        )}
+        </div>
       </div>
 
       <div className="mt-auto border-t border-sidebar-border pt-3">

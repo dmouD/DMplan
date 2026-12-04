@@ -20,6 +20,8 @@ import {
   exportDeckToTSV,
   parseDelimitedCards,
   parseMarkdownToStudyPack,
+  planHierarchicalImport,
+  splitDeckPath,
   validateImportedDatabase,
 } from '../src/core/importer';
 import {
@@ -294,7 +296,7 @@ describe('Storage & MyGo Desktop Bridge', () => {
 
     const info = await fetchPlatformInfo();
     expect(info.isElectron).toBe(false);
-    expect(info.appVersion).toBe('1.0.4');
+    expect(info.appVersion).toBe('1.0.5');
     expect(info.storeFilePath).toBe('dmplan_database_v1');
 
     const firstDb = await loadDMplanDatabase();
@@ -713,5 +715,105 @@ describe('Adversarial Analytics & FSRS Edge Cases', () => {
     expect(allStats.newAvailableCount).toBe(0);
     expect(allStats.dueCount).toBe(0);
     expect(buildStudyQueue(db, null, 'smart', now)).toEqual([]);
+  });
+
+  it('plans multi-chapter Markdown & 5-column TSV imports into merged multi-level deck trees without splitting code-block comments', () => {
+    expect(splitDeckPath('操作系统 / 第1章 I/O 与中断')).toEqual([
+      '操作系统',
+      '第1章 I/O 与中断',
+    ]);
+    expect(splitDeckPath('操作系统/第2章 同步/2.3 P/V 操作')).toEqual([
+      '操作系统',
+      '第2章 同步',
+      '2.3 P/V 操作',
+    ]);
+
+    const ch1Md = `---
+deck: 操作系统 / 第1章 操作系统概述
+---
+# 第1章 操作系统概述
+
+## 1.1 基本概念与接口
+
+操作系统负责管理计算机硬件与软件资源，并向上提供统一编程接口与交互命令环境。
+
+\`\`\`python
+# 顶格注释不应把代码块劈成两节
+def syscall_demo():
+    return 0
+\`\`\`
+
+- **系统调用**（System Call）：应用程序请求操作系统内核提供服务的唯一编程接口。
+
+### 专项挖空：系统调用态切换
+
+执行系统调用陷入内核时，处理器状态从用户态切换至 {{c1::核心态::CPU特权级}}。
+
+## 1.2 操作系统的发展与分类
+
+分时操作系统通过时间片轮转机制让多个交互终端用户同时共享同一台主机计算资源。
+
+- **分时系统**：将处理器时间划分为固定时间片轮流分配给各联机终端作业的系统。
+`;
+
+    const ch2Md = `---
+deck: 操作系统 / 第2章 进程与线程
+---
+# 第2章 进程与线程
+
+## 2.1 进程的概念与特征
+
+进程是进程实体的运行过程，是系统进行资源分配和独立调度的基本单位。
+
+- **PCB**（进程控制块）：操作系统感知进程存在的唯一标志，记录进程标识与调度信息。
+`;
+
+    // 1. Batch import Chapter 1 + Chapter 2 into empty workspace -> merges under single root "操作系统"
+    const batch1 = planHierarchicalImport({
+      items: [
+        { fileName: '01-ch1.md', content: ch1Md },
+        { fileName: '02-ch2.md', content: ch2Md },
+      ],
+      existingDecks: [],
+      mountParentId: null,
+      hierarchical: true,
+    });
+
+    const tree1 = buildDeckTree(batch1.allResultDecks);
+    expect(tree1.length).toBe(1);
+    expect(tree1[0].name).toBe('操作系统');
+    expect(tree1[0].children.map((c) => c.name)).toEqual([
+      '第1章 操作系统概述',
+      '第2章 进程与线程',
+    ]);
+    expect(tree1[0].children[0].children.map((c) => c.name)).toEqual([
+      '1.1 基本概念与接口',
+      '1.2 操作系统的发展与分类',
+    ]);
+
+    // Verify ### 专项挖空 attached to 1.1 (1 passage + 1 concept + 1 explicit = 3 cards), NOT a 4th-level deck!
+    const sec11Id = tree1[0].children[0].children[0].id;
+    const sec11Cards = batch1.cards.filter((c) => c.deckId === sec11Id);
+    expect(sec11Cards.length).toBe(3);
+    expect(sec11Cards.some((c) => c.front.includes('def syscall_demo()'))).toBe(true);
+
+    // 2. Import 5-column TSV under existing decks -> reuses 1.1 (flagged in leafDeckIdsToOverwrite) & creates 1.3
+    const tsvContent = [
+      '#deck: 操作系统 / 第1章 操作系统概述',
+      '#front\tback\ttags\tmnemonic\tdeck',
+      '什么是原语？\t执行过程不可被中断的内核指令序列\tOS\t一气呵成\t1.1 基本概念与接口',
+      '中断处理的硬件阶段做什么？\t保存断点并关中断，转入中断隐指令\tOS\t硬件保现场\t1.3 中断与异常机制',
+    ].join('\n');
+
+    const batch2 = planHierarchicalImport({
+      items: [{ fileName: 'os-extra.tsv', content: tsvContent, mode: 'tsv' }],
+      existingDecks: batch1.allResultDecks,
+      mountParentId: null,
+      hierarchical: true,
+    });
+
+    expect(batch2.createdDeckCount).toBe(1); // Only "1.3 中断与异常机制" is new!
+    expect(batch2.reusedDeckCount).toBe(3);  // Reused "操作系统", "第1章", and "1.1"
+    expect(batch2.leafDeckIdsToOverwrite).toEqual([sec11Id]);
   });
 });
