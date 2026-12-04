@@ -154,6 +154,9 @@ export interface AppSettings {
   vacationPostponeDays: number;
   hideTutorialInSidebar?: boolean;
   autoCheckUpdates?: boolean;
+  autoDownloadUpdates?: boolean;
+  updateMirrorFallback?: boolean;
+  updateMirrorPrefix?: string;
   skippedUpdateVersion?: string;
 }
 
@@ -225,6 +228,46 @@ export interface UpdateCheckResult {
   releaseNotes?: string;
   releaseUrl?: string;
   publishedAt?: string;
+  canAutoUpdate?: boolean;
+  autoUpdateDisabledNote?: string;
+  installedReady?: boolean;
+  route?: string;
+}
+
+export interface UpdateConfigOptions {
+  mirrorFallbackEnabled: boolean;
+  customMirrorPrefix: string;
+}
+
+export interface DownloadUpdateOptions {
+  silent: boolean;
+}
+
+export type UpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'downloading'
+  | 'installing'
+  | 'ready'
+  | 'error';
+
+export interface UpdateState {
+  phase: UpdatePhase | string;
+  currentVersion: string;
+  targetVersion?: string;
+  releaseName?: string;
+  releaseNotes?: string;
+  releaseUrl?: string;
+  canAutoUpdate: boolean;
+  disabledReason?: string;
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  route?: string;
+  silent: boolean;
+  installedReady: boolean;
+  errorMessage?: string;
 }
 
 export interface DMplanDesktopAPI {
@@ -235,6 +278,12 @@ export interface DMplanDesktopAPI {
   exportFile: (options: ExportFileOptions) => Promise<ExportFileResult>;
   importFile: (options?: ImportFileOptions | null) => Promise<ImportFileResult>;
   checkForUpdates?: () => Promise<UpdateCheckResult>;
+  configureUpdater?: (opts: UpdateConfigOptions) => Promise<UpdateConfigOptions>;
+  getUpdateState?: () => Promise<UpdateState>;
+  downloadAndInstallUpdate?: (opts?: DownloadUpdateOptions | null) => Promise<UpdateState>;
+  cancelUpdateDownload?: () => Promise<UpdateState>;
+  relaunchToApplyUpdate?: () => Promise<void>;
+  onUpdateState?: (listener: (state: UpdateState) => void) => () => void;
   openExternalURL?: (url: string) => Promise<void>;
 }
 

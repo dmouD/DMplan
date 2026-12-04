@@ -26,29 +26,29 @@
 
 ### 1.1 MyGo WebView 模式架构
 
-- **纯 Go 宿主（`main.go`、`internal/store/store.go`、`internal/app/service.go`）**：使用 Go `1.27.4` 与 `github.com/egoist/mygo v0.10.0`（`CGO_ENABLED=0`），通过 OS 原生 WebView 渲染完整前端界面，取代了传统重型桌面运行时，单可执行文件体积从百兆级大幅缩减至约 11–12 MB：
+- **纯 Go 宿主（`main.go`、`internal/store/store.go`、`internal/app/service.go`）**：使用 Go `1.27.4` 与 `github.com/egoist/mygo v0.10.0`（`CGO_ENABLED=0`），通过 OS 原生 WebView 渲染完整前端界面，取代了传统重型桌面运行时，单可执行文件体积从百兆级大幅缩减至约 13–14 MB（Windows 约 13.9 MB、Linux 约 13.3 MB）：
   - **Windows**：调用系统 **Microsoft Edge WebView2** 运行时。
   - **Ubuntu / Debian Linux**：通过 `purego` 零 CGO 动态加载 **GTK 3**（`libgtk-3-0`）与 **WebKitGTK**（`libwebkit2gtk-4.1-0` / `libwebkit2gtk-4.0-37`）。
-- **前端资产嵌入与类型安全 IPC**：`mygo build` 自动先执行 `pnpm run build:web` 生成 `dist/`，再将其直接嵌入 Go 二进制并通过 `mygo://localhost/`（Windows 下为 `http://mygo.localhost/`）提供离线服务；后端 `DMplanAPI` 通过 `mygo.Bind(...)` 与 `mygo generate` 生成的 `src/mygo.ts` 与前端通信。
+- **前端资产嵌入与类型安全 IPC**：`mygo build` 自动先执行 `pnpm run build:web` 生成 `dist/`，再将其直接嵌入 Go 二进制并通过 `mygo://localhost/`（Windows 下为 `http://mygo.localhost/`）提供离线服务；后端 `DMplanAPI` 通过 `mygo.Bind(...)` 与 `mygo generate` 生成的 `src/mygo.ts` 与前端通信。完整的 Go 宿主、自动更新器、前端核心引擎与 UI 模块职责参阅 [`architecture.md`](./architecture.md)。
 
 ### 1.2 构建产物目录（`build/`）
 
-所有打包命令均将产物输出至项目根目录下的 `build/` 目录（除追踪的应用图标 `build/icon.ico`、`build/icon.png` 及 `build/icons/*.png` 外，编译产物均已被 `.gitignore` 忽略）。以 `1.0.2` 版本为例：
+所有打包命令均将产物输出至项目根目录下的 `build/` 目录（除追踪的应用图标 `build/icon.ico`、`build/icon.png` 及 `build/icons/*.png` 外，编译产物均已被 `.gitignore` 忽略）。以 `1.0.4` 版本为例：
 
 | 产物文件路径（位于 `build/` 下） | 目标系统与架构 | 说明 |
 | :--- | :--- | :--- |
-| `build/windows-amd64/DMplan.exe` | Windows 10 / 11 (`x64`) | **Windows 单文件桌面程序**（PE32+ GUI，纯 Go 零 CGO，内嵌 `dist/` 与图标资源，约 11.8 MB） |
-| `build/linux-amd64/dmplan` | Linux (`amd64`) | **纯 Go（`CGO_ENABLED=0`）ELF64 可执行文件**（仅通过 `purego` 动态引用标准 glibc `dlopen` 符号，无需编译期 GTK/WebKit 链接） |
-| `build/linux-amd64/dmplan_1.0.2_amd64.deb` | Ubuntu 20.04 / 22.04 / 24.04 & Debian (`amd64`) | **Debian 标准安装包**（声明 `libgtk-3-0` 与 WebKitGTK 依赖，含 `0755` 权限二进制、`.desktop`、`md5sums` 与 Hicolor 图标） |
-| `build/linux-amd64/dmplan-1.0.2-linux-amd64.tar.gz` | Linux (`amd64`) | **Linux 便携压缩包**（包含 `0755` 权限 `dmplan` 二进制与 `.desktop` 启动器文件） |
+| `build/windows-amd64/DMplan.exe` | Windows 10 / 11 (`x64`) | **Windows 单文件桌面程序**（PE32+ GUI，纯 Go 零 CGO，内嵌 `dist/` 与图标资源，约 13.9 MB） |
+| `build/linux-amd64/dmplan` | Linux (`amd64`) | **纯 Go（`CGO_ENABLED=0`）ELF64 可执行文件**（仅通过 `purego` 动态引用标准 glibc `dlopen` 符号，无需编译期 GTK/WebKit 链接，约 13.3 MB） |
+| `build/linux-amd64/dmplan_1.0.4_amd64.deb` | Ubuntu 20.04 / 22.04 / 24.04 & Debian (`amd64`) | **Debian 标准安装包**（声明 `libgtk-3-0` 与 WebKitGTK 依赖，含 `0755` 权限二进制、`.desktop`、`md5sums` 与 Hicolor 图标） |
+| `build/linux-amd64/dmplan-1.0.4-linux-amd64.tar.gz` | Linux (`amd64`) | **Linux 便携压缩包**（包含 `0755` 权限 `dmplan` 二进制与 `.desktop` 启动器文件） |
 | `build/smoke-artifacts/smoke-report.json` | Windows 冒烟校验报告 | 执行 `--smoke-test` 后生成的隔离自检报告 |
 
 此外，执行 `pnpm run dist:all`（或在已有 `build/` 产物基础上运行 `pnpm run dist:stage`）会自动清理并按目标平台将最终发行安装包归档到 `dist-release/` 下：
 
-- `dist-release/windows/dmplan-setup-1.0.2-amd64.exe`（Windows NSIS 安装向导版，约 4.2 MB）
-- `dist-release/windows/dmplan-portable-1.0.2-amd64.exe`（Windows 单文件免安装便携版，约 11.8 MB）
-- `dist-release/linux/dmplan_1.0.2_amd64.deb`（Ubuntu / Debian 标准安装包，约 4.9 MB）
-- `dist-release/linux/dmplan-1.0.2-linux-amd64.tar.gz`（Linux 免 root 便携压缩包，约 4.9 MB）
+- `dist-release/windows/dmplan-setup-1.0.4-amd64.exe`（Windows NSIS 安装向导版，约 4.7 MB）
+- `dist-release/windows/dmplan-portable-1.0.4-amd64.exe`（Windows 单文件免安装便携版，约 13.9 MB）
+- `dist-release/linux/dmplan_1.0.4_amd64.deb`（Ubuntu / Debian 标准安装包，约 5.7 MB）
+- `dist-release/linux/dmplan-1.0.4-linux-amd64.tar.gz`（Linux 免 root 便携压缩包，约 5.7 MB）
 
 ---
 
@@ -176,7 +176,7 @@ python scripts/pack_linux_deb.py --build
 
 #### 为什么需要 `scripts/pack_linux_deb.py` 后处理
 
-1. **修复 Windows 交叉编译的 POSIX 可执行位**：在 Windows NTFS 上运行 `mygo build -platform linux/amd64` 时，Go 的 `os.Stat` 无法提供 POSIX `0111` 可执行权限位，导致生成的 `dmplan_1.0.2_amd64.deb`（`./opt/dmplan/dmplan`）与 `dmplan-1.0.2-linux-amd64.tar.gz`（`dmplan`）缺少 `0755` 权限。
+1. **修复 Windows 交叉编译的 POSIX 可执行位**：在 Windows NTFS 上运行 `mygo build -platform linux/amd64` 时，Go 的 `os.Stat` 无法提供 POSIX `0111` 可执行权限位，导致生成的 `dmplan_1.0.4_amd64.deb`（`./opt/dmplan/dmplan`）与 `dmplan-1.0.4-linux-amd64.tar.gz`（`dmplan`）缺少 `0755` 权限。
 2. **原子重打包与全项校验**：`scripts/pack_linux_deb.py` 使用标准库 `tarfile.GNU_FORMAT` 原地修正可执行位（保持文件字节不变，使 `control.tar.gz` 中的 `md5sums` 保持完全有效），随后对所有产物执行严格校验：
    - 验证 `build/linux-amd64/dmplan` 为 `2–40 MB` 的纯 Go（`CGO_ENABLED=0`）x86_64 ELF64 可执行文件（`DT_NEEDED` 仅包含标准 glibc `libdl.so.2` / `libpthread.so.0` / `libc.so.6`）；
    - 验证 `.deb` 的 `ar` 成员顺序（`debian-binary`、`control.tar.gz`、`data.tar.gz`）、`control` 元数据（`Package: dmplan`、`Architecture: amd64`、`Depends` 包含 `libgtk-3-0` 与 `libwebkit2gtk-4.1-0`）、`md5sums` 全量哈希一致、`./opt/dmplan/dmplan` 权限 `0755`、`/usr/bin/dmplan` 软链接、`dmplan.desktop` 配置及 `256x256` / `512x512` PNG 图标；
@@ -228,7 +228,7 @@ python scripts/generate_icons.py
 
 - **安装 `.deb` 软件包**：
   ```bash
-  sudo apt install ./build/linux-amd64/dmplan_1.0.2_amd64.deb
+  sudo apt install ./build/linux-amd64/dmplan_1.0.4_amd64.deb
   ```
   > 建议使用 `apt install ./xxx.deb` 自动安装 `libgtk-3-0` 与 `libwebkit2gtk-4.1-0` 运行时依赖；安装后可在应用菜单点击 **DMplan** 或终端执行 `dmplan` 启动。
 - **卸载 `.deb` 软件包**：
@@ -241,7 +241,7 @@ python scripts/generate_icons.py
 
 ## 6. 版本号升级与发版流程
 
-1. **同步更新版本号**：更新 [`package.json`](../package.json)、[`mygo.config.ts`](../mygo.config.ts)、[`main.go`](../main.go)（`appVersion`）及 [`internal/app/service.go`](../internal/app/service.go)（`defaultAppVersion`）中的版本常量。
+1. **同步更新版本号**：更新 [`package.json`](../package.json)、[`mygo.config.ts`](../mygo.config.ts)、[`main.go`](../main.go)（`appVersion`）、[`internal/app/service.go`](../internal/app/service.go)（`defaultAppVersion`）、[`src/core/storage.ts`](../src/core/storage.ts)（`DEFAULT_APP_VERSION` 与浏览器回退信息）及 [`CHANGELOG.md`](../CHANGELOG.md) 中的版本常量与更新说明。
 2. **重新生成绑定（如有 IPC 变更）并执行全量测试**：
    ```powershell
    pnpm run generate
@@ -266,14 +266,20 @@ python scripts/generate_icons.py
 
 | 文件路径 | 作用说明 |
 | :--- | :--- |
-| [`package.json`](../package.json) | 定义版本号 `version` 与 `dev:desktop`、`generate`、`build:web`、`build:win`、`build:linux`、`test`、`typecheck` 等脚本 |
-| [`mygo.config.ts`](../mygo.config.ts) | MyGo `0.10.0` 构建与打包配置（输出目录 `build/`、前端目录 `dist/`、Windows/Linux 元数据） |
+| [`package.json`](../package.json) | 定义版本号 `version` 与 `dev`、`dev:desktop`、`generate`、`build:web`、`build:win`、`build:linux`、`dist:stage`、`dist:all`、`test`、`typecheck` 等脚本 |
+| [`mygo.config.ts`](../mygo.config.ts) | MyGo `0.10.0` 构建、打包与自动更新配置（输出目录 `build/`、前端目录 `dist/`、绑定 `src/mygo.ts`、Ed25519 `updates.publicKey` 与 GitHub 仓库） |
+| [`tsconfig.json`](../tsconfig.json) | TypeScript 严格模式配置（`strict: true`、`jsx: "react-jsx"`、路径别名 `@/* -> ./src/*`） |
+| [`vite.config.ts`](../vite.config.ts) | Vite 6 打包配置（`base: './'`、React 与 Tailwind v4 插件、开发端口 `5178`）及 Vitest `jsdom` 测试配置 |
+| [`components.json`](../components.json) | shadcn/ui（`new-york` 风格、`lucide` 图标库、`src/styles/globals.css`）配置 |
 | [`go.mod`](../go.mod) | Go `1.27.4` 模块依赖声明（`github.com/egoist/mygo v0.10.0`） |
-| [`main.go`](../main.go) | 纯 Go 桌面宿主入口（单实例锁、外链拦截、`--smoke-test` 与 `--smoke-out` 参数解析） |
+| [`main.go`](../main.go) | 纯 Go 桌面宿主入口（fallback FS、单实例锁、外链拦截、`--smoke-test` 与 `--smoke-out` 参数解析） |
+| [`cmd/resign-update/main.go`](../cmd/resign-update/main.go) | 独立 CLI 工具：使用 Ed25519 密钥对 `update-<target>.json` 进行重签与 `-verify` 验签，支持交叉编译后 `-drop-deltas` |
 | [`internal/store/store.go`](../internal/store/store.go) | 跨平台本地存储实现（`dmplan-store.json`、`.bak` 回退、`.tmp` 原子写入、每日 UTC `backups/`） |
-| [`internal/app/service.go`](../internal/app/service.go) | 绑定至前端的 `DMplanAPI` IPC 接口与原生打开/保存文件对话框 |
+| [`internal/app/service.go`](../internal/app/service.go) | 绑定至前端的 `DMplanAPI` IPC 接口（13 个导出方法）、原生打开/保存文件对话框与 GitHub Release API 回退 |
+| [`internal/app/updater.go`](../internal/app/updater.go) | 应用内自动更新控制器（`mirrorUpdateSource` 国内镜像回退与自定义加速、60s 看门狗、Ed25519 验签、`UpdateStateEvent` 推送） |
 | [`scripts/build-windows.ps1`](../scripts/build-windows.ps1) | Windows 自动化测试、构建与 `--smoke-test` 校验脚本（CRLF） |
-| [`scripts/pack_linux_deb.py`](../scripts/pack_linux_deb.py) | Linux `amd64` 归档权限修复（`0755`）与 ELF64 / `.deb` / `.tar.gz` 完整校验脚本（LF） |
+| [`scripts/pack_linux_deb.py`](../scripts/pack_linux_deb.py) | Linux `amd64` 归档权限修复（`0755`）、ELF64 / `.deb` / `.tar.gz` 完整性校验及更新清单重签脚本 |
+| [`scripts/stage-release.mjs`](../scripts/stage-release.mjs) | 按平台整理 `dist-release/{windows,linux}` 交付目录并调用 `cmd/resign-update -verify` 校验签名（支持 `--build`） |
 | [`scripts/build-ubuntu.sh`](../scripts/build-ubuntu.sh) | Ubuntu 本机测试与 MyGo Linux 打包脚本（LF） |
 | [`scripts/run-ubuntu.sh`](../scripts/run-ubuntu.sh) | Ubuntu 快速启动脚本（LF） |
 | [`scripts/install-ubuntu.sh`](../scripts/install-ubuntu.sh) | Ubuntu 用户桌面启动器安装脚本（LF） |
@@ -301,7 +307,7 @@ python scripts/generate_icons.py
 ### Q4：Ubuntu 安装或启动后无法打开窗口，提示缺少 WebKitGTK 动态库
 - **原因**：系统中尚未安装 GTK 3 或 WebKitGTK 运行库。
 - **解决**：
-  - 使用 `sudo apt install ./build/linux-amd64/dmplan_1.0.2_amd64.deb` 安装，或手动安装依赖：
+  - 使用 `sudo apt install ./build/linux-amd64/dmplan_1.0.4_amd64.deb` 安装，或手动安装依赖：
     ```bash
     sudo apt update
     sudo apt install -y libgtk-3-0 libwebkit2gtk-4.1-0

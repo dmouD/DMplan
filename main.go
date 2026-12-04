@@ -23,7 +23,7 @@ import (
 
 const (
 	appName    = "DMplan"
-	appVersion = "1.0.3"
+	appVersion = "1.0.4"
 )
 
 const fallbackIndexHTML = `<!doctype html>

@@ -13,6 +13,7 @@ build/windows-amd64/
 build/linux-amd64/
 build/smoke-artifacts/
 build/.staging-*/
+build/SHA256SUMS
 *.exe
 *.deb
 *.AppImage
@@ -40,6 +41,7 @@ __pycache__/
 .env
 .env.local
 .env.*.local
+mygo-update.key
 
 # Logs
 *.log
