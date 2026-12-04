@@ -44,6 +44,7 @@ import {
 } from './core/sspMmc';
 import {
   buildStudyQueue,
+  canReparentDeck,
   computeStreakSummary,
   getDescendantDeckIds,
 } from './core/analytics';
@@ -1059,6 +1060,69 @@ export const App: React.FC = () => {
                     : prev
                 )
               }
+              onReparentDeck={(dId, nextParentId) => {
+                if (!canReparentDeck(db.decks, dId, nextParentId)) return;
+                const movingDeck = db.decks.find((d) => d.id === dId);
+                const parentDeck = nextParentId
+                  ? db.decks.find((d) => d.id === nextParentId)
+                  : null;
+                const nowIso = new Date().toISOString();
+                setDb((prev) =>
+                  prev && canReparentDeck(prev.decks, dId, nextParentId)
+                    ? {
+                        ...prev,
+                        decks: prev.decks.map((d) =>
+                          d.id === dId
+                            ? { ...d, parentId: nextParentId, updatedAt: nowIso }
+                            : d
+                        ),
+                      }
+                    : prev
+                );
+                if (movingDeck) {
+                  showToast(
+                    parentDeck
+                      ? `已将「${movingDeck.name}」设为「${parentDeck.name}」的子章节`
+                      : `已将「${movingDeck.name}」移出为顶级牌组`
+                  );
+                }
+              }}
+              onMoveCards={(cardIds, targetDeckId) => {
+                const targetDeck = db.decks.find((d) => d.id === targetDeckId);
+                if (!targetDeck || cardIds.length === 0) return;
+                const idSet = new Set(cardIds);
+                const movedCount = db.cards.filter(
+                  (c) => idSet.has(c.id) && c.deckId !== targetDeckId
+                ).length;
+                if (movedCount === 0) {
+                  showToast(`所选卡片已在「${targetDeck.name}」中`);
+                  return;
+                }
+                const nowIso = new Date().toISOString();
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        cards: prev.cards.map((c) =>
+                          idSet.has(c.id) && c.deckId !== targetDeckId
+                            ? { ...c, deckId: targetDeckId, updatedAt: nowIso }
+                            : c
+                        ),
+                        reviewLogs: prev.reviewLogs.map((l) =>
+                          idSet.has(l.cardId) && l.deckId !== targetDeckId
+                            ? { ...l, deckId: targetDeckId }
+                            : l
+                        ),
+                      }
+                    : prev
+                );
+                setEditingCard((cur) =>
+                  cur && idSet.has(cur.id)
+                    ? { ...cur, deckId: targetDeckId, updatedAt: nowIso }
+                    : cur
+                );
+                showToast(`已将 ${movedCount} 张卡片移动至「${targetDeck.name}」`);
+              }}
               onDeleteDeck={(dId) => {
                 const toRemove = getDescendantDeckIds(db.decks, dId);
                 setDb((prev) =>

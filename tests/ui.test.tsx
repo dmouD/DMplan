@@ -9,6 +9,9 @@ import { SettingsDataView } from '../src/components/SettingsDataView';
 import { CardEditorStudio } from '../src/components/CardEditorStudio';
 import { DecksView } from '../src/components/DecksView';
 import { TodayHub } from '../src/components/TodayHub';
+import { AgentOrganizePanel } from '../src/components/AgentOrganizePanel';
+import { canReparentDeck } from '../src/core/analytics';
+import { parseMarkdownToStudyPack } from '../src/core/importer';
 import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
 import { createInitialFSRSState } from '../src/core/fsrs';
 import type { DMplanDesktopAPI, StudyCard } from '../src/types/models';
@@ -1714,5 +1717,287 @@ describe('DMplan End-to-End UI Integration', () => {
     });
     expect(tabs[0].getAttribute('aria-selected')).toBe('true');
     expect(glider!.style.transform).toBe('translate3d(4px, 4px, 0)');
+  });
+
+  it('exports a 100% self-contained SKILL.md with full Markdown & TSV import specs and valid embedded sample', async () => {
+    let exportedSkillContent = '';
+    let exportedDefaultName = '';
+
+    const mockApi: Partial<DMplanDesktopAPI> = {
+      exportFile: async (opts) => {
+        exportedDefaultName = opts.defaultName ?? '';
+        exportedSkillContent = opts.content;
+        return { canceled: false, filePath: 'C:/tmp/SKILL.md' };
+      },
+    };
+    window.dmplanAPI = mockApi as DMplanDesktopAPI;
+
+    await act(async () => {
+      root.render(
+        <AgentOrganizePanel
+          onLoadSampleToImport={() => {}}
+          onGoToImport={() => {}}
+        />
+      );
+    });
+
+    const exportBtn = container.querySelector<HTMLButtonElement>('[data-testid="agent-export-skill-btn"]');
+    expect(exportBtn).toBeTruthy();
+    await act(async () => {
+      exportBtn!.click();
+    });
+
+    expect(exportedDefaultName).toBe('SKILL.md');
+    expect(exportedSkillContent).toContain('name: dmplan-card-maker');
+    // Must not depend on external relative files when handed standalone to an Agent
+    expect(exportedSkillContent).not.toContain('./references/');
+    expect(exportedSkillContent).not.toContain('./examples/');
+    // Must embed complete Markdown parser rules, exact concept regex, KaTeX/cloze syntax, and TSV 4-col spec
+    expect(exportedSkillContent).toContain('parseMarkdownToStudyPack');
+    expect(exportedSkillContent).toContain('/^[-*]\\s+\\*\\*([^*]{2,40})\\*\\*');
+    expect(exportedSkillContent).toContain('{{c1::标准答案::简短提示词}}');
+    expect(exportedSkillContent).toContain('#front\tback\ttags\tmnemonic');
+    expect(exportedSkillContent).toContain('<br/>');
+
+    // Extract the embedded golden Markdown sample block and verify it parses into 8 valid cards
+    const sampleBlocks = Array.from(
+      exportedSkillContent.matchAll(/```markdown\r?\n(# 强化学习核心定理速查[\s\S]*?)```/g)
+    );
+    expect(sampleBlocks.length).toBe(1);
+    const parsed = parseMarkdownToStudyPack({
+      markdown: sampleBlocks[0][1],
+      deckId: 'deck_test',
+    });
+    expect(parsed.document.title).toBe('强化学习核心定理速查');
+    expect(parsed.generatedCards.filter((c) => c.cardType === 'passage').length).toBe(2);
+    expect(parsed.generatedCards.filter((c) => c.cardType === 'cloze').length).toBe(6);
+
+    // Preview dialog displays the unified self-contained SKILL.md label
+    const previewBtn = container.querySelector<HTMLButtonElement>('[data-testid="agent-preview-skill-btn"]');
+    expect(previewBtn).toBeTruthy();
+    await act(async () => {
+      previewBtn!.click();
+    });
+    expect(document.body.textContent).toContain('SKILL.md（含完整导入规范）');
+  });
+
+  it('supports dragging decks to form sub-chapters (with cycle protection) and batch-moving checked cards to other decks', async () => {
+    const nowIso = new Date('2026-12-04T12:00:00Z').toISOString();
+    const initialDb = createEmptyDatabase();
+    initialDb.decks = [
+      {
+        id: 'd_ch1',
+        name: '操作系统·第1章 操作系统概述',
+        parentId: null,
+        description: '第1章',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_os',
+        name: '操作系统',
+        parentId: null,
+        description: '课程总目录',
+        icon: 'Layers',
+        accentColor: '#3B82F6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_sec11',
+        name: '1.1 基本概念与接口',
+        parentId: null,
+        description: '子节',
+        icon: 'Layers',
+        accentColor: '#8B5CF6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+    initialDb.cards = ['c_1', 'c_2', 'c_3'].map((id, i) => ({
+      id,
+      deckId: 'd_ch1',
+      cardType: 'cloze',
+      title: `概念卡 ${i + 1}`,
+      front: `题目 {{c1::答案 ${i + 1}}}`,
+      back: '解析',
+      tags: ['OS'],
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      fsrs: createInitialFSRSState(new Date('2026-12-04T12:00:00Z')),
+    }));
+
+    const Harness: React.FC = () => {
+      const [dbState, setDbState] = React.useState(initialDb);
+      const [selId, setSelId] = React.useState<string | null>('d_ch1');
+      return (
+        <DecksView
+          db={dbState}
+          selectedDeckId={selId}
+          onSelectDeck={setSelId}
+          onStartSession={() => {}}
+          onCreateDeck={() => {}}
+          onUpdateDeck={(id, patch) =>
+            setDbState((prev) => ({
+              ...prev,
+              decks: prev.decks.map((d) => (d.id === id ? { ...d, ...patch } : d)),
+            }))
+          }
+          onReparentDeck={(id, parentId) => {
+            if (!canReparentDeck(dbState.decks, id, parentId)) return;
+            setDbState((prev) => ({
+              ...prev,
+              decks: prev.decks.map((d) => (d.id === id ? { ...d, parentId } : d)),
+            }));
+          }}
+          onMoveCards={(cardIds, targetDeckId) => {
+            const set = new Set(cardIds);
+            setDbState((prev) => ({
+              ...prev,
+              cards: prev.cards.map((c) =>
+                set.has(c.id) ? { ...c, deckId: targetDeckId } : c
+              ),
+            }));
+          }}
+          onDeleteDeck={() => {}}
+          onEditCard={() => {}}
+          onNewCard={() => {}}
+          onToggleStarCard={() => {}}
+          onToggleMasterCard={() => {}}
+          onToggleSuspendCard={() => {}}
+          onDeleteCard={() => {}}
+          onExportDeck={() => {}}
+        />
+      );
+    };
+
+    await act(async () => {
+      root.render(<Harness />);
+    });
+
+    const fireDragDrop = async (srcEl: Element, dstEl: Element) => {
+      const store = new Map<string, string>();
+      const dataTransfer = {
+        effectAllowed: 'all',
+        dropEffect: 'move',
+        setData: (k: string, v: string) => store.set(k, v),
+        getData: (k: string) => store.get(k) || '',
+      };
+      await act(async () => {
+        const startEv = new Event('dragstart', { bubbles: true, cancelable: true });
+        Object.defineProperty(startEv, 'dataTransfer', { value: dataTransfer });
+        srcEl.dispatchEvent(startEv);
+      });
+      await act(async () => {
+        const overEv = new Event('dragover', { bubbles: true, cancelable: true });
+        Object.defineProperty(overEv, 'dataTransfer', { value: dataTransfer });
+        dstEl.dispatchEvent(overEv);
+      });
+      await act(async () => {
+        const dropEv = new Event('drop', { bubbles: true, cancelable: true });
+        Object.defineProperty(dropEv, 'dataTransfer', { value: dataTransfer });
+        dstEl.dispatchEvent(dropEv);
+      });
+    };
+
+    // 1. Drag d_ch1 onto d_os -> d_ch1 becomes a child chapter under d_os, and d_os aggregates 3 cards
+    const ch1Node = container.querySelector('[data-testid="deck-tree-node-d_ch1"]')!;
+    const osNode = container.querySelector('[data-testid="deck-tree-node-d_os"]')!;
+    expect(ch1Node).toBeTruthy();
+    expect(osNode).toBeTruthy();
+
+    await fireDragDrop(ch1Node, osNode);
+
+    const updatedCh1Node = container.querySelector<HTMLElement>(
+      '[data-testid="deck-tree-node-d_ch1"]'
+    )!;
+    expect(updatedCh1Node.style.paddingLeft).toBe('22px');
+    expect(container.querySelector('[data-testid="deck-tree-collapse-d_os"]')).toBeTruthy();
+    expect(
+      container.querySelector('[data-testid="deck-tree-node-d_os"]')?.textContent
+    ).toContain('3');
+
+    // 2. Cycle prevention: dragging parent d_os onto its own child d_ch1 must be rejected
+    await fireDragDrop(
+      container.querySelector('[data-testid="deck-tree-node-d_os"]')!,
+      container.querySelector('[data-testid="deck-tree-node-d_ch1"]')!
+    );
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="deck-tree-node-d_os"]')!.style
+        .paddingLeft
+    ).toBe('');
+
+    // Also nest d_sec11 under d_ch1 to form a 3-level hierarchy: 操作系统 -> 第1章 -> 1.1 基本概念
+    await fireDragDrop(
+      container.querySelector('[data-testid="deck-tree-node-d_sec11"]')!,
+      container.querySelector('[data-testid="deck-tree-node-d_ch1"]')!
+    );
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="deck-tree-node-d_sec11"]')!.style
+        .paddingLeft
+    ).toBe('36px');
+
+    // 3. Batch-select cards via checkbox + Shift-click and move 2 cards into sub-chapter d_sec11
+    const cb0 = container.querySelector<HTMLButtonElement>('[data-testid="card-checkbox-c_1"]')!;
+    const cb1 = container.querySelector<HTMLButtonElement>('[data-testid="card-checkbox-c_2"]')!;
+    expect(cb0).toBeTruthy();
+    await act(async () => {
+      cb0.click();
+    });
+    expect(container.querySelector('[data-testid="batch-move-bar"]')).toBeTruthy();
+
+    await act(async () => {
+      cb1.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true }));
+    });
+    expect(container.querySelector('[data-testid="batch-move-bar"]')?.textContent).toContain(
+      '已勾选 2 张'
+    );
+
+    // Smart default target selects first child of selectedDeckId ('d_ch1'), which is 'd_sec11'!
+    const targetSelect = container.querySelector<HTMLSelectElement>(
+      '[data-testid="batch-move-target-select"]'
+    )!;
+    expect(targetSelect.value).toBe('d_sec11');
+
+    const submitMoveBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="batch-move-submit-btn"]'
+    )!;
+    await act(async () => {
+      submitMoveBtn.click();
+    });
+
+    // Selection clears, d_sec11 now holds 2 cards, while d_ch1 (including child d_sec11) still aggregates 3!
+    expect(container.querySelector('[data-testid="batch-move-bar"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="deck-tree-node-d_sec11"]')?.textContent
+    ).toContain('2');
+    expect(
+      container.querySelector('[data-testid="deck-tree-node-d_ch1"]')?.textContent
+    ).toContain('3');
+
+    // 4. Dragging child deck back to root ("全部牌组汇总") promotes it to top-level
+    const rootNode = container.querySelector('[data-testid="deck-tree-root"]')!;
+    await fireDragDrop(
+      container.querySelector('[data-testid="deck-tree-node-d_sec11"]')!,
+      rootNode
+    );
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="deck-tree-node-d_sec11"]')!.style
+        .paddingLeft
+    ).toBe('');
+    expect(
+      container.querySelector('[data-testid="deck-tree-node-d_ch1"]')?.textContent
+    ).toContain('1');
   });
 });
