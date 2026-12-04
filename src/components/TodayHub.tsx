@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   CheckCircle2,
@@ -44,7 +44,6 @@ import {
   EmptyTitle,
 } from '@/components/ui/empty';
 import { Progress } from '@/components/ui/progress';
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { cn } from '@/lib/utils';
 
 interface TodayHubProps {
@@ -69,6 +68,74 @@ export const TodayHub: React.FC<TodayHubProps> = ({
   onOpenCalendar,
 }) => {
   const [selectedMode, setSelectedMode] = useState<StudySessionMode>('smart');
+  const modeBarRef = useRef<HTMLDivElement | null>(null);
+  const [modeGlider, setModeGlider] = useState({
+    left: 0,
+    top: 0,
+    width: 0,
+    height: 0,
+  });
+  const [gliderAnimated, setGliderAnimated] = useState(false);
+
+  const handleSelectMode = (next: StudySessionMode) => {
+    if (next === selectedMode) return;
+    setGliderAnimated(true);
+    setSelectedMode(next);
+  };
+
+  useLayoutEffect(() => {
+    let disposed = false;
+    const measure = () => {
+      if (disposed) return;
+      const bar = modeBarRef.current;
+      const activeBtn = bar?.querySelector<HTMLElement>(
+        `[data-mode-id="${selectedMode}"]`
+      );
+      if (!bar || !activeBtn || activeBtn.offsetWidth === 0) return;
+      setModeGlider((prev) =>
+        prev.left === activeBtn.offsetLeft &&
+        prev.top === activeBtn.offsetTop &&
+        prev.width === activeBtn.offsetWidth &&
+        prev.height === activeBtn.offsetHeight
+          ? prev
+          : {
+              left: activeBtn.offsetLeft,
+              top: activeBtn.offsetTop,
+              width: activeBtn.offsetWidth,
+              height: activeBtn.offsetHeight,
+            }
+      );
+    };
+
+    measure();
+
+    const bar = modeBarRef.current;
+    let observer: ResizeObserver | null = null;
+    if (bar && typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(measure);
+      observer.observe(bar);
+    }
+    window.addEventListener('resize', measure);
+    document.fonts?.ready?.then(measure).catch(() => {});
+
+    return () => {
+      disposed = true;
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [selectedMode]);
+
+  useEffect(() => {
+    if (modeGlider.width === 0 || gliderAnimated) return;
+    let raf2 = 0;
+    const raf1 = window.requestAnimationFrame(() => {
+      raf2 = window.requestAnimationFrame(() => setGliderAnimated(true));
+    });
+    return () => {
+      window.cancelAnimationFrame(raf1);
+      if (raf2) window.cancelAnimationFrame(raf2);
+    };
+  }, [modeGlider.width, gliderAnimated]);
   const { globalStats, deckRoots, rootStatsMap } = useMemo(() => {
     const viewDb = {
       decks: db.decks,
@@ -115,6 +182,29 @@ export const TodayHub: React.FC<TodayHubProps> = ({
     { id: 'passage', label: '长文精读专场', desc: '大段推导 / README 章节沉浸式精读自测' },
     { id: 'cram', label: '星标与难点强训', desc: '考前主动突击高难度与星标卡片' },
   ];
+
+  const handleModeKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    index: number
+  ) => {
+    let nextIndex: number | null = null;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+      nextIndex = (index + 1) % modeOptions.length;
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+      nextIndex = (index - 1 + modeOptions.length) % modeOptions.length;
+    } else if (e.key === 'Home') {
+      nextIndex = 0;
+    } else if (e.key === 'End') {
+      nextIndex = modeOptions.length - 1;
+    }
+    if (nextIndex === null) return;
+    e.preventDefault();
+    const nextMode = modeOptions[nextIndex].id;
+    handleSelectMode(nextMode);
+    modeBarRef.current
+      ?.querySelector<HTMLButtonElement>(`[data-mode-id="${nextMode}"]`)
+      ?.focus();
+  };
 
   // SVG Ring calculation
   const radius = 56;
@@ -183,27 +273,61 @@ export const TodayHub: React.FC<TodayHubProps> = ({
             ))}
           </div>
 
-          <Tabs
-            value={selectedMode}
-            onValueChange={(v) => setSelectedMode(v as StudySessionMode)}
-            className="mb-5"
-          >
-            <TabsList
+          <div className="mb-5">
+            <div
+              ref={modeBarRef}
+              role="tablist"
               aria-label="学习模式"
-              className="h-auto max-w-full flex-wrap justify-start gap-1 group-data-[orientation=horizontal]/tabs:h-auto"
+              data-testid="today-mode-tablist"
+              className="relative inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-border/85 bg-muted/90 p-1 shadow-[inset_0_1px_2px_rgba(15,23,42,0.06)] select-none dark:border-border dark:bg-muted/75 dark:shadow-[inset_0_1px_2px_rgba(0,0,0,0.32)]"
             >
-              {modeOptions.map((m) => (
-                <TabsTrigger
-                  key={m.id}
-                  value={m.id}
-                  title={m.desc}
-                  className="h-8 flex-none px-3 text-[13px] data-[state=active]:text-brand-ink"
-                >
-                  {m.label}
-                </TabsTrigger>
-              ))}
-            </TabsList>
-          </Tabs>
+              <span
+                aria-hidden="true"
+                data-testid="today-mode-glider"
+                className={cn(
+                  'pointer-events-none absolute top-0 left-0 z-0 rounded-[9px] bg-linear-to-r from-good to-primary ring-1 ring-primary/60 shadow-[0_4px_14px_-2px_color-mix(in_srgb,var(--primary)_50%,transparent),inset_0_1px_0_rgba(255,255,255,0.28)] will-change-transform dark:from-primary dark:to-emerald-400 dark:ring-emerald-300/45 dark:shadow-[0_4px_16px_-2px_color-mix(in_srgb,var(--primary)_45%,transparent),inset_0_1px_0_rgba(255,255,255,0.35)]',
+                  gliderAnimated &&
+                    'transition-[transform,width,height] duration-[360ms] ease-smooth motion-reduce:transition-none'
+                )}
+                style={{
+                  width: modeGlider.width,
+                  height: modeGlider.height,
+                  transform: `translate3d(${modeGlider.left}px, ${modeGlider.top}px, 0)`,
+                  opacity: modeGlider.width > 0 ? 1 : 0,
+                }}
+              />
+              {modeOptions.map((m, idx) => {
+                const isActive = selectedMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    role="tab"
+                    id={`today-mode-tab-${m.id}`}
+                    aria-selected={isActive}
+                    tabIndex={isActive ? 0 : -1}
+                    data-mode-id={m.id}
+                    data-state={isActive ? 'active' : 'inactive'}
+                    title={m.desc}
+                    onClick={() => handleSelectMode(m.id)}
+                    onKeyDown={(e) => handleModeKeyDown(e, idx)}
+                    className={cn(
+                      'relative z-10 inline-flex h-8 flex-none cursor-pointer items-center justify-center rounded-[9px] px-3 text-[13px] whitespace-nowrap outline-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-offset-1 focus-visible:ring-offset-background',
+                      isActive
+                        ? cn(
+                            'font-semibold text-primary-foreground',
+                            modeGlider.width === 0 &&
+                              'bg-linear-to-r from-good to-primary shadow-sm dark:from-primary dark:to-emerald-400'
+                          )
+                        : 'font-medium text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    {m.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
           <div className="flex flex-wrap items-center gap-3">
             <Button

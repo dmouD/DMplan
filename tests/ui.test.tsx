@@ -8,6 +8,7 @@ import { PlannerFocusView } from '../src/components/PlannerFocusView';
 import { SettingsDataView } from '../src/components/SettingsDataView';
 import { CardEditorStudio } from '../src/components/CardEditorStudio';
 import { DecksView } from '../src/components/DecksView';
+import { TodayHub } from '../src/components/TodayHub';
 import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
 import { createInitialFSRSState } from '../src/core/fsrs';
 import type { DMplanDesktopAPI, StudyCard } from '../src/types/models';
@@ -1614,4 +1615,104 @@ describe('DMplan End-to-End UI Integration', () => {
       delete window.dmplanAPI;
     }
   }, 15000);
+
+  it('renders a prominent sliding glider for TodayHub study modes with mouse and keyboard navigation', async () => {
+    const db = createEmptyDatabase();
+    const startedModes: Array<{ deckId: string | null; mode: string }> = [];
+
+    await act(async () => {
+      root.render(
+        <TodayHub
+          db={db}
+          streak={{
+            currentStreak: 3,
+            longestStreak: 5,
+            totalActiveDays: 8,
+            todayCards: 0,
+            todayMinutes: 0,
+          }}
+          onStartSession={(deckId, mode) => startedModes.push({ deckId, mode })}
+          onOpenReaderDoc={() => {}}
+          onOpenImporter={() => {}}
+          onOpenNewCard={() => {}}
+          onToggleTask={() => {}}
+        />
+      );
+    });
+
+    const tablist = container.querySelector<HTMLElement>('[data-testid="today-mode-tablist"]');
+    const glider = container.querySelector<HTMLElement>('[data-testid="today-mode-glider"]');
+    expect(tablist?.getAttribute('role')).toBe('tablist');
+    expect(glider).toBeTruthy();
+
+    const tabs = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[data-testid="today-mode-tablist"] [role="tab"]')
+    );
+    expect(tabs.map((t) => t.dataset.modeId)).toEqual(['smart', 'review-only', 'passage', 'cram']);
+    expect(tabs[0].getAttribute('aria-selected')).toBe('true');
+    expect(tabs[0].className).toContain('text-primary-foreground');
+
+    // Simulate real DOM layout geometry so glider measurement can be verified in jsdom
+    const rects = [
+      { left: 4, top: 4, width: 170, height: 32 },
+      { left: 178, top: 4, width: 112, height: 32 },
+      { left: 294, top: 4, width: 112, height: 32 },
+      { left: 410, top: 4, width: 124, height: 32 },
+    ];
+    tabs.forEach((btn, i) => {
+      Object.defineProperty(btn, 'offsetLeft', { configurable: true, value: rects[i].left });
+      Object.defineProperty(btn, 'offsetTop', { configurable: true, value: rects[i].top });
+      Object.defineProperty(btn, 'offsetWidth', { configurable: true, value: rects[i].width });
+      Object.defineProperty(btn, 'offsetHeight', { configurable: true, value: rects[i].height });
+    });
+
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'));
+    });
+
+    expect(glider!.style.transform).toBe('translate3d(4px, 4px, 0)');
+    expect(glider!.style.width).toBe('170px');
+    expect(glider!.style.height).toBe('32px');
+    expect(glider!.style.opacity).toBe('1');
+
+    // Click second tab -> glider smoothly slides to review-only
+    await act(async () => {
+      tabs[1].click();
+    });
+    expect(tabs[1].getAttribute('aria-selected')).toBe('true');
+    expect(tabs[0].getAttribute('aria-selected')).toBe('false');
+    expect(glider!.className).toContain('transition-[transform,width,height]');
+    expect(glider!.style.transform).toBe('translate3d(178px, 4px, 0)');
+    expect(glider!.style.width).toBe('112px');
+
+    // ArrowRight moves to passage, End jumps to cram, Home returns to smart
+    await act(async () => {
+      tabs[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    });
+    expect(tabs[2].getAttribute('aria-selected')).toBe('true');
+    expect(glider!.style.transform).toBe('translate3d(294px, 4px, 0)');
+
+    await act(async () => {
+      tabs[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    });
+    expect(tabs[3].getAttribute('aria-selected')).toBe('true');
+    expect(glider!.style.transform).toBe('translate3d(410px, 4px, 0)');
+    expect(glider!.style.width).toBe('124px');
+
+    // Clicking start study CTA forwards the currently selected mode
+    const startBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
+      b.textContent?.includes('开始学习与复习')
+    );
+    expect(startBtn).toBeTruthy();
+    await act(async () => {
+      startBtn!.click();
+    });
+    expect(startedModes).toEqual([{ deckId: null, mode: 'cram' }]);
+
+    await act(async () => {
+      tabs[3].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+    });
+    expect(tabs[0].getAttribute('aria-selected')).toBe('true');
+    expect(glider!.style.transform).toBe('translate3d(4px, 4px, 0)');
+  });
 });
