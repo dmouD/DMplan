@@ -4,7 +4,7 @@ export default defineConfig({
   name: "DMplan",
   slug: "dmplan",
   identifier: "com.dmplan.studyapp",
-  version: "1.0.3",
+  version: "1.0.4",
   copyright: "Copyright © 2026 DMplan Studio",
   publisher: "DMplan Studio",
   license: "MIT",
@@ -15,6 +15,11 @@ export default defineConfig({
   devCommand: "pnpm run dev",
   buildCommand: "pnpm run build:web",
   devUrl: "http://127.0.0.1:5178",
+  updates: {
+    publicKey: "5DA+cuTxg8HEvdwRmnNO80Uy70rjmljUf8zhav5bPGg=",
+    github: "dmouD/DMplan",
+    deltas: 3,
+  },
   windows: {
     displayName: "DMplan",
     installDirName: "DMplan",

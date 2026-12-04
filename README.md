@@ -1,8 +1,8 @@
 # DMplan — 跨平台抗遗忘学习与长文精读复习软件（Windows & Ubuntu）
 
-**DMplan** 是一款离线优先（Offline-First）、基于 **MyGo (`0.10.0`)** 纯 Go 宿主与系统原生 WebView（Windows **WebView2** / Ubuntu **WebKitGTK**）构建的现代化学习规划、闪卡记忆与长文渐进精读工作台（纯 Go `CGO_ENABLED=0`，单可执行文件体积约 11–12 MB）：
+**DMplan** 是一款离线优先（Offline-First）、基于 **MyGo (`0.10.0`)** 纯 Go 宿主与系统原生 WebView（Windows **WebView2** / Ubuntu **WebKitGTK**）构建的现代化学习规划、闪卡记忆与长文渐进精读工作台（纯 Go `CGO_ENABLED=0`，单可执行文件体积约 13–14 MB）：
 
-- **清爽现代双主题视觉设计**：采用薄荷青绿主色调与高留白卡片排版，支持**清爽白昼模式**与**夜间护眼深色模式**一键切换，配备人体工学四档直觉反馈底栏（`认识 / 模糊 / 忘记 / 熟知`）、答案解析分隔线、一键标熟与 `Ctrl+Z` 评分撤回。
+- **清爽现代双主题视觉设计**：基于 **shadcn/ui (`new-york`) + Tailwind CSS v4** 构建薄荷青绿主色调与高留白卡片排版，支持**清爽白昼模式**与**夜间护眼深色模式**丝滑过渡切换，配备人体工学四档直觉反馈底栏（`认识 / 模糊 / 忘记 / 熟知`）、答案解析分隔线、一键标熟与 `Ctrl+Z` 评分撤回。
 - **点击「开始学习」后双版式自适应（闪卡模式 + 宽屏学术精读版式）**：
   - 针对词汇、简答、选择题与图片遮罩卡，采用居中高专注度闪卡视图；
   - 针对长篇定理推导、代码讲义与 `README.md` 章节，进入学习后自动切换为**宽屏学术精读版式 + 右侧浮动目录大纲（TOC）+ 自检通关核对表 + 正文划词一键提炼挖空卡**。
@@ -11,13 +11,20 @@
   - **SSP-MMC 贝尔曼最优控制调度**（Stochastic-Shortest-Path Minimize-Memorization-Cost）：通过贝尔曼值迭代求解状态 $(d, h)$ 到长效记忆终点（$h_{\text{target}} = 360\text{ 天}$）的**最小总记忆时间成本**，个性化锁定每张卡片的**最佳遗忘临界点 $r^*(d, h)$**，并结合历史复习日志自动校准**个人记忆体质系数 $\eta$** 与**智能削峰负载均衡**。
   - **「首评定长期、重现固当日」短时巩固闭环**：当天首次遇到卡片时，点击「认识」直接进入跨天最优周期；点击「模糊」或「忘记」自动排入当日队列后部进行 1～2 轮短时回炉巩固，且当日重现点击「认识」仅确认短时闭环，绝不虚增长期跨天间隔。
 - **五大核心卡片题型与全离线公式渲染**：内置本地打包 KaTeX 字体与渲染管线，无需联网即可渲染行内/独立 LaTeX 数学公式、代码块、GitHub 风格提示框（`[!NOTE]` / `[!TIP]` / `[!IMPORTANT]`），支持**问答题、填空挖空题、多选辨析题、图片拖拽框选遮罩题、长文精读题**。
-- **渐进精读与多格式导入导出**：支持直接导入任意 `README.md` / Markdown 笔记自动拆分为精读章节与概念挖空卡，支持 CSV / TSV 批量导入导出以及 `.dmplan.json` 全量跨平台备份迁移。
+- **AI Agent 快速制卡与多格式导入导出**：内置 **[`dmplan-card-maker`](./docs/skills/dmplan-card-maker/SKILL.md)** 制卡技能与「Agent 快速整理」面板，支持一键拉起 4 款网页 AI 与 8 款主流本地 Coding Agent 自动携带制卡提示词，离线复制/导出 `SKILL.md`；同时支持 `README.md` / Markdown 章节拆解、CSV / TSV 批量导入导出以及 `.dmplan.json` 全量跨平台备份迁移。
+- **专注防分心与可视化引导体验**：内置**跨页常驻番茄专注钟**（切换工作台或进入闪卡复习均持续计时，支持**强制专注锁**防切页分心）、**学习坚持打卡日历**、**6 步交互式图形新手教程**以及 **60fps 动态星空关于页**。
+- **应用内 Ed25519 签名自动更新**：接入 MyGo 原生 `Updater` 支持 `bsdiff` 二进制增量补丁、Ed25519 公钥强验签、后台静默下载与一键重启生效，内置国内加速镜像自动回退与自定义加速前缀配置，更新公告支持完整 Markdown 渲染。
 
 ---
 
-## 一、 快速运行与打包指南
+## 一、 文档导航与快速运行指南
 
-详细环境配置、镜像加速、交叉编译与排障说明请查阅 **[文档索引 (`docs/README.md`)](./docs/README.md)** 与 **[构建与打包指南 (`docs/build-and-packaging.md`)](./docs/build-and-packaging.md)**。
+详细架构说明、构建打包与 AI 制卡规范请查阅 `docs/` 目录：
+
+- **[项目文档索引 (`docs/README.md`)](./docs/README.md)**
+- **[仓库架构与模块职责指南 (`docs/architecture.md`)](./docs/architecture.md)**
+- **[安装包构建与跨平台打包指南 (`docs/build-and-packaging.md`)](./docs/build-and-packaging.md)**
+- **[AI Agent 快速制卡技能 (`docs/skills/dmplan-card-maker/SKILL.md`)](./docs/skills/dmplan-card-maker/SKILL.md)**
 
 ### 1. 环境准备（Go `1.27.4` + Node.js / pnpm）
 
@@ -29,13 +36,13 @@
 ```powershell
 pnpm install
 pnpm run dev:desktop   # 启动 MyGo 开发桌面窗口（前端热更新 + Go IPC）
-pnpm run dist:all      # 一键构建双平台安装包并按平台归档至 dist-release/windows 与 dist-release/linux
+pnpm run dist:all      # 一键构建双平台安装包与签名自动更新产物至 dist-release/
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全量测试 + 构建 + --smoke-test 校验
 ```
 
 - **发版归档目录（`dist-release/`）**：
-  - Windows：`dist-release/windows/dmplan-setup-1.0.2-amd64.exe`（安装向导版）与 `dist-release/windows/dmplan-portable-1.0.2-amd64.exe`（单文件便携版）。
-  - Ubuntu / Linux：`dist-release/linux/dmplan_1.0.2_amd64.deb` 与 `dist-release/linux/dmplan-1.0.2-linux-amd64.tar.gz`。
+  - Windows（`dist-release/windows/`）：`dmplan-setup-1.0.4-amd64.exe`（NSIS 安装向导版）、`dmplan-portable-1.0.4-amd64.exe`（单文件便携版）、`dmplan-1.0.4-windows-amd64.tar.gz` 与 `update-windows-amd64.json`（Ed25519 签名自动更新归档、清单及可选 `.delta` 增量包）。
+  - Ubuntu / Linux（`dist-release/linux/`）：`dmplan_1.0.4_amd64.deb`、`dmplan-1.0.4-linux-amd64.tar.gz`、`update-linux-amd64.json` 与 `install.sh`。
 - **MyGo 编译输出目录**：`build/windows-amd64/DMplan.exe`、`build/linux-amd64/`。
 - **Windows 本地数据目录**：`%APPDATA%\DMplan\dmplan-store.json`（自动维护 `.bak` 滚动备份、`.tmp` 原子写入与每日 UTC 快照至 `backups/dmplan-YYYY-MM-DD.json`）。
 
@@ -43,7 +50,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 
 - **安装已生成的 `.deb` 软件包**（支持在 Windows 或 Linux 上执行 `pnpm run build:linux` 生成）：
   ```bash
-  sudo apt install ./build/linux-amd64/dmplan_1.0.2_amd64.deb
+  sudo apt install ./build/linux-amd64/dmplan_1.0.4_amd64.deb
   # 安装后可直接在系统应用启动器点击 DMplan 图标，或在终端执行：
   dmplan
   ```
@@ -65,36 +72,47 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 | `Space` / `Enter` | 沉浸学习复习中 | 揭晓当前卡片答案、解析与遮罩 |
 | `1` / `2` / `3` / `4` | 揭晓答案后 | 默认 SSP-MMC 模式下依次对应左起 **认识 (1) / 模糊 (2) / 忘记 (3) / 熟知 (4)** |
 | `Ctrl + Z` | 沉浸学习复习中 | 撤回上一张卡片的评分并回退状态 |
-| `Esc` | 沉浸学习复习中 | 保存本次专注时长并退出学习屏 |
-| `Ctrl + N` | 主工作台 | 快速打开五题型富文本制卡器 |
-| `Ctrl + I` | 主工作台 | 快速打开 `README.md` / Markdown / TSV 批量导入器 |
+| `Esc` | 沉浸学习复习 / 关于页 | 保存专注时长退出学习屏，或关闭全屏星空关于页返回上一视图 |
+| `Ctrl + N` | 主工作台 | 快速打开五题型富文本制卡器（番茄钟强制专注锁开启时自动屏蔽） |
+| `Ctrl + I` | 主工作台 | 快速打开 `README.md` / Markdown / TSV 批量导入器（强制专注锁开启时自动屏蔽） |
 
 ---
 
 ## 三、 工程目录结构
 
+完整模块边界与数据流说明请参阅 **[`docs/architecture.md`](./docs/architecture.md)**。
+
 ```text
+├── .agents/skills.json           # AI Agent 技能发现配置（指向 docs/skills）
+├── CHANGELOG.md                  # 版本发布说明（供 MyGo 自动更新清单提取）
 ├── main.go                       # MyGo 桌面宿主入口（单实例锁、外链拦截、--smoke-test 隔离自检）
 ├── go.mod                        # Go 1.27.4 模块配置（github.com/egoist/mygo v0.10.0）
-├── mygo.config.ts                # MyGo 0.10.0 构建配置（输出至 build/，嵌入 dist/）
+├── mygo.config.ts                # MyGo 0.10.0 构建与 Ed25519 自动更新公钥配置
+├── cmd/
+│   └── resign-update/main.go     # 跨平台权限修复后的归档 Ed25519 重签名与验签 CLI 工具
 ├── internal/
 │   ├── store/store.go            # 纯 Go 本地原子化存储（dmplan-store.json / .bak / .tmp / backups/）
-│   └── app/service.go            # mygo.Bind 强类型 IPC 服务（DMplanAPI 与原生文件对话框）
+│   └── app/
+│       ├── service.go            # mygo.Bind 强类型 IPC 服务（DMplanAPI 13 个方法与协议深链白名单）
+│       └── updater.go            # 自动更新状态机、国内镜像回退、自定义加速前缀与进度事件广播
 ├── src/
-│   ├── mygo.ts                   # `mygo generate` 自动生成的类型安全前端 IPC 绑定
+│   ├── App.tsx                   # 根工作台：全局状态、防抖持久化、10 大视图路由与自动更新编排
+│   ├── mygo.ts                   # `mygo generate` 自动生成的强类型前端 IPC 与事件绑定
+│   ├── types/models.ts           # 全局领域数据模型、调度参数与桌面桥接接口定义
 │   ├── core/
 │   │   ├── sspMmc.ts             # SSP-MMC 随机最短路径贝尔曼规划与 DHP 半衰期核心引擎
 │   │   ├── fsrs.ts               # FSRS v5 间隔重复调度引擎与假期顺延算法
 │   │   ├── markdown.ts           # 代码/公式保护 + KaTeX + 交互挖空 + GitHub Callout + TOC 管线
 │   │   ├── importer.ts           # README/Markdown 自动章节拆解、概念提炼与 CSV/TSV 导入导出
-│   │   ├── analytics.ts          # 多级牌组树统计、智能交错队列、24周热力图与遗忘曲线计算
-│   │   ├── storage.ts            # MyGo 桌面 IPC 与浏览器 localStorage 双模存储适配器
-│   │   └── seedData.ts           # 纯净空白工作区初始化与可选演示示例知识库
-│   ├── components/               # 今日看板、牌组管理、沉浸学习/宽屏精读双模界面、制卡器、统计与番茄钟
-│   └── styles/app.css            # 明暗双主题视觉设计系统与学术阅读排版样式
+│   │   ├── analytics.ts          # 多级牌组树统计、智能交错队列、24 周热力图与遗忘曲线计算
+│   │   ├── storage.ts            # MyGo 桌面 IPC 与浏览器 localStorage 双模存储及更新适配器
+│   │   ├── seedData.ts           # 纯净空白工作区初始化与可选演示示例知识库
+│   │   └── usePomodoro.ts        # 根级跨页常驻番茄专注钟与强制专注锁状态机 Hook
+│   ├── components/               # 16 个业务视图与共享组件（今日看板、牌组、学习屏、精读、制卡/Agent整理、打卡日历、教程、星空关于、设置等）与 ui/ 原语
+│   └── styles/                   # globals.css (Tailwind v4 / shadcn 主题变量) 与 app.css (阅读排版及动效)
 ├── packaging/linux/
 │   └── dmplan.desktop            # Linux 桌面启动器模板（LF 换行）
-├── scripts/                      # Windows (.ps1) 与 Linux (.py / .sh) 构建、校验与启动脚本
-├── docs/                         # 工程文档目录（docs/README.md、docs/build-and-packaging.md）
-└── tests/                        # 核心算法、Markdown 公式解析、UI 与 E2E 测试套件
+├── scripts/                      # Windows (.ps1) / Linux (.py / .sh) / Node (.mjs) 构建、重签名与归档脚本
+├── docs/                         # 架构指南 (architecture.md)、打包指南 (build-and-packaging.md) 与内置制卡 Skill
+└── tests/                        # Go 单测配套的前端算法 (core.test.ts)、UI 集成 (ui.test.tsx) 与 E2E 校验套件
 ```

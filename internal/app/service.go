@@ -18,10 +18,11 @@ import (
 	"dmplan/internal/store"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/netproxy"
 )
 
 const (
-	defaultAppVersion    = "1.0.3"
+	defaultAppVersion    = "1.0.4"
 	defaultReleaseAPIURL = "https://api.github.com/repos/dmouD/DMplan/releases/latest"
 	defaultReleasesURL   = "https://github.com/dmouD/DMplan/releases"
 )
@@ -77,13 +78,17 @@ type ImportFileResult struct {
 
 // UpdateCheckResult describes the latest GitHub release compared against the running version.
 type UpdateCheckResult struct {
-	CurrentVersion string `json:"currentVersion"`
-	LatestVersion  string `json:"latestVersion"`
-	HasUpdate      bool   `json:"hasUpdate"`
-	ReleaseName    string `json:"releaseName,omitempty"`
-	ReleaseNotes   string `json:"releaseNotes,omitempty"`
-	ReleaseURL     string `json:"releaseUrl,omitempty"`
-	PublishedAt    string `json:"publishedAt,omitempty"`
+	CurrentVersion         string `json:"currentVersion"`
+	LatestVersion          string `json:"latestVersion"`
+	HasUpdate              bool   `json:"hasUpdate"`
+	ReleaseName            string `json:"releaseName,omitempty"`
+	ReleaseNotes           string `json:"releaseNotes,omitempty"`
+	ReleaseURL             string `json:"releaseUrl,omitempty"`
+	PublishedAt            string `json:"publishedAt,omitempty"`
+	CanAutoUpdate          bool   `json:"canAutoUpdate"`
+	AutoUpdateDisabledNote string `json:"autoUpdateDisabledNote,omitempty"`
+	InstalledReady         bool   `json:"installedReady,omitempty"`
+	Route                  string `json:"route,omitempty"`
 }
 
 // DialogProvider abstracts native open/save file dialogs for testing.
@@ -119,6 +124,9 @@ type Config struct {
 	AppVersion    string
 	GOOS          string
 	GOARCH        string
+	updater       updaterBackend
+	updateSource  *mirrorUpdateSource
+	emitUpdate    func(UpdateState)
 }
 
 // DMplanAPI exposes typed IPC methods bound via mygo.Bind.
@@ -132,6 +140,7 @@ type DMplanAPI struct {
 	appVersion    string
 	goos          string
 	goarch        string
+	updaterCtrl   *updaterController
 }
 
 // NewDMplanAPI constructs a DMplanAPI service with production defaults for omitted dependencies.
@@ -153,7 +162,10 @@ func NewDMplanAPI(cfg Config) (*DMplanAPI, error) {
 	}
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 8 * time.Second}
+		httpClient = &http.Client{
+			Timeout:   8 * time.Second,
+			Transport: netproxy.Transport().Clone(),
+		}
 	}
 	releaseAPIURL := strings.TrimSpace(cfg.ReleaseAPIURL)
 	if releaseAPIURL == "" {
@@ -171,6 +183,14 @@ func NewDMplanAPI(cfg Config) (*DMplanAPI, error) {
 	if goarch == "" {
 		goarch = runtime.GOARCH
 	}
+	updaterCtrl := newUpdaterController(
+		goos,
+		goarch,
+		appVersion,
+		cfg.updater,
+		cfg.updateSource,
+		cfg.emitUpdate,
+	)
 	return &DMplanAPI{
 		store:         cfg.Store,
 		dialog:        dialog,
@@ -181,6 +201,7 @@ func NewDMplanAPI(cfg Config) (*DMplanAPI, error) {
 		appVersion:    appVersion,
 		goos:          goos,
 		goarch:        goarch,
+		updaterCtrl:   updaterCtrl,
 	}, nil
 }
 
@@ -322,8 +343,48 @@ type githubReleasePayload struct {
 	Prerelease  bool   `json:"prerelease"`
 }
 
-// CheckForUpdates queries GitHub Releases for the latest published version of DMplan.
+// CheckForUpdates checks for a newer published DMplan release using the signed
+// native updater (with mirror fallback / custom accelerator support) and falls
+// back to the GitHub Releases API when native self-update is unavailable.
 func (a *DMplanAPI) CheckForUpdates(ctx context.Context) (UpdateCheckResult, error) {
+	reqCtx := ctx
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	return a.updaterCtrl.Check(reqCtx, a.checkGitHubReleaseAPI)
+}
+
+// ConfigureUpdater updates mirror fallback and custom accelerator settings for in-app updates.
+func (a *DMplanAPI) ConfigureUpdater(opts UpdateConfigOptions) (UpdateConfigOptions, error) {
+	return a.updaterCtrl.Configure(opts)
+}
+
+// GetUpdateState returns the current live auto-update state snapshot.
+func (a *DMplanAPI) GetUpdateState() UpdateState {
+	return a.updaterCtrl.State()
+}
+
+// DownloadAndInstallUpdate downloads, verifies Ed25519 signature, and installs
+// the latest pending update asynchronously while streaming progress events.
+func (a *DMplanAPI) DownloadAndInstallUpdate(ctx context.Context, opts *DownloadUpdateOptions) (UpdateState, error) {
+	reqCtx := ctx
+	if reqCtx == nil {
+		reqCtx = context.Background()
+	}
+	return a.updaterCtrl.DownloadAndInstall(reqCtx, opts, a.checkGitHubReleaseAPI)
+}
+
+// CancelUpdateDownload cancels an active update download and resets state cleanly.
+func (a *DMplanAPI) CancelUpdateDownload() UpdateState {
+	return a.updaterCtrl.CancelDownload()
+}
+
+// RelaunchToApplyUpdate restarts DMplan immediately into the newly installed version.
+func (a *DMplanAPI) RelaunchToApplyUpdate() error {
+	return a.updaterCtrl.Relaunch()
+}
+
+func (a *DMplanAPI) checkGitHubReleaseAPI(ctx context.Context) (UpdateCheckResult, error) {
 	currentClean := normalizeVersion(a.appVersion)
 	base := UpdateCheckResult{
 		CurrentVersion: currentClean,

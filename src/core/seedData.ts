@@ -72,6 +72,9 @@ export function createEmptyDatabase(): DMplanDatabase {
       vacationPostponeDays: 0,
       hideTutorialInSidebar: false,
       autoCheckUpdates: true,
+      autoDownloadUpdates: true,
+      updateMirrorFallback: true,
+      updateMirrorPrefix: '',
       skippedUpdateVersion: '',
     },
   };
@@ -745,6 +748,9 @@ if (auto parent = weak_parent_.lock()) {
       vacationPostponeDays: 0,
       hideTutorialInSidebar: false,
       autoCheckUpdates: true,
+      autoDownloadUpdates: true,
+      updateMirrorFallback: true,
+      updateMirrorPrefix: '',
       skippedUpdateVersion: '',
     },
   };

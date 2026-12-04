@@ -158,7 +158,7 @@ describe('DMplan End-to-End UI Integration', () => {
         arch: 'x64',
         userDataPath: 'C:\\DMplan',
         storeFilePath: 'C:\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.3',
+        appVersion: '1.0.4',
         isElectron: false,
       })),
       loadDatabase: vi.fn(async () => JSON.stringify(seeded)),
@@ -217,7 +217,7 @@ describe('DMplan End-to-End UI Integration', () => {
         arch: 'x64',
         userDataPath: 'C:\\DMplan',
         storeFilePath: 'C:\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.3',
+        appVersion: '1.0.4',
         isElectron: false,
       })),
       loadDatabase: vi.fn(async () => null),
@@ -464,7 +464,7 @@ describe('DMplan End-to-End UI Integration', () => {
         arch: 'x64',
         userDataPath: 'C:\\DMplan',
         storeFilePath: 'C:\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.3',
+        appVersion: '1.0.4',
         isElectron: false,
       })),
       loadDatabase: vi.fn(async () => null),
@@ -609,6 +609,67 @@ describe('DMplan End-to-End UI Integration', () => {
     vi.useRealTimers();
   });
 
+  it('visually distinguishes 高/中/常规 task priorities, sorts unfinished tasks by priority, and creates tasks with the picked priority', async () => {
+    const db = createEmptyDatabase();
+    const base = { estimatedMinutes: 25, createdAt: '2026-12-04T00:00:00Z' };
+    db.tasks = [
+      { ...base, id: 't_low', title: '常规任务', dueDate: '2026-12-04', priority: 'low', completed: false },
+      { ...base, id: 't_done_high', title: '已完成高优', dueDate: '2026-12-01', priority: 'high', completed: true },
+      { ...base, id: 't_mid', title: '中优任务', dueDate: '2026-12-04', priority: 'medium', completed: false },
+      { ...base, id: 't_high_late', title: '高优晚截止', dueDate: '2026-12-06', priority: 'high', completed: false },
+      { ...base, id: 't_high_early', title: '高优早截止', dueDate: '2026-12-02', priority: 'high', completed: false },
+    ];
+    const onAddTask = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <PlannerFocusView
+          db={db}
+          onAddTask={onAddTask}
+          onToggleTask={() => {}}
+          onDeleteTask={() => {}}
+          onPostponeAllDue={() => {}}
+        />
+      );
+    });
+
+    const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-testid="planner-task-row"]'));
+    expect(rows.map((r) => r.textContent?.match(/(常规任务|已完成高优|中优任务|高优晚截止|高优早截止)/)?.[0])).toEqual([
+      '高优早截止',
+      '高优晚截止',
+      '中优任务',
+      '常规任务',
+      '已完成高优',
+    ]);
+    expect(rows.map((r) => r.dataset.priority)).toEqual(['high', 'high', 'medium', 'low', 'high']);
+
+    const badges = rows.map((r) => r.querySelector('[data-testid="task-priority-badge"]')?.textContent);
+    expect(badges).toEqual(['高优先级', '高优先级', '中优先级', '常规', '高优先级']);
+    expect(rows[0].querySelector('[data-testid="task-priority-badge"]')!.className).toContain('text-again');
+    expect(rows[2].querySelector('[data-testid="task-priority-badge"]')!.className).toContain('text-hard');
+
+    // Segmented picker defaults to 中 and creates a 高优先级 task after selecting 高
+    const picker = container.querySelector('[data-testid="task-priority-picker"]')!;
+    expect(picker.querySelector('[aria-checked="true"]')?.getAttribute('data-priority-option')).toBe('medium');
+    await act(async () => {
+      picker.querySelector<HTMLButtonElement>('[data-priority-option="high"]')!.click();
+    });
+    expect(picker.querySelector('[aria-checked="true"]')?.getAttribute('data-priority-option')).toBe('high');
+
+    const titleInput = container.querySelector<HTMLInputElement>('form input.input-field')!;
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(titleInput, '紧急复习 EKF');
+      titleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('form button[type="submit"]')!.click();
+    });
+    expect(onAddTask).toHaveBeenCalledWith(
+      expect.objectContaining({ title: '紧急复习 EKF', priority: 'high' })
+    );
+  });
+
   it('renders depth>=2 grandchild decks and includes child decks in DecksView parent <select>', async () => {
     const nowIso = '2026-12-01T10:00:00Z';
     const db = createEmptyDatabase();
@@ -702,7 +763,7 @@ describe('DMplan End-to-End UI Integration', () => {
         arch: 'x64',
         userDataPath: 'C:\\DMplan',
         storeFilePath: 'C:\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.3',
+        appVersion: '1.0.4',
         isElectron: false,
       })),
       loadDatabase: vi.fn(async () => JSON.stringify(seeded)),
@@ -891,7 +952,7 @@ describe('DMplan End-to-End UI Integration', () => {
         arch: 'x64',
         userDataPath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan',
         storeFilePath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan\\dmplan-store.json',
-        appVersion: '1.0.3',
+        appVersion: '1.0.4',
         isElectron: false,
       }),
       loadDatabase: async () => null,
@@ -900,7 +961,7 @@ describe('DMplan End-to-End UI Integration', () => {
       exportFile: async () => ({ canceled: true }),
       importFile: async () => ({ canceled: true, files: [] }),
       checkForUpdates: async () => ({
-        currentVersion: '1.0.3',
+        currentVersion: '1.0.4',
         latestVersion: '1.2.0',
         hasUpdate: true,
         releaseName: 'DMplan v1.2.0 正式版',
@@ -922,7 +983,7 @@ describe('DMplan End-to-End UI Integration', () => {
 
       // 1. GitHub Release update notification dialog pops up automatically with rendered Markdown notes
       expect(document.body.textContent).toContain('GitHub Release 更新提醒');
-      expect(document.body.textContent).toContain('v1.0.3 → v1.2.0');
+      expect(document.body.textContent).toContain('v1.0.4 → v1.2.0');
       expect(document.body.textContent).toContain('DMplan v1.2.0 正式版');
       const releaseNotesBox = document.body.querySelector('[data-testid="update-release-notes"]');
       expect(releaseNotesBox).toBeTruthy();
@@ -948,7 +1009,7 @@ describe('DMplan End-to-End UI Integration', () => {
         settingsNav!.click();
       });
 
-      expect(container.textContent).toContain('当前版本 v1.0.3');
+      expect(container.textContent).toContain('当前版本 v1.0.4');
 
       const seedBtn = Array.from(container.querySelectorAll('button')).find((b) =>
         b.textContent?.includes('加载演示示例知识库')
@@ -1083,7 +1144,7 @@ describe('DMplan End-to-End UI Integration', () => {
       expect(aboutOverlay!.className).toContain('inset-0');
       expect(container.querySelector('[data-testid="starfield-canvas"]')).toBeTruthy();
       expect(container.textContent).toContain('dmouD');
-      expect(container.textContent).toContain('v1.0.3');
+      expect(container.textContent).toContain('v1.0.4');
 
       // Clicking floating top-left back button closes the full-viewport About page and restores previous tab
       const aboutBackBtn = container.querySelector<HTMLButtonElement>('[data-testid="about-back-btn"]');
@@ -1288,6 +1349,266 @@ describe('DMplan End-to-End UI Integration', () => {
       // Pause timer cleanly before teardown
       await act(async () => {
         stillRunningBtn!.click();
+      });
+    } finally {
+      delete window.dmplanAPI;
+    }
+  }, 15000);
+
+  it('supports silent background auto-download with restart pill, Settings mirror accelerator config, and interactive dialog progress/cancel', async () => {
+    const configuredCalls: Array<{ mirrorFallbackEnabled: boolean; customMirrorPrefix: string }> = [];
+    const downloadCalls: Array<{ silent: boolean }> = [];
+    let emitUpdateState: ((st: import('../src/types/models').UpdateState) => void) | null = null;
+    let cancelCount = 0;
+    let relaunchCount = 0;
+
+    window.dmplanAPI = {
+      getPlatformInfo: async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan',
+        storeFilePath: 'C:\\Users\\Test\\AppData\\Roaming\\DMplan\\dmplan-store.json',
+        appVersion: '1.0.4',
+        isElectron: false,
+      }),
+      loadDatabase: async () => null,
+      saveDatabase: async () => ({ ok: true, path: 'dmplan-store.json' }),
+      openDataFolder: async () => 'C:\\Users\\Test\\AppData\\Roaming\\DMplan',
+      exportFile: async () => ({ canceled: true }),
+      importFile: async () => ({ canceled: true, files: [] }),
+      configureUpdater: async (opts) => {
+        configuredCalls.push(opts);
+        if (opts.customMirrorPrefix && !opts.customMirrorPrefix.startsWith('https://')) {
+          throw new Error('自定义加速前缀仅支持 https:// 协议以保障安全');
+        }
+        return {
+          mirrorFallbackEnabled: opts.mirrorFallbackEnabled,
+          customMirrorPrefix: opts.customMirrorPrefix
+            ? opts.customMirrorPrefix.endsWith('/')
+              ? opts.customMirrorPrefix
+              : `${opts.customMirrorPrefix}/`
+            : '',
+        };
+      },
+      getUpdateState: async () => ({
+        phase: 'idle',
+        currentVersion: '1.0.4',
+        canAutoUpdate: true,
+        downloadedBytes: 0,
+        totalBytes: 0,
+        percent: 0,
+        silent: false,
+        installedReady: false,
+      }),
+      checkForUpdates: async () => ({
+        currentVersion: '1.0.4',
+        latestVersion: '1.0.5',
+        hasUpdate: true,
+        canAutoUpdate: true,
+        releaseName: 'DMplan v1.0.5 正式版',
+        releaseNotes: '## 自动更新体验升级\n\n- 支持 **Ed25519 签名验证** 与 `bsdiff` 增量补丁',
+        releaseUrl: 'https://github.com/dmouD/DMplan/releases/tag/v1.0.5',
+        route: 'mirror:ghfast.top',
+      }),
+      downloadAndInstallUpdate: async (opts) => {
+        const silent = Boolean(opts?.silent);
+        downloadCalls.push({ silent });
+        return {
+          phase: 'downloading',
+          currentVersion: '1.0.4',
+          targetVersion: '1.0.5',
+          releaseName: 'DMplan v1.0.5 正式版',
+          releaseNotes: '## 自动更新体验升级\n\n- 支持 **Ed25519 签名验证** 与 `bsdiff` 增量补丁',
+          releaseUrl: 'https://github.com/dmouD/DMplan/releases/tag/v1.0.5',
+          canAutoUpdate: true,
+          downloadedBytes: 1_048_576,
+          totalBytes: 4_194_304,
+          percent: 25,
+          route: 'mirror:ghfast.top',
+          silent,
+          installedReady: false,
+        };
+      },
+      cancelUpdateDownload: async () => {
+        cancelCount += 1;
+        return {
+          phase: 'available',
+          currentVersion: '1.0.4',
+          targetVersion: '1.0.5',
+          canAutoUpdate: true,
+          downloadedBytes: 0,
+          totalBytes: 0,
+          percent: 0,
+          silent: false,
+          installedReady: false,
+        };
+      },
+      relaunchToApplyUpdate: async () => {
+        relaunchCount += 1;
+      },
+      onUpdateState: (listener) => {
+        emitUpdateState = listener;
+        return () => {
+          emitUpdateState = null;
+        };
+      },
+    };
+
+    try {
+      await act(async () => {
+        root.render(<App />);
+      });
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 80));
+      });
+
+      // 1. Default autoDownloadUpdates=true syncs config and triggers silent background download without popping modal
+      expect(configuredCalls.length).toBeGreaterThanOrEqual(1);
+      expect(configuredCalls[0]).toEqual({
+        mirrorFallbackEnabled: true,
+        customMirrorPrefix: '',
+      });
+      expect(downloadCalls).toEqual([{ silent: true }]);
+      expect(document.body.querySelector('[data-testid="update-release-notes"]')).toBeNull();
+
+      // Topbar displays live background progress pill
+      const progressPill = container.querySelector<HTMLButtonElement>('[data-testid="topbar-update-pill"]');
+      expect(progressPill).toBeTruthy();
+      expect(progressPill!.textContent).toContain('后台更新 v1.0.5 (25%)');
+
+      // 2. Push real-time progress event -> updates percentage -> click pill to open dialog & cancel download
+      await act(async () => {
+        emitUpdateState?.({
+          phase: 'downloading',
+          currentVersion: '1.0.4',
+          targetVersion: '1.0.5',
+          canAutoUpdate: true,
+          downloadedBytes: 2_621_440,
+          totalBytes: 4_194_304,
+          percent: 62,
+          route: 'mirror:ghfast.top',
+          silent: true,
+          installedReady: false,
+        });
+      });
+      expect(progressPill!.textContent).toContain('62%');
+
+      await act(async () => {
+        progressPill!.click();
+      });
+      expect(document.body.querySelector('[data-testid="update-dialog-progress"]')).toBeTruthy();
+      expect(document.body.textContent).toContain('国内镜像 (ghfast.top)');
+
+      const cancelBtn = document.body.querySelector<HTMLButtonElement>('[data-testid="update-cancel-btn"]');
+      expect(cancelBtn).toBeTruthy();
+      await act(async () => {
+        cancelBtn!.click();
+      });
+      expect(cancelCount).toBe(1);
+
+      // Click "立即下载并更新" interactively from dialog
+      const downloadNowBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="update-download-now-btn"]'
+      );
+      expect(downloadNowBtn).toBeTruthy();
+      await act(async () => {
+        downloadNowBtn!.click();
+      });
+      expect(downloadCalls[1]).toEqual({ silent: false });
+
+      // 3. Emit ready state -> shows ready banner & topbar restart pill -> clicking restart invokes relaunch
+      await act(async () => {
+        emitUpdateState?.({
+          phase: 'ready',
+          currentVersion: '1.0.4',
+          targetVersion: '1.0.5',
+          canAutoUpdate: true,
+          downloadedBytes: 4_194_304,
+          totalBytes: 4_194_304,
+          percent: 100,
+          route: 'mirror:ghfast.top',
+          silent: false,
+          installedReady: true,
+        });
+      });
+      expect(document.body.querySelector('[data-testid="update-ready-banner"]')).toBeTruthy();
+      const relaunchBtn = document.body.querySelector<HTMLButtonElement>(
+        '[data-testid="update-relaunch-btn"]'
+      );
+      expect(relaunchBtn).toBeTruthy();
+      await act(async () => {
+        relaunchBtn!.click();
+      });
+      expect(relaunchCount).toBe(1);
+
+      // Close dialog ("下次启动生效") and check Settings toggles & custom mirror accelerator validation
+      const nextLaunchBtn = Array.from(document.body.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('下次启动生效')
+      );
+      expect(nextLaunchBtn).toBeTruthy();
+      await act(async () => {
+        nextLaunchBtn!.click();
+      });
+      expect(container.querySelector('[data-testid="topbar-update-ready-pill"]')).toBeTruthy();
+
+      const settingsNav = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+      ).find((b) => b.textContent?.includes('数据与设置'));
+      expect(settingsNav).toBeTruthy();
+      await act(async () => {
+        settingsNav!.click();
+      });
+
+      // Verify Settings auto-download switch & mirror fallback switch & custom prefix input
+      const autoDlSwitch = container.querySelector<HTMLButtonElement>(
+        '[data-testid="setting-auto-download-update"]'
+      );
+      expect(autoDlSwitch).toBeTruthy();
+      expect(autoDlSwitch!.getAttribute('aria-checked')).toBe('true');
+      await act(async () => {
+        autoDlSwitch!.click();
+      });
+      expect(autoDlSwitch!.getAttribute('aria-checked')).toBe('false');
+
+      const prefixInput = container.querySelector<HTMLInputElement>(
+        '[data-testid="setting-update-mirror-prefix"]'
+      );
+      const saveMirrorBtn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="setting-save-mirror-btn"]'
+      );
+      expect(prefixInput).toBeTruthy();
+      expect(saveMirrorBtn).toBeTruthy();
+
+      const setInputVal = (el: HTMLInputElement, val: string) => {
+        const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+        setter?.call(el, val);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      };
+
+      // Invalid non-https prefix displays error
+      await act(async () => {
+        setInputVal(prefixInput!, 'http://bad-proxy.example.com');
+      });
+      await act(async () => {
+        saveMirrorBtn!.click();
+      });
+      expect(container.querySelector('[data-testid="setting-mirror-status"]')?.textContent).toContain(
+        'https://'
+      );
+
+      // Valid https prefix saves and normalizes trailing slash
+      await act(async () => {
+        setInputVal(prefixInput!, 'https://proxy.example.com');
+      });
+      await act(async () => {
+        saveMirrorBtn!.click();
+      });
+      expect(container.querySelector('[data-testid="setting-mirror-status"]')?.textContent).toContain(
+        'https://proxy.example.com/'
+      );
+      expect(configuredCalls[configuredCalls.length - 1]).toEqual({
+        mirrorFallbackEnabled: true,
+        customMirrorPrefix: 'https://proxy.example.com',
       });
     } finally {
       delete window.dmplanAPI;

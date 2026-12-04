@@ -20,6 +20,14 @@ import { DMplanDatabase, PlanTask } from '../types/models';
 import { computeDeckStats } from '../core/analytics';
 import { toLocalDateKey } from '../core/fsrs';
 import { PomodoroController, usePomodoro } from '../core/usePomodoro';
+import {
+  getPriorityMeta,
+  sortTasksByPriority,
+  TaskPriority,
+  TaskPriorityBadge,
+  TaskPriorityPicker,
+  TaskPriorityStripe,
+} from './TaskPriority';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -88,7 +96,7 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
   // Task creation state
   const [title, setTitle] = useState('');
   const [dueDate, setDueDate] = useState(todayKey);
-  const [priority, setPriority] = useState<'high' | 'medium' | 'low'>('medium');
+  const [priority, setPriority] = useState<TaskPriority>('medium');
   const [estimatedMinutes] = useState(25);
   const [linkedDeckId, setLinkedDeckId] = useState('');
 
@@ -118,6 +126,8 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
     () => db.decks.find((d) => d.id === focusDeckId) ?? null,
     [db.decks, focusDeckId]
   );
+
+  const sortedTasks = useMemo(() => sortTasksByPriority(db.tasks), [db.tasks]);
 
   const selectedFocusDeckStats = useMemo(() => {
     if (!selectedFocusDeck) return null;
@@ -172,24 +182,14 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
               />
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_1fr_1fr_auto]">
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(172px,1.15fr)_minmax(0,1fr)_auto]">
                 <Input
                   type="date"
                   className="input-field bg-card"
                   value={dueDate}
                   onChange={(e) => setDueDate(e.target.value)}
                 />
-                <NativeSelect
-                  className="select-field bg-card"
-                  value={priority}
-                  onChange={(e) =>
-                    setPriority(e.target.value as 'high' | 'medium' | 'low')
-                  }
-                >
-                  <NativeSelectOption value="high">高优先级</NativeSelectOption>
-                  <NativeSelectOption value="medium">中优先级</NativeSelectOption>
-                  <NativeSelectOption value="low">常规</NativeSelectOption>
-                </NativeSelect>
+                <TaskPriorityPicker value={priority} onChange={setPriority} />
                 <NativeSelect
                   className="select-field bg-card"
                   value={linkedDeckId}
@@ -220,13 +220,19 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
               </Empty>
             ) : (
               <div className="flex flex-col gap-2">
-                {db.tasks.map((task) => {
+                {sortedTasks.map((task) => {
                   const deckName = db.decks.find((d) => d.id === task.linkedDeckId)?.name;
                   return (
                     <div
                       key={task.id}
-                      className="list-row-enter flex items-center justify-between gap-2.5 rounded-lg border bg-subtle py-2.5 pr-2 pl-3.5 transition-colors hover:bg-muted"
+                      data-testid="planner-task-row"
+                      data-priority={task.priority}
+                      className={cn(
+                        'list-row-enter relative flex items-center justify-between gap-2.5 overflow-hidden rounded-lg border bg-subtle py-2.5 pr-2 pl-4 transition-colors hover:bg-muted',
+                        !task.completed && getPriorityMeta(task.priority).rowClass
+                      )}
                     >
+                      <TaskPriorityStripe priority={task.priority} muted={task.completed} />
                       <button
                         type="button"
                         onClick={() => onToggleTask(task.id)}
@@ -238,15 +244,21 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                           <Circle className="size-[18px] shrink-0 text-muted-foreground" />
                         )}
                         <div className="min-w-0">
-                          <div
-                            className={cn(
-                              'text-sm font-semibold',
-                              task.completed
-                                ? 'text-muted-foreground line-through'
-                                : 'text-foreground'
-                            )}
-                          >
-                            {task.title}
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={cn(
+                                'truncate text-sm font-semibold',
+                                task.completed
+                                  ? 'text-muted-foreground line-through'
+                                  : 'text-foreground'
+                              )}
+                            >
+                              {task.title}
+                            </span>
+                            <TaskPriorityBadge
+                              priority={task.priority}
+                              className={task.completed ? 'opacity-50' : undefined}
+                            />
                           </div>
                           <div className="mt-0.5 text-xs text-muted-foreground">
                             截止：{task.dueDate}

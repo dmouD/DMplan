@@ -443,6 +443,66 @@ def verify_linux_deliverables(root_dir: str, version: str) -> tuple[str, str, st
     return bin_path, deb_path, tgz_path
 
 
+def read_update_public_key(root_dir: str) -> str:
+    cfg_path = os.path.join(root_dir, "mygo.config.ts")
+    if not os.path.isfile(cfg_path):
+        return ""
+    with open(cfg_path, "r", encoding="utf-8") as f:
+        text = f.read()
+    m = re.search(r'publicKey\s*:\s*["\']([^"\']+)["\']', text)
+    return m.group(1).strip() if m else ""
+
+
+def resign_linux_update_manifest(root_dir: str, manifest_path: str, tgz_path: str) -> None:
+    if not os.path.isfile(manifest_path):
+        return
+    env = build_go_env()
+    pubkey = read_update_public_key(root_dir)
+    args = [
+        "go",
+        "run",
+        "./cmd/resign-update",
+        "-manifest",
+        manifest_path,
+        "-archive",
+        tgz_path,
+    ]
+    if pubkey:
+        args.extend(["-pubkey", pubkey])
+    if os.name == "nt":
+        # Drop Windows-host-built Linux deltas whose embedded file mode may lack +x (0755);
+        # Linux clients safely update directly from the 0755-verified signed tar.gz.
+        args.append("-drop-deltas")
+    print("[deb] Re-signing Linux update manifest after 0755 permission repair...")
+    subprocess.run(args, cwd=root_dir, env=env, check=True)
+
+
+def verify_linux_update_manifest(root_dir: str, manifest_path: str, tgz_path: str) -> None:
+    if not os.path.isfile(manifest_path):
+        return
+    pubkey = read_update_public_key(root_dir)
+    if not pubkey:
+        raise RuntimeError("Found update-linux-amd64.json but could not read updates.publicKey from mygo.config.ts")
+    env = build_go_env()
+    subprocess.run(
+        [
+            "go",
+            "run",
+            "./cmd/resign-update",
+            "-verify",
+            "-manifest",
+            manifest_path,
+            "-archive",
+            tgz_path,
+            "-pubkey",
+            pubkey,
+        ],
+        cwd=root_dir,
+        env=env,
+        check=True,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Post-process and verify DMplan MyGo Linux amd64 deliverables.")
     parser.add_argument("--build", action="store_true", help="Run `pnpm exec mygo build -platform linux/amd64` before post-processing.")
@@ -450,7 +510,7 @@ def main() -> None:
 
     root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(root_dir, "package.json"), "r", encoding="utf-8") as f:
-        version = json.load(f).get("version", "1.0.3")
+        version = json.load(f).get("version", "1.0.4")
 
     if args.build:
         run_mygo_linux_build(root_dir)
@@ -458,6 +518,7 @@ def main() -> None:
     linux_dir = os.path.join(root_dir, "build", "linux-amd64")
     deb_path = os.path.join(linux_dir, f"dmplan_{version}_amd64.deb")
     tgz_path = os.path.join(linux_dir, f"dmplan-{version}-linux-amd64.tar.gz")
+    manifest_path = os.path.join(linux_dir, "update-linux-amd64.json")
 
     if not os.path.isfile(deb_path):
         raise FileNotFoundError(f"Missing {deb_path}; run with --build or `pnpm run build:linux` first.")
@@ -465,8 +526,10 @@ def main() -> None:
     repack_deb_permissions(deb_path)
     if os.path.isfile(tgz_path):
         repack_targz_permissions(tgz_path)
+        resign_linux_update_manifest(root_dir, manifest_path, tgz_path)
 
     verify_linux_deliverables(root_dir, version)
+    verify_linux_update_manifest(root_dir, manifest_path, tgz_path)
 
 
 if __name__ == "__main__":

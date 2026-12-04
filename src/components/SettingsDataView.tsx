@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -7,12 +7,16 @@ import {
   Download,
   ExternalLink,
   FolderOpen,
+  Globe,
   Monitor,
   Palette,
   RefreshCw,
+  RotateCcw,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   AppSettings,
@@ -20,9 +24,13 @@ import {
   PlatformInfo,
   SchedulerAlgorithm,
   UpdateCheckResult,
+  UpdateConfigOptions,
+  UpdateState,
 } from '../types/models';
 import {
   DEFAULT_APP_VERSION,
+  formatUpdateBytes,
+  formatUpdateRouteLabel,
   getDesktopAPI,
   GITHUB_RELEASES_URL,
   hasDesktopAPI,
@@ -47,15 +55,28 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import { Field, FieldLabel } from '@/components/ui/field';
+import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Progress } from '@/components/ui/progress';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
+
+const MIRROR_PREFIX_PRESETS = [
+  { label: 'gh-proxy.com', value: 'https://gh-proxy.com/' },
+  { label: 'ghfast.top', value: 'https://ghfast.top/' },
+  { label: 'ghproxy.net', value: 'https://ghproxy.net/' },
+];
 
 interface SettingsDataViewProps {
   db: DMplanDatabase;
   theme?: 'light' | 'dark';
   platformInfo: PlatformInfo | null;
+  liveUpdateState?: UpdateState | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => void;
+  onApplyUpdaterConfig?: (opts: UpdateConfigOptions) => Promise<UpdateConfigOptions>;
+  onOpenUpdateDialog?: () => void;
+  onCancelUpdateDownload?: () => Promise<void>;
+  onRelaunchToApplyUpdate?: () => Promise<void>;
   onExportFullBackup: () => void;
   onImportFullBackup: (jsonText: string) => void;
   onResetToSeed: () => void;
@@ -69,7 +90,12 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
   db,
   theme,
   platformInfo,
+  liveUpdateState,
   onUpdateSettings,
+  onApplyUpdaterConfig,
+  onOpenUpdateDialog,
+  onCancelUpdateDownload,
+  onRelaunchToApplyUpdate,
   onExportFullBackup,
   onImportFullBackup,
   onResetToSeed,
@@ -88,6 +114,63 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
     tone: 'ok' | 'update' | 'muted';
     text: string;
   } | null>(null);
+  const [mirrorPrefixDraft, setMirrorPrefixDraft] = useState<string>(
+    db.settings.updateMirrorPrefix || ''
+  );
+  const [savingMirrorCfg, setSavingMirrorCfg] = useState<boolean>(false);
+  const [mirrorCfgStatus, setMirrorCfgStatus] = useState<{
+    tone: 'ok' | 'error';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setMirrorPrefixDraft(db.settings.updateMirrorPrefix || '');
+  }, [db.settings.updateMirrorPrefix]);
+
+  const handleSaveMirrorConfig = async (
+    nextFallback: boolean,
+    nextPrefix: string
+  ) => {
+    setSavingMirrorCfg(true);
+    setMirrorCfgStatus(null);
+    const trimmed = nextPrefix.trim();
+    try {
+      let effectiveFallback = nextFallback;
+      let effectivePrefix = trimmed;
+      if (onApplyUpdaterConfig) {
+        const applied = await onApplyUpdaterConfig({
+          mirrorFallbackEnabled: nextFallback,
+          customMirrorPrefix: trimmed,
+        });
+        effectiveFallback = applied.mirrorFallbackEnabled;
+        effectivePrefix = applied.customMirrorPrefix;
+        onUpdateSettings({
+          updateMirrorFallback: effectiveFallback,
+          updateMirrorPrefix: effectivePrefix,
+        });
+        setMirrorPrefixDraft(effectivePrefix);
+      } else {
+        onUpdateSettings({
+          updateMirrorFallback: effectiveFallback,
+          updateMirrorPrefix: effectivePrefix,
+        });
+      }
+      setMirrorCfgStatus({
+        tone: 'ok',
+        text: effectivePrefix
+          ? `加速配置已生效：优先使用 ${effectivePrefix}`
+          : effectiveFallback
+          ? '已保存：优先 GitHub 直连，失败时自动回退国内镜像'
+          : '已保存：仅使用 GitHub 直连（已关闭国内镜像回退）',
+      });
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : '加速前缀格式无效，请输入有效的 https:// 地址';
+      setMirrorCfgStatus({ tone: 'error', text: msg });
+    } finally {
+      setSavingMirrorCfg(false);
+    }
+  };
 
   const reportError = (msg: string) => {
     if (onNotifyError) {
@@ -469,7 +552,7 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
                 启动时自动检测 GitHub Release 更新提醒
               </label>
               <p className="text-xs text-muted-foreground">
-                当 GitHub 仓库发布高于 v{currentVersion} 的正式版 Release 时自动弹窗提醒（离线状态下静默跳过，不影响本地使用）。
+                当 GitHub 仓库发布高于 v{currentVersion} 的正式版 Release 时自动检测新版本（离线状态下静默跳过，不影响本地使用）。
               </p>
             </div>
             <Switch
@@ -480,6 +563,244 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
               }
               aria-label="启动时自动检测 GitHub Release 更新提醒"
             />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3">
+            <div className="space-y-0.5">
+              <label
+                htmlFor="setting-auto-download-update"
+                className="flex cursor-pointer items-center gap-1.5 text-sm font-semibold text-foreground"
+              >
+                <Download className="size-4 text-primary" />
+                <span>发现新版本自动在后台静默下载，下次启动/点重启直接生效</span>
+              </label>
+              <p className="text-xs text-muted-foreground">
+                开启后检测到支持应用内更新的新版本时，自动在后台完成增量补丁下载、Ed25519 签名校验与文件替换，不打断当前学习；下次启动或点击重启按钮立即生效。
+                {db.settings.autoCheckUpdates === false && (
+                  <span className="ml-1 font-medium text-amber-600 dark:text-amber-400">
+                    （需同时开启上方「启动时自动检测」）
+                  </span>
+                )}
+              </p>
+            </div>
+            <Switch
+              id="setting-auto-download-update"
+              data-testid="setting-auto-download-update"
+              checked={db.settings.autoDownloadUpdates !== false}
+              onCheckedChange={(checked) =>
+                onUpdateSettings({ autoDownloadUpdates: checked })
+              }
+              aria-label="发现新版本自动在后台静默下载，下次启动或点重启直接生效"
+            />
+          </div>
+
+          {/* Live in-app update progress or ready banner */}
+          {liveUpdateState &&
+            (liveUpdateState.phase === 'downloading' ||
+              liveUpdateState.phase === 'installing') && (
+              <div
+                data-testid="settings-update-progress"
+                className="flex flex-col gap-2.5 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+                  <span className="flex items-center gap-1.5 text-primary">
+                    <RefreshCw className="size-3.5 animate-spin" />
+                    <span>
+                      {liveUpdateState.phase === 'installing'
+                        ? `正在校验 v${liveUpdateState.targetVersion} Ed25519 签名并替换安装...`
+                        : `正在下载 v${liveUpdateState.targetVersion} 更新包 (${liveUpdateState.percent}%)`}
+                    </span>
+                  </span>
+                  <div className="flex items-center gap-2 text-muted-foreground">
+                    {liveUpdateState.totalBytes > 0 && (
+                      <span className="font-mono tabular-nums">
+                        {formatUpdateBytes(liveUpdateState.downloadedBytes)} /{' '}
+                        {formatUpdateBytes(liveUpdateState.totalBytes)}
+                      </span>
+                    )}
+                    {liveUpdateState.route && (
+                      <Badge variant="outline" className="text-[11px]">
+                        {formatUpdateRouteLabel(liveUpdateState.route)}
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+                <Progress value={liveUpdateState.percent} className="h-2" />
+                <div className="flex justify-end gap-2">
+                  {onOpenUpdateDialog && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={onOpenUpdateDialog}
+                    >
+                      查看更新详情
+                    </Button>
+                  )}
+                  {onCancelUpdateDownload && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => void onCancelUpdateDownload()}
+                    >
+                      <X className="size-3.5" />
+                      <span>取消下载</span>
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+
+          {liveUpdateState &&
+            (liveUpdateState.installedReady || liveUpdateState.phase === 'ready') && (
+              <div
+                data-testid="settings-update-ready"
+                className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3.5"
+              >
+                <div className="space-y-0.5 text-sm">
+                  <div className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                    <ShieldCheck className="size-4" />
+                    <span>
+                      DMplan v{liveUpdateState.targetVersion} 已通过签名校验并安装就绪
+                    </span>
+                  </div>
+                  <p className="text-xs text-muted-foreground">
+                    本地学习数据完整保留；现在重启应用，或等待下次打开 DMplan 时自动生效。
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  {onOpenUpdateDialog && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={onOpenUpdateDialog}
+                    >
+                      查看更新日志
+                    </Button>
+                  )}
+                  {onRelaunchToApplyUpdate && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      onClick={() => void onRelaunchToApplyUpdate()}
+                    >
+                      <RotateCcw className="size-3.5" />
+                      <span>立即重启并应用</span>
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+
+          {/* China Mirror Fallback & Custom Accelerator Prefix */}
+          <div className="flex flex-col gap-3.5 rounded-xl border bg-card px-4 py-3.5">
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <label
+                  htmlFor="setting-update-mirror-fallback"
+                  className="flex cursor-pointer items-center gap-1.5 text-sm font-semibold text-foreground"
+                >
+                  <Globe className="size-4 text-primary" />
+                  <span>内置国内镜像自动回退</span>
+                </label>
+                <p className="text-xs text-muted-foreground">
+                  默认优先直连 GitHub（自动继承系统代理），直连超时或失败时自动回退至内置国内加速镜像；所有更新包均经本地 Ed25519 公钥验签，防篡改。
+                </p>
+              </div>
+              <Switch
+                id="setting-update-mirror-fallback"
+                data-testid="setting-update-mirror-fallback"
+                checked={db.settings.updateMirrorFallback !== false}
+                disabled={savingMirrorCfg}
+                onCheckedChange={(checked) =>
+                  void handleSaveMirrorConfig(checked, mirrorPrefixDraft)
+                }
+                aria-label="内置国内镜像自动回退"
+              />
+            </div>
+
+            <div className="space-y-2 border-t pt-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label
+                  htmlFor="setting-update-mirror-prefix"
+                  className="text-xs font-semibold text-foreground"
+                >
+                  自定义 GitHub 加速前缀（可选，填写后将优先使用）
+                </label>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-muted-foreground">常用预设：</span>
+                  {MIRROR_PREFIX_PRESETS.map((preset) => (
+                    <button
+                      key={preset.value}
+                      type="button"
+                      onClick={() => setMirrorPrefixDraft(preset.value)}
+                      className="rounded-md border bg-subtle px-2 py-0.5 font-mono text-[11px] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  id="setting-update-mirror-prefix"
+                  data-testid="setting-update-mirror-prefix"
+                  value={mirrorPrefixDraft}
+                  onChange={(e) => setMirrorPrefixDraft(e.target.value)}
+                  placeholder="留空则默认 GitHub 直连；可填如 https://ghfast.top/ 或自建反代地址"
+                  className="min-w-[260px] flex-1 font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={savingMirrorCfg}
+                  data-testid="setting-save-mirror-btn"
+                  onClick={() =>
+                    void handleSaveMirrorConfig(
+                      db.settings.updateMirrorFallback !== false,
+                      mirrorPrefixDraft
+                    )
+                  }
+                >
+                  保存加速配置
+                </Button>
+                {(mirrorPrefixDraft || db.settings.updateMirrorPrefix) && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={savingMirrorCfg}
+                    onClick={() => {
+                      setMirrorPrefixDraft('');
+                      void handleSaveMirrorConfig(
+                        db.settings.updateMirrorFallback !== false,
+                        ''
+                      );
+                    }}
+                  >
+                    恢复直连
+                  </Button>
+                )}
+              </div>
+
+              {mirrorCfgStatus && (
+                <p
+                  data-testid="setting-mirror-status"
+                  className={cn(
+                    'text-xs font-medium',
+                    mirrorCfgStatus.tone === 'ok'
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : 'text-destructive'
+                  )}
+                >
+                  {mirrorCfgStatus.text}
+                </p>
+              )}
+            </div>
           </div>
         </CardContent>
       </Card>

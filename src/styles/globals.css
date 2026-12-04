@@ -243,12 +243,21 @@
   [role='button']:not(:disabled) {
     cursor: pointer;
   }
+}
 
-  /* Older WebKit (e.g. WebKitGTK on Ubuntu) still needs the prefixed property
-     to hide the native arrow behind shadcn's NativeSelect chevron */
-  select[data-slot='native-select'] {
-    -webkit-appearance: none;
-    -moz-appearance: none;
-    appearance: none;
-  }
+/* Unlayered override so native <select> arrows stay hidden behind shadcn's
+   NativeSelect chevron across WebView2, WebKitGTK, Firefox, and Chromium shells */
+select[data-slot='native-select'] {
+  -webkit-appearance: none !important;
+  -moz-appearance: none !important;
+  appearance: none !important;
+  background-image: none !important;
+}
+
+select[data-slot='native-select']::-ms-expand {
+  display: none !important;
+}
+
+select[data-slot='native-select']::picker-icon {
+  display: none !important;
 }

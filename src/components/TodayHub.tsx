@@ -19,6 +19,12 @@ import {
 } from '../core/analytics';
 import { toLocalDateKey } from '../core/fsrs';
 import { AnimatedNumber } from './AnimatedNumber';
+import {
+  getPriorityMeta,
+  sortTasksByPriority,
+  TaskPriorityBadge,
+  TaskPriorityStripe,
+} from './TaskPriority';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -82,7 +88,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
   }, [db.decks, db.cards, db.reviewLogs]);
   const todayKey = toLocalDateKey(new Date());
   const todayTasks = useMemo(
-    () => db.tasks.filter((t) => t.dueDate <= todayKey),
+    () => sortTasksByPriority(db.tasks.filter((t) => t.dueDate <= todayKey)),
     [db.tasks, todayKey]
   );
 
@@ -454,8 +460,13 @@ export const TodayHub: React.FC<TodayHubProps> = ({
               {todayTasks.map((task) => (
                 <div
                   key={task.id}
-                  className="list-row-enter flex items-center justify-between gap-3 rounded-lg border bg-subtle px-3.5 py-[11px] transition-colors hover:bg-muted"
+                  data-priority={task.priority}
+                  className={cn(
+                    'list-row-enter relative flex items-center justify-between gap-3 overflow-hidden rounded-lg border bg-subtle py-[11px] pr-3.5 pl-4 transition-colors hover:bg-muted',
+                    !task.completed && getPriorityMeta(task.priority).rowClass
+                  )}
                 >
+                  <TaskPriorityStripe priority={task.priority} muted={task.completed} />
                   <button
                     type="button"
                     onClick={() => onToggleTask(task.id)}
@@ -467,15 +478,21 @@ export const TodayHub: React.FC<TodayHubProps> = ({
                       <Circle className="size-[19px] shrink-0 text-muted-foreground" />
                     )}
                     <div className="min-w-0">
-                      <div
-                        className={cn(
-                          'text-sm font-semibold',
-                          task.completed
-                            ? 'text-muted-foreground line-through'
-                            : 'text-foreground'
-                        )}
-                      >
-                        {task.title}
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span
+                          className={cn(
+                            'truncate text-sm font-semibold',
+                            task.completed
+                              ? 'text-muted-foreground line-through'
+                              : 'text-foreground'
+                          )}
+                        >
+                          {task.title}
+                        </span>
+                        <TaskPriorityBadge
+                          priority={task.priority}
+                          className={task.completed ? 'opacity-50' : undefined}
+                        />
                       </div>
                       {task.note && (
                         <div className="mt-0.5 text-xs text-muted-foreground">
