@@ -8,13 +8,117 @@ import {
 import { createInitialFSRSState } from './fsrs';
 import { migrateDatabaseIfNeeded } from './storage';
 
+const IMPORT_DECK_COLORS = ['#14B886', '#3B82F6', '#8B5CF6', '#F59E0B', '#F43F5E'];
+
 function uid(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function normalizeDeckKey(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').toLowerCase();
+}
+
+function stripFileExt(fileName?: string): string {
+  return (fileName || '').replace(/\.(md|markdown|txt|tsv|csv)$/i, '').trim();
+}
+
+/**
+ * Split a hierarchical deck path like `"操作系统 / 第1章 操作系统概述"` or `"操作系统/第1章/1.1"`
+ * into clean deck names while preserving technical slash tokens such as `I/O`, `TCP/IP`, `P/V`, `B/S`, `C/S`.
+ */
+export function splitDeckPath(rawPath: string): string[] {
+  const trimmed = rawPath.trim().replace(/^["'「『]+|["'」』]+$/g, '').trim();
+  if (!trimmed) return [];
+
+  if (/\s+\/\s+|::|\s*>\s*/.test(trimmed)) {
+    return trimmed
+      .split(/\s+\/\s+|::|\s*>\s*/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+  }
+
+  if (!trimmed.includes('/')) {
+    return [trimmed];
+  }
+
+  const SLASH_PLACEHOLDER = '\u0000';
+  const protectedText = trimmed.replace(
+    /\b(?:I\/O|P\/V|TCP\/IP|UDP\/IP|HTTP\/[\d.]+|OS\/2|CI\/CD|B\/S|C\/S|R\/W|A\/D|D\/A)\b/gi,
+    (m) => m.replace(/\//g, SLASH_PLACEHOLDER)
+  );
+
+  return protectedText
+    .split('/')
+    .map((s) => s.replaceAll(SLASH_PLACEHOLDER, '/').trim())
+    .filter(Boolean);
+}
+
+/**
+ * Extract optional `deck:` path declaration from YAML frontmatter (`---\ndeck: ...\n---`),
+ * leading HTML comment (`<!-- deck: ... -->`), or `#deck: ...` directive, returning the cleaned body.
+ */
+export function extractMarkdownDeckMeta(rawMarkdown: string): {
+  deckPath: string | null;
+  body: string;
+} {
+  let text = rawMarkdown.replace(/\r\n/g, '\n').trim();
+  let deckPath: string | null = null;
+
+  const yamlMatch = text.match(/^---\s*\n([\s\S]*?)\n---\s*(?:\n|$)/);
+  if (yamlMatch) {
+    const yamlBody = yamlMatch[1];
+    const deckLine = yamlBody.match(
+      /^[ \t]*(?:deck|deck_path|deckPath|牌组|目录)[ \t]*[:：][ \t]*(.+)$/im
+    );
+    if (deckLine) {
+      deckPath = deckLine[1].trim().replace(/^["']+|["']+$/g, '').trim() || null;
+    }
+    text = text.slice(yamlMatch[0].length).trim();
+  }
+
+  // Also support single-line comment or `#deck:` directive before the first heading
+  const htmlDirective = text.match(
+    /^<!--\s*(?:deck|deck_path|牌组|目录)\s*[:：]\s*(.+?)\s*-->\s*(?:\n|$)/i
+  );
+  if (htmlDirective) {
+    if (!deckPath) {
+      deckPath = htmlDirective[1].trim() || null;
+    }
+    text = text.slice(htmlDirective[0].length).trim();
+  }
+
+  const hashDirective = text.match(
+    /^#(?:deck|deck_path|牌组|目录)\s*[:：]\s*(.+?)\s*(?:\n|$)/i
+  );
+  if (hashDirective) {
+    if (!deckPath) {
+      deckPath = hashDirective[1].trim() || null;
+    }
+    text = text.slice(hashDirective[0].length).trim();
+  }
+
+  return { deckPath, body: text };
+}
+
+function findFirstH1OutsideCodeFence(markdown: string): string | null {
+  const lines = markdown.split('\n');
+  let inFence = false;
+  for (const line of lines) {
+    if (/^```/.test(line.trim())) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const m = line.match(/^#\s+(.+)$/);
+    if (m) return m[1].trim();
+  }
+  return null;
 }
 
 export interface MarkdownImportResult {
   document: ReadingDocument;
   generatedCards: StudyCard[];
+  declaredDeckPath?: string | null;
 }
 
 /**
@@ -27,6 +131,12 @@ export function parseMarkdownToStudyPack(params: {
   deckId: string;
   generatePassageCards?: boolean;
   generateConceptCards?: boolean;
+  resolveSectionDeckId?: (
+    section: ReadingSection,
+    index: number,
+    allSections: ReadingSection[],
+    meta: { hasH2: boolean; enclosingH2Heading: string | null }
+  ) => string;
   now?: Date;
 }): MarkdownImportResult {
   const {
@@ -35,24 +145,27 @@ export function parseMarkdownToStudyPack(params: {
     deckId,
     generatePassageCards = true,
     generateConceptCards = true,
+    resolveSectionDeckId,
     now = new Date(),
   } = params;
 
-  const normalized = markdown.replace(/\r\n/g, '\n').trim();
+  const { deckPath: declaredDeckPath, body: normalized } = extractMarkdownDeckMeta(markdown);
   const nowIso = now.toISOString();
 
-  // Extract document title from first H1 or filename
-  const h1Match = normalized.match(/^#\s+(.+)$/m);
-  const docTitle = h1Match
-    ? h1Match[1].trim()
-    : (fileName || '未命名精读笔记').replace(/\.(md|markdown|txt)$/i, '');
+  // Extract document title from first H1 (outside code fences) or filename
+  const h1Title = findFirstH1OutsideCodeFence(normalized);
+  const docTitle = h1Title || stripFileExt(fileName) || '未命名精读笔记';
 
-  // Split into sections at ## or ### headings
+  // Split into sections at #, ## or ### headings (ignoring `#` comments inside fenced code blocks)
   const lines = normalized.split('\n');
   const sections: ReadingSection[] = [];
+  const sectionEnclosingH2: Array<string | null> = [];
+  let sawAnyH2 = false;
+  let activeH2Heading: string | null = null;
   let currentHeading = docTitle;
   let currentLevel = 1;
   let buffer: string[] = [];
+  let inCodeFence = false;
 
   const flushSection = () => {
     const body = buffer.join('\n').trim();
@@ -69,19 +182,39 @@ export function parseMarkdownToStudyPack(params: {
       completed: false,
       highlights: [],
     });
+    sectionEnclosingH2.push(
+      currentLevel === 2
+        ? currentHeading
+        : currentLevel === 3
+        ? activeH2Heading
+        : null
+    );
   };
 
   for (const line of lines) {
-    const hMatch = line.match(/^(#{1,3})\s+(.+)$/);
+    if (/^```/.test(line.trim())) {
+      inCodeFence = !inCodeFence;
+      buffer.push(line);
+      continue;
+    }
+    const hMatch = !inCodeFence ? line.match(/^(#{1,3})\s+(.+)$/) : null;
     if (hMatch) {
       const level = hMatch[1].length;
       const text = hMatch[2].trim();
-      if (level === 1 && sections.length === 0 && buffer.length === 0) {
+      if (level === 1 && sections.length === 0 && buffer.join('\n').trim() === '') {
         currentHeading = text;
         currentLevel = 1;
+        activeH2Heading = null;
+        buffer = [];
         continue;
       }
       flushSection();
+      if (level === 1) {
+        activeH2Heading = null;
+      } else if (level === 2) {
+        sawAnyH2 = true;
+        activeH2Heading = text;
+      }
       currentHeading = text;
       currentLevel = level;
       buffer = [];
@@ -100,6 +233,7 @@ export function parseMarkdownToStudyPack(params: {
       completed: false,
       highlights: [],
     });
+    sectionEnclosingH2.push(null);
   }
 
   const docId = uid('doc');
@@ -117,12 +251,19 @@ export function parseMarkdownToStudyPack(params: {
 
   const generatedCards: StudyCard[] = [];
 
-  for (const sec of sections) {
+  sections.forEach((sec, secIdx) => {
+    const targetSecDeckId = resolveSectionDeckId
+      ? resolveSectionDeckId(sec, secIdx, sections, {
+          hasH2: sawAnyH2,
+          enclosingH2Heading: sectionEnclosingH2[secIdx] ?? null,
+        })
+      : deckId;
+
     // 1. If section already contains explicit {{...}} cloze syntax, create a Cloze card
     if (/\{\{.+?\}\}/.test(sec.content)) {
       generatedCards.push({
         id: uid('card'),
-        deckId,
+        deckId: targetSecDeckId,
         cardType: 'cloze',
         title: sec.heading,
         front: `### ${sec.heading}\n\n${sec.content}`,
@@ -133,12 +274,11 @@ export function parseMarkdownToStudyPack(params: {
         updatedAt: nowIso,
         fsrs: createInitialFSRSState(now),
       });
-      continue;
+      return;
     }
 
     // 2. Generate a Long-form Passage Study Card ('passage') for substantial sections (>= 45 chars)
     if (generatePassageCards && sec.content.length >= 45) {
-      // Extract key checkpoints from bold terms or bullet items
       const checkpoints: string[] = [];
       const bulletTermRegex = /^[-*]\s+\*\*([^*]+)\*\*(?:[（(][^）)\n]+[）)])?[：:]\s*(.+)$/gm;
       let bm: RegExpExecArray | null;
@@ -149,7 +289,6 @@ export function parseMarkdownToStudyPack(params: {
         checkpoints.push(`能够复述「${sec.heading}」的核心结论与推导逻辑`);
       }
 
-      // Build concise summary takeaways for the review reveal panel
       const boldTerms = Array.from(sec.content.matchAll(/\*\*([^*]{2,28})\*\*/g)).map((m) => m[1]);
       const uniqueTerms = Array.from(new Set(boldTerms)).slice(0, 6);
       const summaryLines =
@@ -159,7 +298,7 @@ export function parseMarkdownToStudyPack(params: {
 
       generatedCards.push({
         id: uid('card'),
-        deckId,
+        deckId: targetSecDeckId,
         cardType: 'passage',
         title: `${docTitle} · ${sec.heading}`,
         front: `## ${sec.heading}\n\n${sec.content}`,
@@ -184,7 +323,7 @@ export function parseMarkdownToStudyPack(params: {
         const definition = dm[3].trim();
         generatedCards.push({
           id: uid('card'),
-          deckId,
+          deckId: targetSecDeckId,
           cardType: 'cloze',
           title: `${sec.heading} · ${term}`,
           front: `在「${sec.heading}」中：\n\n{{c1::${term}${extra ? ` (${extra})` : ''}::核心术语}}：${definition}`,
@@ -197,26 +336,46 @@ export function parseMarkdownToStudyPack(params: {
         });
       }
     }
-  }
+  });
 
-  return { document, generatedCards };
+  return { document, generatedCards, declaredDeckPath };
 }
 
 /**
- * Parse TSV or CSV flashcard text (tabular import: Front, Back, Tags, Mnemonic).
+ * Extract optional `#deck: 操作系统 / 第1章` directive from top of TSV/CSV content.
+ */
+export function extractDelimitedDeckMeta(rawContent: string): {
+  deckPath: string | null;
+} {
+  const lines = rawContent.replace(/\r\n/g, '\n').split('\n');
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const m = line.match(/^#(?:deck|deck_path|牌组|目录)\s*[:：]\s*(.+)$/i);
+    if (m) {
+      return { deckPath: m[1].trim() || null };
+    }
+    if (!line.startsWith('#')) break;
+  }
+  return { deckPath: null };
+}
+
+/**
+ * Parse TSV or CSV flashcard text (tabular import: Front, Back, Tags, Mnemonic, optional 5th DeckPath).
  */
 export function parseDelimitedCards(params: {
   content: string;
   deckId: string;
   delimiter?: '\t' | ',';
+  resolveRowDeckId?: (rowDeckPath: string | undefined, rowIndex: number) => string;
   now?: Date;
 }): StudyCard[] {
-  const { content, deckId, now = new Date() } = params;
+  const { content, deckId, resolveRowDeckId, now = new Date() } = params;
   const lines = content
     .replace(/\r\n/g, '\n')
     .split('\n')
     .map((l) => l.trim())
-    .filter((l) => l && !/^#(front|separator|html|columns|deck|notetype)\b/i.test(l));
+    .filter((l) => l && !/^#(front|separator|html|columns|deck|deck_path|牌组|目录|notetype)\b/i.test(l));
 
   if (lines.length === 0) return [];
   const autoDelim =
@@ -246,12 +405,17 @@ export function parseDelimitedCards(params: {
           .filter(Boolean)
       : [];
     const mnemonic = cols[3]?.trim() || undefined;
+    const rowDeckRaw = cols[4]?.trim() || undefined;
     if (!front) continue;
+
+    const targetRowDeckId = resolveRowDeckId
+      ? resolveRowDeckId(rowDeckRaw, i)
+      : deckId;
 
     const isCloze = /\{\{.+?\}\}/.test(front);
     cards.push({
       id: uid('card'),
-      deckId,
+      deckId: targetRowDeckId,
       cardType: isCloze ? 'cloze' : 'basic',
       front,
       back,
@@ -264,6 +428,354 @@ export function parseDelimitedCards(params: {
   }
 
   return cards;
+}
+
+export interface ImportSourceItem {
+  fileName: string;
+  content: string;
+  mode?: 'markdown' | 'tsv';
+}
+
+export interface PlannedDeckSummary {
+  id: string;
+  name: string;
+  parentId: string | null;
+  pathLabel: string;
+  depth: number;
+  isNew: boolean;
+  directNewCards: number;
+  totalNewCards: number;
+}
+
+export interface PlannedBatchImportResult {
+  createdDecks: Deck[];
+  allResultDecks: Deck[];
+  documents: ReadingDocument[];
+  cards: StudyCard[];
+  deckSummaries: PlannedDeckSummary[];
+  reusedDeckCount: number;
+  createdDeckCount: number;
+  leafDeckIdsToOverwrite: string[];
+  focusDeckId: string | null;
+}
+
+/**
+ * Plan a hierarchical (or flat) single/multi-file import across Markdown and TSV inputs:
+ * - Reuses existing same-level same-name decks so multi-chapter imports merge under one course root.
+ * - Creates child sub-chapter decks for `##` headings while attaching `###` explicit cloze subsections
+ *   to their enclosing `##` sub-chapter.
+ * - Supports TSV `#deck:` header directives and optional 5th `deck` path column.
+ */
+export function planHierarchicalImport(params: {
+  items: ImportSourceItem[];
+  existingDecks: Deck[];
+  mountParentId: string | null;
+  hierarchical?: boolean;
+  generatePassageCards?: boolean;
+  generateConceptCards?: boolean;
+  now?: Date;
+}): PlannedBatchImportResult {
+  const {
+    items,
+    existingDecks,
+    mountParentId,
+    hierarchical = true,
+    generatePassageCards = true,
+    generateConceptCards = true,
+    now = new Date(),
+  } = params;
+
+  const nowIso = now.toISOString();
+  const workingDecks: Deck[] = [...existingDecks];
+  const createdDecks: Deck[] = [];
+  const existingIdSet = new Set(existingDecks.map((d) => d.id));
+  const touchedIds = new Set<string>();
+  let colorCursor = existingDecks.length;
+
+  const getDeck = (id: string | null): Deck | undefined =>
+    id ? workingDecks.find((d) => d.id === id) : undefined;
+
+  const markAncestorsTouched = (leafId: string) => {
+    const seen = new Set<string>();
+    let cur: Deck | undefined = getDeck(leafId);
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      touchedIds.add(cur.id);
+      cur = cur.parentId ? getDeck(cur.parentId) : undefined;
+    }
+  };
+
+  const ensureDeckChild = (
+    rawName: string,
+    parentId: string | null,
+    descriptionHint?: string
+  ): string => {
+    const cleanName = rawName.trim().slice(0, 64) || '未命名章节';
+    const norm = normalizeDeckKey(cleanName);
+    const existing = workingDecks.find(
+      (d) => (d.parentId ?? null) === (parentId ?? null) && normalizeDeckKey(d.name) === norm
+    );
+    if (existing) {
+      touchedIds.add(existing.id);
+      return existing.id;
+    }
+    const parentDeck = getDeck(parentId);
+    const accentColor = parentDeck
+      ? parentDeck.accentColor
+      : IMPORT_DECK_COLORS[colorCursor++ % IMPORT_DECK_COLORS.length];
+    const created: Deck = {
+      id: uid('deck'),
+      name: cleanName,
+      parentId: parentId ?? null,
+      description: descriptionHint || (parentDeck ? `${parentDeck.name} · 子章节` : '结构化导入知识牌组'),
+      icon: 'Layers',
+      accentColor,
+      dailyNewLimit: 20,
+      dailyReviewLimit: 120,
+      desiredRetention: 0.9,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    workingDecks.push(created);
+    createdDecks.push(created);
+    touchedIds.add(created.id);
+    return created.id;
+  };
+
+  const ensurePath = (
+    segments: string[],
+    baseParentId: string | null,
+    leafDesc?: string
+  ): string => {
+    const cleaned = segments.map((s) => s.trim()).filter(Boolean);
+    if (cleaned.length === 0) {
+      if (baseParentId && getDeck(baseParentId)) {
+        markAncestorsTouched(baseParentId);
+        return baseParentId;
+      }
+      return ensureDeckChild('导入知识牌组', null, leafDesc);
+    }
+
+    let cursorParent = baseParentId && getDeck(baseParentId) ? baseParentId : null;
+    let startIdx = 0;
+
+    // Smart deduplication: if mounting under "操作系统" and path starts with "操作系统 / 第1章",
+    // avoid creating duplicate nested "操作系统 -> 操作系统 -> 第1章".
+    if (cursorParent) {
+      const mountDeck = getDeck(cursorParent);
+      if (
+        mountDeck &&
+        normalizeDeckKey(mountDeck.name) === normalizeDeckKey(cleaned[0])
+      ) {
+        touchedIds.add(mountDeck.id);
+        startIdx = 1;
+      }
+    }
+
+    if (startIdx >= cleaned.length && cursorParent) {
+      markAncestorsTouched(cursorParent);
+      return cursorParent;
+    }
+
+    for (let i = startIdx; i < cleaned.length; i++) {
+      const isLast = i === cleaned.length - 1;
+      cursorParent = ensureDeckChild(
+        cleaned[i],
+        cursorParent,
+        isLast ? leafDesc : undefined
+      );
+    }
+    markAncestorsTouched(cursorParent!);
+    return cursorParent!;
+  };
+
+  const documents: ReadingDocument[] = [];
+  const allCards: StudyCard[] = [];
+  let firstDocFocusDeckId: string | null = null;
+
+  for (const item of items) {
+    if (!item.content.trim()) continue;
+    const effectiveMode: 'markdown' | 'tsv' =
+      item.mode ?? (/\.(tsv|csv)$/i.test(item.fileName) ? 'tsv' : 'markdown');
+
+    if (effectiveMode === 'markdown') {
+      const { deckPath: declaredDeckPath, body } = extractMarkdownDeckMeta(item.content);
+      if (!body) continue;
+      const h1Title = findFirstH1OutsideCodeFence(body);
+      const docTitle = h1Title || stripFileExt(item.fileName) || '导入知识牌组';
+
+      let docBaseDeckId: string;
+      if (!hierarchical) {
+        if (mountParentId && getDeck(mountParentId)) {
+          docBaseDeckId = mountParentId;
+          markAncestorsTouched(docBaseDeckId);
+        } else {
+          docBaseDeckId = ensureDeckChild(
+            docTitle.slice(0, 40),
+            null,
+            `由文档《${docTitle}》自动创建的知识牌组`
+          );
+        }
+      } else {
+        const baseSegments = declaredDeckPath
+          ? splitDeckPath(declaredDeckPath)
+          : splitDeckPath(docTitle);
+        docBaseDeckId = ensurePath(
+          baseSegments,
+          mountParentId,
+          `由文档《${docTitle}》自动创建的章节目录`
+        );
+      }
+
+      if (!firstDocFocusDeckId) {
+        firstDocFocusDeckId = docBaseDeckId;
+      }
+
+      const parsed = parseMarkdownToStudyPack({
+        markdown: item.content,
+        fileName: item.fileName,
+        deckId: docBaseDeckId,
+        generatePassageCards,
+        generateConceptCards,
+        now,
+        resolveSectionDeckId: (_sec, _idx, _allSections, meta) => {
+          if (!hierarchical || !meta.hasH2) return docBaseDeckId;
+          if (meta.enclosingH2Heading) {
+            const subDeckId = ensureDeckChild(
+              meta.enclosingH2Heading,
+              docBaseDeckId,
+              `源自《${docTitle}》小节「${meta.enclosingH2Heading}」`
+            );
+            markAncestorsTouched(subDeckId);
+            return subDeckId;
+          }
+          return docBaseDeckId;
+        },
+      });
+
+      documents.push({ ...parsed.document, deckId: docBaseDeckId });
+      allCards.push(...parsed.generatedCards);
+    } else {
+      const { deckPath: headerDeckPath } = extractDelimitedDeckMeta(item.content);
+      const fallbackName = stripFileExt(item.fileName) || '导入闪卡牌组';
+
+      let baseTsvDeckId: string;
+      const headerSegments = headerDeckPath ? splitDeckPath(headerDeckPath) : [];
+      if (!hierarchical) {
+        if (mountParentId && getDeck(mountParentId)) {
+          baseTsvDeckId = mountParentId;
+          markAncestorsTouched(baseTsvDeckId);
+        } else {
+          baseTsvDeckId = ensureDeckChild(fallbackName, null, '批量导入的知识卡片组');
+        }
+      } else if (headerSegments.length > 0) {
+        baseTsvDeckId = ensurePath(headerSegments, mountParentId, 'TSV 分层导入章节');
+      } else if (mountParentId && getDeck(mountParentId)) {
+        baseTsvDeckId = mountParentId;
+        markAncestorsTouched(baseTsvDeckId);
+      } else {
+        baseTsvDeckId = ensureDeckChild(fallbackName, null, '批量导入的知识卡片组');
+      }
+
+      if (!firstDocFocusDeckId) {
+        firstDocFocusDeckId = baseTsvDeckId;
+      }
+
+      const tsvCards = parseDelimitedCards({
+        content: item.content,
+        deckId: baseTsvDeckId,
+        now,
+        resolveRowDeckId: (rowDeckRaw) => {
+          if (!hierarchical || !rowDeckRaw) return baseTsvDeckId;
+          const rowSegments = splitDeckPath(rowDeckRaw);
+          if (rowSegments.length === 0) return baseTsvDeckId;
+          if (
+            headerSegments.length > 0 &&
+            normalizeDeckKey(rowSegments[0]) !== normalizeDeckKey(headerSegments[0])
+          ) {
+            return ensurePath(rowSegments, baseTsvDeckId);
+          }
+          return ensurePath(rowSegments, mountParentId);
+        },
+      });
+      allCards.push(...tsvCards);
+    }
+  }
+
+  // Count direct cards per deck in this import batch
+  const directCardCounts = new Map<string, number>();
+  for (const c of allCards) {
+    directCardCounts.set(c.deckId, (directCardCounts.get(c.deckId) ?? 0) + 1);
+    markAncestorsTouched(c.deckId);
+  }
+
+  // Existing decks that received direct cards (candidates when user opts into leaf overwrite)
+  const leafDeckIdsToOverwrite = Array.from(directCardCounts.keys()).filter((id) =>
+    existingIdSet.has(id)
+  );
+
+  // Build ordered tree summary of all touched decks
+  const childrenMap = new Map<string | null, Deck[]>();
+  for (const d of workingDecks) {
+    if (!touchedIds.has(d.id)) continue;
+    const p = d.parentId && touchedIds.has(d.parentId) ? d.parentId : null;
+    const arr = childrenMap.get(p) ?? [];
+    arr.push(d);
+    childrenMap.set(p, arr);
+  }
+
+  const computeSubtreeTotal = (deckId: string): number => {
+    let sum = directCardCounts.get(deckId) ?? 0;
+    for (const ch of childrenMap.get(deckId) ?? []) {
+      sum += computeSubtreeTotal(ch.id);
+    }
+    return sum;
+  };
+
+  const buildPathLabel = (deck: Deck): string => {
+    const parts: string[] = [];
+    const seen = new Set<string>();
+    let cur: Deck | undefined = deck;
+    while (cur && !seen.has(cur.id)) {
+      seen.add(cur.id);
+      parts.unshift(cur.name);
+      cur = cur.parentId ? getDeck(cur.parentId) : undefined;
+    }
+    return parts.join(' / ');
+  };
+
+  const deckSummaries: PlannedDeckSummary[] = [];
+  const walkSummary = (parentKey: string | null, depth: number) => {
+    for (const d of childrenMap.get(parentKey) ?? []) {
+      deckSummaries.push({
+        id: d.id,
+        name: d.name,
+        parentId: d.parentId,
+        pathLabel: buildPathLabel(d),
+        depth,
+        isNew: !existingIdSet.has(d.id),
+        directNewCards: directCardCounts.get(d.id) ?? 0,
+        totalNewCards: computeSubtreeTotal(d.id),
+      });
+      walkSummary(d.id, depth + 1);
+    }
+  };
+  walkSummary(null, 0);
+
+  const reusedDeckCount = deckSummaries.filter((s) => !s.isNew).length;
+  const createdDeckCount = createdDecks.length;
+
+  return {
+    createdDecks,
+    allResultDecks: workingDecks,
+    documents,
+    cards: allCards,
+    deckSummaries,
+    reusedDeckCount,
+    createdDeckCount,
+    leafDeckIdsToOverwrite,
+    focusDeckId: firstDocFocusDeckId ?? deckSummaries[0]?.id ?? null,
+  };
 }
 
 function splitCsvLine(line: string, delimiter: string): string[] {

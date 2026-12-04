@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * Zero-dependency validator & dry-run simulator for DMplan Markdown study packs.
- * Mirrors `parseMarkdownToStudyPack` in `src/core/importer.ts` and detects
- * common formatting pitfalls before the user imports the `.md` file into DMplan.
+ * Zero-dependency validator & hierarchical dry-run simulator for DMplan Markdown study packs.
+ * Mirrors `planHierarchicalImport` + `parseMarkdownToStudyPack` in `src/core/importer.ts`
+ * and detects formatting pitfalls before importing `.md` files into DMplan.
  *
  * Usage:
  *   node docs/skills/dmplan-card-maker/scripts/validate-md.mjs <file.md>
@@ -23,48 +23,100 @@ if (!fs.existsSync(resolved)) {
 }
 
 const raw = fs.readFileSync(resolved, 'utf8');
-const normalized = raw.replace(/\r\n/g, '\n').trim();
 const fileName = path.basename(resolved);
 
+function splitDeckPath(rawPath) {
+  const trimmed = rawPath.trim().replace(/^["'「『]+|["'」』]+$/g, '').trim();
+  if (!trimmed) return [];
+  if (/\s+\/\s+|::|\s*>\s*/.test(trimmed)) {
+    return trimmed.split(/\s+\/\s+|::|\s*>\s*/).map((s) => s.trim()).filter(Boolean);
+  }
+  if (!trimmed.includes('/')) return [trimmed];
+  const PH = '\u0000';
+  const safe = trimmed.replace(
+    /\b(?:I\/O|P\/V|TCP\/IP|UDP\/IP|HTTP\/[\d.]+|OS\/2|CI\/CD|B\/S|C\/S|R\/W|A\/D|D\/A)\b/gi,
+    (m) => m.replace(/\//g, PH)
+  );
+  return safe.split('/').map((s) => s.replaceAll(PH, '/').trim()).filter(Boolean);
+}
+
+function extractDeckMeta(markdown) {
+  let text = markdown.replace(/\r\n/g, '\n').trim();
+  let deckPath = null;
+  const yamlMatch = text.match(/^---\s*\n([\s\S]*?)\n---\s*(?:\n|$)/);
+  if (yamlMatch) {
+    const deckLine = yamlMatch[1].match(
+      /^[ \t]*(?:deck|deck_path|deckPath|牌组|目录)[ \t]*[:：][ \t]*(.+)$/im
+    );
+    if (deckLine) {
+      deckPath = deckLine[1].trim().replace(/^["']+|["']+$/g, '').trim() || null;
+    }
+    text = text.slice(yamlMatch[0].length).trim();
+  }
+  const htmlDirective = text.match(
+    /^<!--\s*(?:deck|deck_path|牌组|目录)\s*[:：]\s*(.+?)\s*-->\s*(?:\n|$)/i
+  );
+  if (htmlDirective) {
+    if (!deckPath) deckPath = htmlDirective[1].trim() || null;
+    text = text.slice(htmlDirective[0].length).trim();
+  }
+  const hashDirective = text.match(
+    /^#(?:deck|deck_path|牌组|目录)\s*[:：]\s*(.+?)\s*(?:\n|$)/i
+  );
+  if (hashDirective) {
+    if (!deckPath) deckPath = hashDirective[1].trim() || null;
+    text = text.slice(hashDirective[0].length).trim();
+  }
+  return { deckPath, body: text };
+}
+
+const { deckPath: declaredDeckPath, body: normalized } = extractDeckMeta(raw);
+
 if (!normalized) {
-  console.error('[ERROR] Markdown file is empty.');
+  console.error('[ERROR] Markdown file body is empty.');
   process.exit(1);
 }
 
 const warnings = [];
 const errors = [];
 
-// 1. Check for H1 title
-const h1Match = normalized.match(/^#\s+(.+)$/m);
-const docTitle = h1Match
-  ? h1Match[1].trim()
-  : fileName.replace(/\.(md|markdown|txt)$/i, '');
-if (!h1Match) {
-  warnings.push('未检测到一级标题（# 标题），导入时将使用文件名作为精读文档与默认牌组名称。');
-}
-
-// 2. Scan for column-0 `# ` / `## ` / `### ` inside fenced code blocks (splitter hazard!)
 const lines = normalized.split('\n');
-let inFence = false;
-for (let i = 0; i < lines.length; i++) {
-  const line = lines[i];
-  if (/^```/.test(line.trim())) {
-    inFence = !inFence;
-    continue;
-  }
-  if (inFence && /^(#{1,3})\s+(.+)$/.test(line)) {
-    errors.push(
-      `第 ${i + 1} 行代码块内出现顶格 "${line.slice(0, 24)}"，DMplan 拆节器会误将其切分为新章节！请缩进或移出注释。`
-    );
+let h1Title = null;
+{
+  let fence = false;
+  for (const line of lines) {
+    if (/^```/.test(line.trim())) {
+      fence = !fence;
+      continue;
+    }
+    if (!fence) {
+      const m = line.match(/^#\s+(.+)$/);
+      if (m) {
+        h1Title = m[1].trim();
+        break;
+      }
+    }
   }
 }
 
-// 3. Mirror exact section splitting from src/core/importer.ts
+const docTitle = h1Title || fileName.replace(/\.(md|markdown|txt)$/i, '');
+if (!h1Title) {
+  warnings.push('未检测到一级标题（# 标题），导入时将使用文件名作为精读文档名称。');
+}
+
+const baseDeckSegments = declaredDeckPath
+  ? splitDeckPath(declaredDeckPath)
+  : splitDeckPath(docTitle);
+
+// Mirror code-fence-aware section splitting from src/core/importer.ts
 const sections = [];
+let sawAnyH2 = false;
+let activeH2HeadingScan = null;
 let currentHeading = docTitle;
 let currentLevel = 1;
 let buffer = [];
 let sectionStartLine = 1;
+let inFence = false;
 
 const flushSection = () => {
   const body = buffer.join('\n').trim();
@@ -73,6 +125,12 @@ const flushSection = () => {
   sections.push({
     heading: currentHeading,
     level: currentLevel,
+    enclosingH2:
+      currentLevel === 2
+        ? currentHeading
+        : currentLevel === 3
+        ? activeH2HeadingScan
+        : null,
     content: body,
     startLine: sectionStartLine,
   });
@@ -80,17 +138,30 @@ const flushSection = () => {
 
 for (let i = 0; i < lines.length; i++) {
   const line = lines[i];
-  const hMatch = line.match(/^(#{1,3})\s+(.+)$/);
+  if (/^```/.test(line.trim())) {
+    inFence = !inFence;
+    buffer.push(line);
+    continue;
+  }
+  const hMatch = !inFence ? line.match(/^(#{1,3})\s+(.+)$/) : null;
   if (hMatch) {
     const level = hMatch[1].length;
     const text = hMatch[2].trim();
-    if (level === 1 && sections.length === 0 && buffer.length === 0) {
+    if (level === 1 && sections.length === 0 && buffer.join('\n').trim() === '') {
       currentHeading = text;
       currentLevel = 1;
+      activeH2HeadingScan = null;
       sectionStartLine = i + 1;
+      buffer = [];
       continue;
     }
     flushSection();
+    if (level === 1) {
+      activeH2HeadingScan = null;
+    } else if (level === 2) {
+      sawAnyH2 = true;
+      activeH2HeadingScan = text;
+    }
     currentHeading = text;
     currentLevel = level;
     sectionStartLine = i + 1;
@@ -105,23 +176,31 @@ if (sections.length === 0) {
   sections.push({
     heading: docTitle,
     level: 1,
+    enclosingH2: null,
     content: normalized,
     startLine: 1,
   });
 }
 
-// 4. Mirror exact card extraction & check pitfalls
+const hasH2 = sawAnyH2;
 const defRegex =
   /^[-*]\s+\*\*([^*]{2,40})\*\*(?:[（(]([^）)\n]{1,36})[）)])?[：:]\s*(.{4,400})$/gm;
 const nearMissDefRegex = /^(\s*)[-*]\s+\*\*([^*]+)\*\*.*[：:]/;
 
 const cards = [];
+const deckCounts = new Map();
 
 for (const sec of sections) {
+  const targetDeckSegments =
+    hasH2 && sec.enclosingH2
+      ? [...baseDeckSegments, sec.enclosingH2]
+      : baseDeckSegments;
+  const targetDeckLabel = targetDeckSegments.join(' / ');
+
   const hasCloze = /\{\{.+?\}\}/.test(sec.content);
   const defMatches = Array.from(sec.content.matchAll(defRegex));
 
-  // Check malformed inline math spacing ($ x $) outside code blocks & valid inline math
+  // Check malformed inline math spacing ($ x $)
   const textWithoutCode = sec.content
     .replace(/```[\s\S]*?```/g, '')
     .replace(/`[^`\n]+`/g, '')
@@ -146,8 +225,13 @@ for (const sec of sections) {
     }
   }
 
+  const recordCard = (type, title) => {
+    cards.push({ type, title, deck: targetDeckLabel });
+    deckCounts.set(targetDeckLabel, (deckCounts.get(targetDeckLabel) || 0) + 1);
+  };
+
   if (hasCloze) {
-    cards.push({ type: 'cloze (explicit)', title: sec.heading });
+    recordCard('cloze (explicit)', sec.heading);
     if (defMatches.length > 0) {
       warnings.push(
         `章节「${sec.heading}」同时包含 {{...}} 与 ${defMatches.length} 条 "- **术语**：定义"；DMplan 会将整节转为单张挖空卡并跳过概念抽取，建议拆分到不同章节。`
@@ -157,7 +241,7 @@ for (const sec of sections) {
   }
 
   if (sec.content.length >= 45) {
-    cards.push({ type: 'passage', title: `${docTitle} · ${sec.heading}` });
+    recordCard('passage', `${docTitle} · ${sec.heading}`);
   } else {
     warnings.push(
       `章节「${sec.heading}」正文仅 ${sec.content.length} 字（< 45 字），不会生成精读卡。`
@@ -165,10 +249,9 @@ for (const sec of sections) {
   }
 
   for (const dm of defMatches) {
-    cards.push({ type: 'cloze (concept)', title: `${sec.heading} · ${dm[1].trim()}` });
+    recordCard('cloze (concept)', `${sec.heading} · ${dm[1].trim()}`);
   }
 
-  // Detect near-miss concept lines (e.g. indented, term > 40 chars, def > 400 chars)
   for (const l of sec.content.split('\n')) {
     const nm = l.match(nearMissDefRegex);
     if (!nm) continue;
@@ -189,16 +272,21 @@ const passageCount = cards.filter((c) => c.type === 'passage').length;
 const explicitClozeCount = cards.filter((c) => c.type === 'cloze (explicit)').length;
 const conceptClozeCount = cards.filter((c) => c.type === 'cloze (concept)').length;
 
-console.log(`=== DMplan Markdown Import Dry-Run ===`);
-console.log(`File:     ${fileName}`);
-console.log(`Title:    ${docTitle}`);
-console.log(`Sections: ${sections.length}`);
+console.log(`=== DMplan Hierarchical Markdown Dry-Run ===`);
+console.log(`File:      ${fileName}`);
+console.log(`Title:     ${docTitle}`);
+console.log(`Base Deck: ${baseDeckSegments.join(' / ')}`);
+console.log(`Sections:  ${sections.length}`);
 console.log(
-  `Cards:    ${cards.length} total (${passageCount} passage, ${conceptClozeCount} concept cloze, ${explicitClozeCount} explicit cloze)`
+  `Cards:     ${cards.length} total (${passageCount} passage, ${conceptClozeCount} concept cloze, ${explicitClozeCount} explicit cloze)`
 );
+console.log('\n[Deck Hierarchy Distribution]');
+for (const [deckLabel, cnt] of deckCounts.entries()) {
+  console.log(`  - ${deckLabel} (+${cnt} cards)`);
+}
 console.log('');
 cards.forEach((c, idx) => {
-  console.log(`  ${String(idx + 1).padStart(2, ' ')}. [${c.type}] ${c.title}`);
+  console.log(`  ${String(idx + 1).padStart(2, ' ')}. [${c.type}] ${c.title}  -->  {${c.deck}}`);
 });
 
 if (warnings.length > 0) {
@@ -213,6 +301,6 @@ if (errors.length > 0) {
 
 console.log(
   warnings.length === 0
-    ? '\n[OK] Zero errors and zero warnings — ready to import directly into DMplan!'
+    ? '\n[OK] Zero errors and zero warnings — ready to import hierarchically into DMplan!'
     : `\n[DONE] Passed with ${warnings.length} warning(s). Review above before importing.`
 );

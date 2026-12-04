@@ -51,6 +51,7 @@ import {
 import {
   exportDeckToMarkdown,
   exportDeckToTSV,
+  PlannedBatchImportResult,
   validateImportedDatabase,
 } from './core/importer';
 import {
@@ -1473,6 +1474,60 @@ export const App: React.FC = () => {
                 });
                 setActiveTab('decks');
                 showToast(`成功批量导入 ${cards.length} 张闪卡！`);
+              }}
+              onCommitImportPlan={(
+                plan: PlannedBatchImportResult,
+                { overwriteLeafDecks }
+              ) => {
+                const overwriteSet = overwriteLeafDecks
+                  ? new Set(plan.leafDeckIdsToOverwrite)
+                  : new Set<string>();
+                const incomingDocKeys = new Set(
+                  plan.documents.map((d) => `${d.deckId}::${d.title}`)
+                );
+
+                setDb((prev) => {
+                  if (!prev) return prev;
+                  const keptCards =
+                    overwriteSet.size > 0
+                      ? prev.cards.filter((c) => !overwriteSet.has(c.deckId))
+                      : prev.cards;
+                  const keptDocs =
+                    overwriteSet.size > 0
+                      ? prev.documents.filter(
+                          (d) => !incomingDocKeys.has(`${d.deckId}::${d.title}`)
+                        )
+                      : prev.documents;
+                  return {
+                    ...prev,
+                    decks: [...prev.decks, ...plan.createdDecks],
+                    documents: [...plan.documents, ...keptDocs],
+                    cards: [...plan.cards, ...keptCards],
+                  };
+                });
+
+                if (overwriteSet.size > 0) {
+                  setEditingCard((cur) =>
+                    cur && overwriteSet.has(cur.deckId) ? null : cur
+                  );
+                }
+                if (plan.documents[0]) {
+                  setReaderDocId(plan.documents[0].id);
+                }
+                if (plan.focusDeckId) {
+                  setSelectedDeckId(plan.focusDeckId);
+                }
+                setActiveTab('decks');
+
+                const deckInfo =
+                  plan.createdDeckCount > 0 || plan.reusedDeckCount > 0
+                    ? `（新建 ${plan.createdDeckCount} 个目录${
+                        plan.reusedDeckCount > 0
+                          ? `，合并 ${plan.reusedDeckCount} 个已有目录`
+                          : ''
+                      }）`
+                    : '';
+                showToast(`导入成功：共写入 ${plan.cards.length} 张卡片${deckInfo}！`);
               }}
             />
           )}

@@ -151,12 +151,12 @@ export const AI_AGENT_TARGETS: AiLaunchTarget[] = [
 ];
 
 const ROTATING_EXAMPLES = [
-  '把《强化学习第3章.pdf》整理为精读卡与核心公式挖空卡',
-  '读取当前目录 README.md，拆出概念定义挖空闪卡并校验格式',
-  '把《操作系统》进程调度与死锁笔记做成可直接导入 DMplan 的 .md',
+  '把《操作系统》第1～3章笔记按章分节生成可自动建三级目录树的 .md 卡片包',
+  '把《强化学习第3章.pdf》按小节整理为分层精读卡与核心公式挖空卡',
+  '读取当前目录 README.md，按章节拆出概念定义挖空闪卡并校验格式',
   '将这篇论文的方法与消融实验提炼成 15 张带提示词的挖空卡',
-  '整理考研政治马原高频易错点，按章节输出精读 + 挖空卡片',
-  '将计算机网络 TCP 拥塞控制讲义转为含 KaTeX 公式的 DMplan 卡片包',
+  '整理考研政治马原高频易错点，按章/节分层输出精读 + 挖空卡片',
+  '将计算机网络 TCP 拥塞控制讲义转为含 KaTeX 公式的分层 DMplan 卡片包',
 ];
 
 const BrandGlyph: React.FC<{ id: BrandIconId; className?: string }> = ({
@@ -281,9 +281,9 @@ async function copyTextSafe(text: string): Promise<boolean> {
 export function buildAgentOrganizePrompt(materialHint: string): string {
   const cleaned = materialHint.trim();
   if (!cleaned) {
-    return `阅读 ${DMPLAN_SKILL_RAW_URL} 并严格遵循其中的 DMplan 制卡规范，将以下学习资料整理为可直接批量导入 DMplan 的 .md 卡片文件：\n<替换为你的本地笔记路径、文章链接或直接粘贴资料内容>`;
+    return `阅读 ${DMPLAN_SKILL_RAW_URL} 并严格遵循其中的 DMplan 分层章节制卡规范（顶部声明 deck: 目录链，## 拆分子章节），将以下学习资料整理为可直接分层导入 DMplan 的 .md 卡片文件：\n<替换为你的本地笔记路径、文章链接或直接粘贴资料内容>`;
   }
-  return `阅读 ${DMPLAN_SKILL_RAW_URL} 并严格遵循其中的 DMplan 制卡规范，按以下要求整理为可直接批量导入 DMplan 的 .md 卡片文件：\n${cleaned}`;
+  return `阅读 ${DMPLAN_SKILL_RAW_URL} 并严格遵循其中的 DMplan 分层章节制卡规范（顶部声明 deck: 目录链，## 拆分子章节），按以下要求整理为可直接分层导入 DMplan 的 .md 卡片文件：\n${cleaned}`;
 }
 
 export function buildAiTargetHref(pattern: string, prompt: string): string {

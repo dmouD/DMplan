@@ -11,7 +11,7 @@ import { DecksView } from '../src/components/DecksView';
 import { TodayHub } from '../src/components/TodayHub';
 import { AgentOrganizePanel } from '../src/components/AgentOrganizePanel';
 import { canReparentDeck } from '../src/core/analytics';
-import { parseMarkdownToStudyPack } from '../src/core/importer';
+import { parseMarkdownToStudyPack, planHierarchicalImport } from '../src/core/importer';
 import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
 import { createInitialFSRSState } from '../src/core/fsrs';
 import type { DMplanDesktopAPI, StudyCard } from '../src/types/models';
@@ -1759,9 +1759,11 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(exportedSkillContent).toContain('#front\tback\ttags\tmnemonic');
     expect(exportedSkillContent).toContain('<br/>');
 
-    // Extract the embedded golden Markdown sample block and verify it parses into 8 valid cards
+    // Extract the embedded golden Markdown sample block and verify it parses into 8 valid cards & 3-level tree
     const sampleBlocks = Array.from(
-      exportedSkillContent.matchAll(/```markdown\r?\n(# 强化学习核心定理速查[\s\S]*?)```/g)
+      exportedSkillContent.matchAll(
+        /```markdown\r?\n((?:---\r?\n[\s\S]*?\r?\n---\r?\n)?# 强化学习核心定理速查[\s\S]*?)```/g
+      )
     );
     expect(sampleBlocks.length).toBe(1);
     const parsed = parseMarkdownToStudyPack({
@@ -1771,6 +1773,19 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(parsed.document.title).toBe('强化学习核心定理速查');
     expect(parsed.generatedCards.filter((c) => c.cardType === 'passage').length).toBe(2);
     expect(parsed.generatedCards.filter((c) => c.cardType === 'cloze').length).toBe(6);
+
+    const planned = planHierarchicalImport({
+      items: [{ fileName: 'sample.md', content: sampleBlocks[0][1], mode: 'markdown' }],
+      existingDecks: [],
+      mountParentId: null,
+      hierarchical: true,
+    });
+    expect(planned.deckSummaries.map((d) => `${d.depth}:${d.name}`)).toEqual([
+      '0:人工智能与强化学习',
+      '1:强化学习核心定理速查',
+      '2:1.1 马尔可夫决策过程（MDP）基础',
+      '2:1.2 贝尔曼最优方程与收敛保证',
+    ]);
 
     // Preview dialog displays the unified self-contained SKILL.md label
     const previewBtn = container.querySelector<HTMLButtonElement>('[data-testid="agent-preview-skill-btn"]');
@@ -2200,5 +2215,179 @@ describe('DMplan End-to-End UI Integration', () => {
     });
     expect(container.querySelector('[data-testid="subchapter-card-d_sec12"]')).toBeNull();
     expect(container.querySelector('[data-testid="deck-tree-node-d_sec12"]')).toBeNull();
+  });
+
+  it('imports multiple chapter Markdown files into a merged deck hierarchy and supports leaf-chapter overwrite', async () => {
+    const emptyDb = createEmptyDatabase();
+    let pickFilesPayload: Array<{ name: string; path: string; content: string }> = [
+      {
+        name: '02-第2章.md',
+        path: 'C:/notes/02-第2章.md',
+        content: [
+          '---',
+          'deck: 操作系统 / 第2章 进程管理',
+          '---',
+          '# 第2章 进程管理',
+          '',
+          '## 2.1 进程概念',
+          '',
+          '进程是资源分配的基本单位，由程序段、数据段和进程控制块三部分组成进程实体。',
+          '',
+          '- **PCB**：进程存在的唯一标志。',
+        ].join('\n'),
+      },
+      {
+        name: '01-第1章.md',
+        path: 'C:/notes/01-第1章.md',
+        content: [
+          '---',
+          'deck: 操作系统 / 第1章 操作系统概述',
+          '---',
+          '# 第1章 操作系统概述',
+          '',
+          '## 1.1 基本概念与接口',
+          '',
+          '操作系统管理软硬件资源，为上层用户和应用程序提供命令接口与系统调用程序接口。',
+          '',
+          '- **系统调用**：用户态请求内核态服务的唯一入口。',
+          '',
+          '## 1.2 发展与分类',
+          '',
+          '批处理系统追求高吞吐量，分时系统追求交互式快速响应时间，实时系统则严格保证任务在截止期限前可靠完成。',
+        ].join('\n'),
+      },
+    ];
+
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.0.4',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => JSON.stringify(emptyDb)),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async () => ({ canceled: true })),
+      importFile: vi.fn(async () => ({ canceled: false, files: pickFilesPayload })),
+    };
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    // Open Importer from TodayHub CTA ("导入笔记")
+    const openImpBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('导入笔记')
+    )!;
+    await act(async () => {
+      openImpBtn.click();
+    });
+
+    const pickLocalBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('选择本地文件')
+    )!;
+    await act(async () => {
+      pickLocalBtn.click();
+      await Promise.resolve();
+    });
+
+    // Verify natural filename sort (01 before 02) & live tree preview
+    expect(container.querySelector('[data-testid="multi-file-queue-banner"]')?.textContent).toContain(
+      '共 2 个文件'
+    );
+    expect(container.querySelector('[data-testid="import-tree-preview"]')?.textContent).toContain(
+      '新建 6 个章节目录'
+    );
+    expect(container.querySelector('[data-testid="import-preview-node-操作系统"]')).toBeTruthy();
+    expect(
+      container.querySelector('[data-testid="import-preview-node-1.1 基本概念与接口"]')
+    ).toBeTruthy();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="confirm-import-btn"]')!.click();
+    });
+
+    // Lands in DecksView focused on Chapter 1, showing its 2 sub-chapters (1.1 & 1.2)!
+    expect(container.querySelector('[data-testid="subchapters-panel"]')?.textContent).toContain(
+      '1.1 基本概念与接口'
+    );
+    expect(container.querySelector('[data-testid="subchapters-panel"]')?.textContent).toContain(
+      '1.2 发展与分类'
+    );
+
+    // Re-import an updated 1.1 with "覆盖同名叶子小节中的旧卡片" enabled -> replaces 1.1's 2 cards with 1 new card while keeping 1.2 intact!
+    const editorNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('.dmplan-nav-btn')
+    ).find((b) => b.textContent?.includes('制卡与导入'))!;
+    await act(async () => {
+      editorNav.click();
+    });
+    const importSubTab = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('导入 README.md')
+    )!;
+    await act(async () => {
+      importSubTab.click();
+    });
+
+    pickFilesPayload = [
+      {
+        name: '01-1.1-patch.md',
+        path: 'C:/notes/01-1.1-patch.md',
+        content: [
+          '---',
+          'deck: 操作系统 / 第1章 操作系统概述',
+          '---',
+          '# 第1章 操作系统概述',
+          '',
+          '## 1.1 基本概念与接口',
+          '',
+          '### 专项挖空：新版替换题',
+          '',
+          '重写后的唯一核心考点：{{c1::特权指令只能在核心态执行}}。',
+        ].join('\n'),
+      },
+    ];
+
+    await act(async () => {
+      Array.from(container.querySelectorAll('button'))
+        .find((b) => b.textContent?.includes('选择本地文件'))!
+        .click();
+      await Promise.resolve();
+    });
+
+    const overwriteCheckbox = container.querySelector<HTMLButtonElement>(
+      '[data-testid="import-overwrite-leaf-checkbox"]'
+    )!;
+    await act(async () => {
+      overwriteCheckbox.click();
+    });
+    expect(container.querySelector('[data-testid="import-tree-preview"]')?.textContent).toContain(
+      '覆盖本节旧卡'
+    );
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="confirm-import-btn"]')!.click();
+    });
+
+    // Now Chapter 1 has 1 card in 1.1 (overwritten from 2 -> 1) + 1 card in 1.2 = 2 cards total!
+    expect(container.querySelector('[data-testid="subchapters-panel"]')?.textContent).toContain(
+      '1 张卡片'
+    );
+    // Drill into 1.1 and verify old card is gone and new card is present
+    const subCards = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-testid^="subchapter-card-"]')
+    );
+    const sec11Sub = subCards.find((el) => el.textContent?.includes('1.1 基本概念与接口'))!;
+    await act(async () => {
+      sec11Sub.click();
+    });
+    expect(container.textContent).toContain('专项挖空：新版替换题');
+    expect(container.textContent).not.toContain('系统调用');
   });
 });

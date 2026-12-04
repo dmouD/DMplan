@@ -4,13 +4,16 @@ import {
   Brackets,
   Check,
   Code2,
+  FileText,
   FileUp,
+  FolderTree,
   ImagePlus,
   Plus,
   Save,
   Sigma,
   Sparkles,
   Trash2,
+  X,
 } from 'lucide-react';
 import {
   CardType,
@@ -20,10 +23,12 @@ import {
   ReadingDocument,
   StudyCard,
 } from '../types/models';
+import { buildDeckTree, DeckNode } from '../core/analytics';
 import { createInitialFSRSState } from '../core/fsrs';
 import {
-  parseDelimitedCards,
-  parseMarkdownToStudyPack,
+  ImportSourceItem,
+  planHierarchicalImport,
+  PlannedBatchImportResult,
 } from '../core/importer';
 import { getDesktopAPI, hasDesktopAPI } from '../core/storage';
 import { AgentOrganizePanel } from './AgentOrganizePanel';
@@ -63,6 +68,10 @@ interface CardEditorStudioProps {
   onCancelEdit: () => void;
   onImportMarkdownPack: (doc: ReadingDocument, cards: StudyCard[]) => void;
   onImportBatchCards: (cards: StudyCard[]) => void;
+  onCommitImportPlan?: (
+    plan: PlannedBatchImportResult,
+    options: { overwriteLeafDecks: boolean }
+  ) => void;
   onNotifyError?: (message: string) => void;
 }
 
@@ -75,6 +84,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
   onCancelEdit,
   onImportMarkdownPack,
   onImportBatchCards,
+  onCommitImportPlan,
   onNotifyError,
 }) => {
   const [subTab, setSubTab] = useState<'create' | 'import' | 'agent'>(initialSubTab);
@@ -171,13 +181,26 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
 
   // Importer State
   const [importMode, setImportMode] = useState<'markdown' | 'tsv'>('markdown');
-  const [importDeckId, setImportDeckId] = useState<string>(
-    defaultDeckId || db.decks[0]?.id || ''
-  );
+  const [importHierarchical, setImportHierarchical] = useState(true);
+  const [overwriteLeafDecks, setOverwriteLeafDecks] = useState(false);
+  const [importMountDeckId, setImportMountDeckId] = useState<string>('__root__');
   const [importFileName, setImportFileName] = useState('README.md');
   const [importRawText, setImportRawText] = useState('');
+  const [queuedFiles, setQueuedFiles] = useState<ImportSourceItem[]>([]);
   const [genPassage, setGenPassage] = useState(true);
   const [genConcepts, setGenConcepts] = useState(true);
+
+  const flattenedDecks = useMemo(() => {
+    const out: { id: string; name: string; depth: number }[] = [];
+    const walk = (nodes: DeckNode[]) => {
+      for (const n of nodes) {
+        out.push({ id: n.id, name: n.name, depth: n.depth });
+        if (n.children.length > 0) walk(n.children);
+      }
+    };
+    walk(buildDeckTree(db.decks));
+    return out;
+  }, [db.decks]);
 
   useEffect(() => {
     setSubTab(initialSubTab);
@@ -356,31 +379,68 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
     }
   };
 
-  // Live preview of Markdown/TSV import
-  const importPreview = useMemo(() => {
-    if (!importRawText.trim()) return null;
-    if (importMode === 'markdown') {
-      return parseMarkdownToStudyPack({
-        markdown: importRawText,
-        fileName: importFileName,
-        deckId: importDeckId,
-        generatePassageCards: genPassage,
-        generateConceptCards: genConcepts,
-      });
-    }
-    const tsvCards = parseDelimitedCards({
-      content: importRawText,
-      deckId: importDeckId,
+  // Live preview of single-file or multi-file hierarchical Markdown/TSV import
+  const importPlan = useMemo<PlannedBatchImportResult | null>(() => {
+    const sourceItems: ImportSourceItem[] =
+      queuedFiles.length > 0
+        ? queuedFiles
+        : importRawText.trim()
+        ? [{ fileName: importFileName, content: importRawText, mode: importMode }]
+        : [];
+    if (sourceItems.length === 0) return null;
+
+    const effectiveMountId = importHierarchical
+      ? importMountDeckId === '__root__'
+        ? null
+        : importMountDeckId
+      : importMountDeckId !== '__root__'
+      ? importMountDeckId
+      : defaultDeckId || db.decks[0]?.id || null;
+
+    return planHierarchicalImport({
+      items: sourceItems,
+      existingDecks: db.decks,
+      mountParentId: effectiveMountId,
+      hierarchical: importHierarchical,
+      generatePassageCards: genPassage,
+      generateConceptCards: genConcepts,
     });
-    return { document: null, generatedCards: tsvCards };
   }, [
+    queuedFiles,
     importRawText,
     importMode,
     importFileName,
-    importDeckId,
+    importHierarchical,
+    importMountDeckId,
+    defaultDeckId,
+    db.decks,
     genPassage,
     genConcepts,
   ]);
+
+  const applyImportedFiles = (rawFiles: Array<{ name: string; content: string }>) => {
+    if (rawFiles.length === 0) return;
+    const sorted = [...rawFiles].sort((a, b) =>
+      a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
+    );
+    if (sorted.length === 1) {
+      const first = sorted[0];
+      setQueuedFiles([]);
+      setImportFileName(first.name);
+      setImportRawText(first.content);
+      setImportMode(/\.(csv|tsv)$/i.test(first.name) ? 'tsv' : 'markdown');
+      return;
+    }
+    const items: ImportSourceItem[] = sorted.map((f) => ({
+      fileName: f.name,
+      content: f.content,
+      mode: /\.(csv|tsv)$/i.test(f.name) ? 'tsv' : 'markdown',
+    }));
+    setQueuedFiles(items);
+    setImportFileName(sorted[0].name);
+    setImportRawText('');
+    setImportMode(items.every((i) => i.mode === 'tsv') ? 'tsv' : 'markdown');
+  };
 
   const handleOpenSystemFile = async () => {
     const desktopAPI = getDesktopAPI();
@@ -388,17 +448,10 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
     setInlineError(null);
     try {
       const res = await desktopAPI.importFile({
-        title: '选择 README.md / Markdown 教程或 CSV/TSV 词库',
+        title: '选择 1 个或多个 README.md / 章节 Markdown / CSV / TSV 文件',
       });
       if (!res.canceled && res.files.length > 0) {
-        const first = res.files[0];
-        setImportFileName(first.name);
-        setImportRawText(first.content);
-        if (/\.(csv|tsv)$/i.test(first.name)) {
-          setImportMode('tsv');
-        } else {
-          setImportMode('markdown');
-        }
+        applyImportedFiles(res.files);
       }
     } catch (err) {
       console.error('[DMplan] Import file failed:', err);
@@ -406,18 +459,30 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
     }
   };
 
-  const handleWebFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+  const handleWebFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = Array.from(e.target.files || []);
     e.target.value = '';
-    if (!file) return;
-    setImportFileName(file.name);
-    if (/\.(csv|tsv)$/i.test(file.name)) setImportMode('tsv');
-    else setImportMode('markdown');
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') setImportRawText(reader.result);
-    };
-    reader.readAsText(file, 'utf-8');
+    if (fileList.length === 0) return;
+    try {
+      const readAll = await Promise.all(
+        fileList.map(
+          (file) =>
+            new Promise<{ name: string; content: string }>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () =>
+                resolve({
+                  name: file.name,
+                  content: typeof reader.result === 'string' ? reader.result : '',
+                });
+              reader.onerror = () => reject(reader.error);
+              reader.readAsText(file, 'utf-8');
+            })
+        )
+      );
+      applyImportedFiles(readAll);
+    } catch {
+      reportError('读取本地文件失败，请检查 UTF-8 编码');
+    }
   };
 
   return (
@@ -521,9 +586,9 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                           我的默认知识牌组（保存时自动创建）
                         </NativeSelectOption>
                       ) : (
-                        db.decks.map((d) => (
+                        flattenedDecks.map((d) => (
                           <NativeSelectOption key={d.id} value={d.id}>
-                            {d.parentId ? `└ ${d.name}` : d.name}
+                            {d.depth > 0 ? `${'　'.repeat(d.depth - 1)}└ ${d.name}` : d.name}
                           </NativeSelectOption>
                         ))
                       )}
@@ -912,24 +977,25 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
       ) : subTab === 'agent' ? (
         <AgentOrganizePanel
           onLoadSampleToImport={(sampleMd, fileName) => {
+            setQueuedFiles([]);
             setImportMode('markdown');
             setImportFileName(fileName);
             setImportRawText(sampleMd);
             switchSubTab('import');
-            onNotifyError?.('已载入 Skill 示范 .md，点击「确认导入知识库」即可体验');
+            onNotifyError?.('已载入分层章节示范 .md，点击「确认导入知识库」即可体验自动建树');
           }}
           onGoToImport={() => switchSubTab('import')}
           onNotify={onNotifyError}
         />
       ) : (
-        /* Batch README / Markdown / TSV Importer */
+        /* Batch README / Markdown / TSV Hierarchical Importer */
         <Card>
           <CardHeader>
             <CardTitle className="text-[17px] font-bold">
-              一键导入 README.md / Markdown 教程与制表符词库
+              一键分层导入 Markdown 章节笔记与 TSV 词库（支持多文件批量建树）
             </CardTitle>
             <CardDescription className="leading-relaxed">
-              自动按二级/三级标题拆分精读章节，并智能提取长文精读卡与核心术语挖空闪卡。
+              支持顶部 <code>deck: 学科 / 第X章</code> 路径声明与 <code>## 小节</code> 自动创建多级子章节，同名父目录自动合并，一次可选多个章节文件。
             </CardDescription>
             <CardAction>
               <div className="flex flex-wrap items-center gap-2">
@@ -944,17 +1010,19 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                 {hasDesktopAPI() ? (
                   <Button type="button" onClick={handleOpenSystemFile}>
                     <FileUp />
-                    <span>选择本地文件 (.md / .csv / .tsv)</span>
+                    <span>选择本地文件（支持多选 .md / .tsv）</span>
                   </Button>
                 ) : (
                   <Button asChild>
                     <label className="cursor-pointer">
                       <FileUp />
-                      <span>选择本地文件 (.md / .csv / .tsv)</span>
+                      <span>选择本地文件（支持多选 .md / .tsv）</span>
                       <input
                         type="file"
+                        multiple
                         accept=".md,.markdown,.txt,.csv,.tsv"
                         hidden
+                        data-testid="web-import-file-input"
                         onChange={handleWebFilePick}
                       />
                     </label>
@@ -972,33 +1040,54 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                   id="card-import-mode"
                   className="select-field"
                   value={importMode}
+                  disabled={queuedFiles.length > 1}
                   onChange={(e) => setImportMode(e.target.value as 'markdown' | 'tsv')}
                 >
                   <NativeSelectOption value="markdown">
-                    README / Markdown 结构化精读与智能拆卡
+                    README / Markdown 分层精读与智能拆卡
                   </NativeSelectOption>
                   <NativeSelectOption value="tsv">
-                    CSV / TSV 双列制表符闪卡批量导入
+                    CSV / TSV 制表符闪卡批量导入（支持第 5 列目录）
                   </NativeSelectOption>
                 </NativeSelect>
               </Field>
 
               <Field className="gap-2">
-                <FieldLabel htmlFor="card-import-deck">导入至目标牌组</FieldLabel>
+                <FieldLabel htmlFor="card-import-deck">
+                  {importHierarchical ? '挂载父目录（同名目录自动复用合并）' : '导入至目标牌组'}
+                </FieldLabel>
                 <NativeSelect
                   id="card-import-deck"
+                  data-testid="card-import-mount-select"
                   className="select-field"
-                  value={importDeckId || 'deck_default'}
-                  onChange={(e) => setImportDeckId(e.target.value)}
+                  value={
+                    importHierarchical
+                      ? importMountDeckId
+                      : importMountDeckId !== '__root__'
+                      ? importMountDeckId
+                      : defaultDeckId || db.decks[0]?.id || '__root__'
+                  }
+                  onChange={(e) => setImportMountDeckId(e.target.value)}
                 >
-                  {db.decks.length === 0 ? (
-                    <NativeSelectOption value="deck_default">
-                      以文档标题自动新建牌组
+                  {importHierarchical ? (
+                    <>
+                      <NativeSelectOption value="__root__">
+                        根目录（按文档 deck 路径或标题自动建树）
+                      </NativeSelectOption>
+                      {flattenedDecks.map((d) => (
+                        <NativeSelectOption key={d.id} value={d.id}>
+                          挂载至：{d.depth > 0 ? `${'　'.repeat(d.depth - 1)}└ ${d.name}` : d.name}
+                        </NativeSelectOption>
+                      ))}
+                    </>
+                  ) : db.decks.length === 0 ? (
+                    <NativeSelectOption value="__root__">
+                      以文档标题自动新建单层牌组
                     </NativeSelectOption>
                   ) : (
-                    db.decks.map((d) => (
+                    flattenedDecks.map((d) => (
                       <NativeSelectOption key={d.id} value={d.id}>
-                        {d.name}
+                        {d.depth > 0 ? `${'　'.repeat(d.depth - 1)}└ ${d.name}` : d.name}
                       </NativeSelectOption>
                     ))
                   )}
@@ -1012,30 +1101,57 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                 <Input
                   id="card-import-filename"
                   className="input-field"
-                  value={importFileName}
+                  disabled={queuedFiles.length > 1}
+                  value={
+                    queuedFiles.length > 1
+                      ? `已选择 ${queuedFiles.length} 个章节文件批量导入`
+                      : importFileName
+                  }
                   onChange={(e) => setImportFileName(e.target.value)}
                 />
               </Field>
             </div>
 
-            {importMode === 'markdown' && (
-              <div className="flex flex-wrap gap-x-6 gap-y-3">
-                <Label className="cursor-pointer font-normal">
-                  <Checkbox
-                    checked={genPassage}
-                    onCheckedChange={(checked) => setGenPassage(checked === true)}
-                  />
-                  <span>为每个核心章节生成「长文大段精读卡」</span>
-                </Label>
-                <Label className="cursor-pointer font-normal">
-                  <Checkbox
-                    checked={genConcepts}
-                    onCheckedChange={(checked) => setGenConcepts(checked === true)}
-                  />
-                  <span>自动识别 `- **术语**：定义` 生成「概念挖空闪卡」</span>
-                </Label>
-              </div>
-            )}
+            <div className="flex flex-wrap gap-x-6 gap-y-3">
+              <Label className="cursor-pointer font-normal">
+                <Checkbox
+                  data-testid="import-hierarchical-checkbox"
+                  checked={importHierarchical}
+                  onCheckedChange={(checked) => setImportHierarchical(checked === true)}
+                />
+                <span className="font-medium text-foreground">
+                  自动分层建子章节（识别 <code>deck:</code> 路径与 <code>## 小节</code> 创建上下级目录）
+                </span>
+              </Label>
+
+              <Label className="cursor-pointer font-normal">
+                <Checkbox
+                  data-testid="import-overwrite-leaf-checkbox"
+                  checked={overwriteLeafDecks}
+                  onCheckedChange={(checked) => setOverwriteLeafDecks(checked === true)}
+                />
+                <span>覆盖同名叶子小节中的旧卡片（默认关闭为安全追加）</span>
+              </Label>
+
+              {(importMode === 'markdown' || queuedFiles.some((f) => f.mode !== 'tsv')) && (
+                <>
+                  <Label className="cursor-pointer font-normal">
+                    <Checkbox
+                      checked={genPassage}
+                      onCheckedChange={(checked) => setGenPassage(checked === true)}
+                    />
+                    <span>为每个核心章节生成「长文大段精读卡」</span>
+                  </Label>
+                  <Label className="cursor-pointer font-normal">
+                    <Checkbox
+                      checked={genConcepts}
+                      onCheckedChange={(checked) => setGenConcepts(checked === true)}
+                    />
+                    <span>自动识别 `- **术语**：定义` 生成「概念挖空闪卡」</span>
+                  </Label>
+                </>
+              )}
+            </div>
 
             {inlineError && (
               <Alert variant="destructive" role="alert">
@@ -1043,58 +1159,197 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
               </Alert>
             )}
 
-            <Textarea
-              className="textarea-field min-h-[220px] font-mono leading-relaxed"
-              placeholder={
-                importMode === 'markdown'
-                  ? '# 粘贴任意 README.md 或课程笔记全文...\n\n## 第一节 核心定理\n\n- **压缩映射定理**：完备度量空间上的压缩算子必存在唯一不动点...'
-                  : '正面问题或单词\t背面解析\t标签1,标签2\t助记口诀'
-              }
-              value={importRawText}
-              onChange={(e) => setImportRawText(e.target.value)}
-            />
-
-            {importPreview && (
-              <div className="flex animate-fade-in flex-wrap items-center justify-between gap-3.5 rounded-xl border border-primary/35 bg-primary/10 px-4 py-3.5">
-                <div className="text-sm leading-relaxed">
-                  <Sparkles className="mr-1.5 inline size-[15px] align-text-bottom text-primary" />
-                  解析就绪：
-                  {importPreview.document && (
-                    <span>
-                      将建立精读文档《<strong>{importPreview.document.title}</strong>》（共{' '}
-                      <strong className="tabular-nums">
-                        {importPreview.document.sections.length}
-                      </strong>{' '}
-                      节）并生成{' '}
+            {queuedFiles.length > 0 ? (
+              <div
+                data-testid="multi-file-queue-banner"
+                className="flex flex-col gap-2.5 rounded-xl border bg-subtle/70 p-4"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-foreground">
+                    待批量导入文件队列（共 {queuedFiles.length} 个文件，已按章节序号自然排序）
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setQueuedFiles([])}
+                  >
+                    清空队列切换粘贴模式
+                  </Button>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {queuedFiles.map((qf, idx) => (
+                    <span
+                      key={`${qf.fileName}-${idx}`}
+                      className="inline-flex items-center gap-1.5 rounded-lg border bg-card px-2.5 py-1 text-xs font-medium shadow-2xs"
+                    >
+                      <FileText className="size-3.5 text-primary" />
+                      <span>{qf.fileName}</span>
+                      <button
+                        type="button"
+                        aria-label={`移除 ${qf.fileName}`}
+                        onClick={() =>
+                          setQueuedFiles((prev) => {
+                            const next = prev.filter((_, i) => i !== idx);
+                            if (next.length === 1) {
+                              setImportFileName(next[0].fileName);
+                              setImportRawText(next[0].content);
+                              setImportMode(next[0].mode || 'markdown');
+                              return [];
+                            }
+                            return next;
+                          })
+                        }
+                        className="ml-0.5 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+                      >
+                        <X className="size-3" />
+                      </button>
                     </span>
-                  )}
-                  <strong className="tabular-nums">
-                    {importPreview.generatedCards.length}
-                  </strong>{' '}
-                  张记忆卡片！
+                  ))}
+                </div>
+              </div>
+            ) : (
+              <Textarea
+                className="textarea-field min-h-[220px] font-mono leading-relaxed"
+                placeholder={
+                  importMode === 'markdown'
+                    ? '---\ndeck: 操作系统 / 第1章 操作系统概述\n---\n# 第1章 操作系统概述\n\n## 1.1 基本概念与接口\n\n操作系统是管理计算机硬件与软件资源的系统软件...\n\n- **系统调用**：应用程序请求操作系统内核提供服务的唯一编程接口。\n\n### 专项挖空：系统调用态切换\n执行系统调用时，CPU 从用户态切换至 {{c1::核心态（内核态）::特权级状态}}。'
+                    : '#deck: 操作系统 / 第1章 操作系统概述\n#front\tback\ttags\tmnemonic\tdeck\n什么是系统调用？\t用户程序请求内核服务的接口\tOS,核心概念\t用户敲门进内核\t1.1 基本概念与接口'
+                }
+                value={importRawText}
+                onChange={(e) => setImportRawText(e.target.value)}
+              />
+            )}
+
+            {importPlan && (
+              <div
+                data-testid="import-tree-preview"
+                className="flex animate-fade-in flex-col gap-3.5 rounded-xl border border-primary/35 bg-primary/[0.08] px-4 py-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3.5">
+                  <div className="text-sm leading-relaxed">
+                    <Sparkles className="mr-1.5 inline size-[15px] align-text-bottom text-primary" />
+                    解析就绪：
+                    {importPlan.documents.length === 1 ? (
+                      <span>
+                        将建立精读文档《<strong>{importPlan.documents[0].title}</strong>》（共{' '}
+                        <strong className="tabular-nums">
+                          {importPlan.documents[0].sections.length}
+                        </strong>{' '}
+                        节）并生成{' '}
+                      </span>
+                    ) : importPlan.documents.length > 1 ? (
+                      <span>
+                        将建立{' '}
+                        <strong className="tabular-nums">{importPlan.documents.length}</strong>{' '}
+                        份章节精读文档，共生成{' '}
+                      </span>
+                    ) : null}
+                    <strong className="tabular-nums">
+                      {importPlan.cards.length}
+                    </strong>{' '}
+                    张记忆卡片
+                    {importPlan.deckSummaries.length > 0 && (
+                      <span>
+                        （新建{' '}
+                        <strong className="tabular-nums">{importPlan.createdDeckCount}</strong>{' '}
+                        个章节目录
+                        {importPlan.reusedDeckCount > 0 && (
+                          <>
+                            ，复用合并{' '}
+                            <strong className="tabular-nums">
+                              {importPlan.reusedDeckCount}
+                            </strong>{' '}
+                            个已有目录
+                          </>
+                        )}
+                        ）
+                      </span>
+                    )}
+                    ！
+                  </div>
+
+                  <Button
+                    type="button"
+                    data-testid="confirm-import-btn"
+                    disabled={
+                      importPlan.documents.length === 0 &&
+                      importPlan.cards.length === 0
+                    }
+                    onClick={() => {
+                      if (onCommitImportPlan) {
+                        onCommitImportPlan(importPlan, { overwriteLeafDecks });
+                      } else if (importPlan.documents.length > 0) {
+                        onImportMarkdownPack(
+                          importPlan.documents[0],
+                          importPlan.cards
+                        );
+                      } else {
+                        onImportBatchCards(importPlan.cards);
+                      }
+                      setImportRawText('');
+                      setQueuedFiles([]);
+                    }}
+                  >
+                    <Check />
+                    <span>确认导入知识库</span>
+                  </Button>
                 </div>
 
-                <Button
-                  type="button"
-                  disabled={
-                    !importPreview.document &&
-                    importPreview.generatedCards.length === 0
-                  }
-                  onClick={() => {
-                    if (importPreview.document) {
-                      onImportMarkdownPack(
-                        importPreview.document,
-                        importPreview.generatedCards
-                      );
-                    } else {
-                      onImportBatchCards(importPreview.generatedCards);
-                    }
-                    setImportRawText('');
-                  }}
-                >
-                  <Check />
-                  <span>确认导入知识库</span>
-                </Button>
+                {importPlan.deckSummaries.length > 0 && (
+                  <div className="rounded-lg border bg-card/90 px-3.5 py-2.5">
+                    <div className="mb-1.5 flex items-center gap-1.5 text-xs font-bold text-muted-foreground">
+                      <FolderTree className="size-3.5 text-primary" />
+                      <span>即将写入的章节目录层级预览</span>
+                    </div>
+                    <div className="flex max-h-[180px] flex-col gap-1 overflow-y-auto text-xs">
+                      {importPlan.deckSummaries.map((node) => {
+                        const willOverwrite =
+                          overwriteLeafDecks && !node.isNew && node.directNewCards > 0;
+                        return (
+                          <div
+                            key={node.id}
+                            data-testid={`import-preview-node-${node.name}`}
+                            style={
+                              node.depth > 0 ? { paddingLeft: node.depth * 16 } : undefined
+                            }
+                            className="flex items-center justify-between gap-2 rounded px-1.5 py-0.5 hover:bg-muted/60"
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              {node.depth > 0 && (
+                                <span className="text-muted-foreground">└</span>
+                              )}
+                              <span className="truncate font-semibold text-foreground">
+                                {node.name}
+                              </span>
+                              <Badge
+                                variant={
+                                  willOverwrite
+                                    ? 'warning'
+                                    : node.isNew
+                                    ? 'soft'
+                                    : 'outline'
+                                }
+                                className="h-4 px-1.5 text-[10.5px]"
+                              >
+                                {willOverwrite
+                                  ? '覆盖本节旧卡'
+                                  : node.isNew
+                                  ? '新建目录'
+                                  : '复用合并'}
+                              </Badge>
+                            </span>
+                            <span className="shrink-0 font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                              {node.directNewCards > 0
+                                ? `+${node.directNewCards} 张卡`
+                                : `汇总 ${node.totalNewCards} 张`}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </CardContent>
