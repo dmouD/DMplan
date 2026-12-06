@@ -9,12 +9,16 @@ import {
   EyeOff,
   FileText,
   Highlighter,
+  ListTree,
+  PanelRightClose,
+  PanelRightOpen,
   PenLine,
   Repeat,
   RotateCcw,
   Sparkles,
   Star,
   Timer,
+  Trash2,
 } from 'lucide-react';
 import {
   DMplanDatabase,
@@ -48,6 +52,10 @@ import {
   SelectionFloatingToolbar,
 } from './PassageHighlightOverlay';
 import { PassageNoteEditor } from './PassageNoteEditor';
+import {
+  PassageResizableHandle,
+  usePassageRightPanelWidth,
+} from './PassageResizableSplit';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -188,6 +196,15 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   const [hideHighlights, setHideHighlights] = useState(false);
   const [peekNoteBeforeReveal, setPeekNoteBeforeReveal] = useState(false);
   const [editingSessionNote, setEditingSessionNote] = useState(false);
+  const [sessionRightTab, setSessionRightTab] = useState<'note' | 'highlights' | 'toc'>('note');
+  const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(false);
+  const {
+    width: rightPanelWidth,
+    isDragging: isResizingRight,
+    resetWidth: resetRightWidth,
+    startResize: startResizeRight,
+  } = usePassageRightPanelWidth('dmplan_passage_right_width_v1', 380);
+  const splitRowRef = useRef<HTMLDivElement | null>(null);
   const [localFallbackNotes, setLocalFallbackNotes] = useState<Record<string, string>>({});
   const [localFallbackHighlights, setLocalFallbackHighlights] = useState<
     Record<string, PassageHighlight[]>
@@ -854,122 +871,6 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         </div>
       )}
 
-      {/* Spoiler-Safe Bidirectional Passage Study Note Panel */}
-      {isLongPassage && (
-        <div
-          data-testid="session-passage-note-panel"
-          className="mt-6 flex flex-col gap-2.5"
-        >
-          {!revealed && !peekNoteBeforeReveal && !editingSessionNote ? (
-            sharedPassageNote.trim() ? (
-              <div
-                data-testid="session-note-spoiler-guard"
-                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-primary/35 bg-primary/[0.05] px-4 py-2.5 text-xs"
-              >
-                <span className="flex items-center gap-1.5 font-medium text-foreground/85">
-                  <FileText className="size-3.5 text-primary" />
-                  <span>本节已记录随章推导笔记（未揭晓前默认折叠防剧透）</span>
-                </span>
-                <div className="flex items-center gap-1.5">
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    data-testid="session-peek-note-btn"
-                    onClick={() => setPeekNoteBeforeReveal(true)}
-                  >
-                    <Eye className="size-3" />
-                    <span>提前展开查看</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="xs"
-                    data-testid="session-edit-note-btn"
-                    onClick={() => setEditingSessionNote(true)}
-                  >
-                    <PenLine className="size-3" />
-                    <span>追记笔记</span>
-                  </Button>
-                </div>
-              </div>
-            ) : (
-              <div className="flex justify-end">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  data-testid="session-open-note-editor-btn"
-                  onClick={() => setEditingSessionNote(true)}
-                  className="text-muted-foreground hover:text-primary"
-                >
-                  <PenLine className="size-3.5" />
-                  <span>随手记录本节复习笔记（同步至精读工作台）</span>
-                </Button>
-              </div>
-            )
-          ) : (
-            <div
-              data-testid="session-note-revealed-body"
-              className="rounded-xl border bg-subtle/55 p-4"
-            >
-              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
-                <span className="flex items-center gap-1.5 text-[13px] font-bold text-foreground">
-                  <FileText className="size-4 text-primary" />
-                  <span>
-                    我的随章精读笔记
-                    {linkedSectionInfo && (
-                      <span className="ml-1.5 text-[11.5px] font-normal text-muted-foreground">
-                        （与《{linkedSectionInfo.doc.title}》实时双向同步）
-                      </span>
-                    )}
-                  </span>
-                </span>
-                <Button
-                  type="button"
-                  variant={editingSessionNote ? 'soft' : 'outline'}
-                  size="xs"
-                  data-testid="session-edit-note-btn"
-                  onClick={() => setEditingSessionNote((v) => !v)}
-                >
-                  <PenLine className="size-3" />
-                  <span>{editingSessionNote ? '收起编辑器' : '编辑 / 追记笔记'}</span>
-                </Button>
-              </div>
-
-              {editingSessionNote ? (
-                <PassageNoteEditor
-                  targetKey={`session::${currentCard.id}`}
-                  value={sharedPassageNote}
-                  onChange={(nextNote) => {
-                    if (onUpdatePassageNote) {
-                      onUpdatePassageNote({ card: currentCard, note: nextNote });
-                    } else {
-                      setLocalFallbackNotes((prev) => ({
-                        ...prev,
-                        [currentCard.id]: nextNote,
-                      }));
-                    }
-                  }}
-                  minRows={7}
-                  allowSplitPreview={true}
-                  onNotifyError={onNotifyError}
-                  testIdPrefix="session-passage-note"
-                />
-              ) : sharedPassageNote.trim() ? (
-                <div className="rounded-lg bg-card px-3.5 py-3">
-                  <RichContent markdown={sharedPassageNote} revealAllCloze={true} />
-                </div>
-              ) : (
-                <div className="text-xs text-muted-foreground">
-                  本节暂未记录随章笔记，点击右上角「编辑 / 追记笔记」即可补充本次复习体会。
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
       {/* Answer Line & Back Analysis */}
       {revealed && (currentCard.back || currentCard.mnemonic) && (
         <div className="reveal-enter">
@@ -1042,6 +943,20 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
 
           <Separator orientation="vertical" className="mx-1 hidden sm:block data-[orientation=vertical]:h-5" />
 
+          {isLongPassage && rightSidebarCollapsed && (
+            <Button
+              type="button"
+              variant="soft"
+              size="sm"
+              data-testid="session-reopen-right-panel-btn"
+              onClick={() => setRightSidebarCollapsed(false)}
+              title="展开右侧粘性笔记与批注栏"
+            >
+              <PanelRightOpen className="size-4" />
+              <span className="hidden sm:inline">展开笔记栏</span>
+            </Button>
+          )}
+
           <Button
             type="button"
             variant="ghost"
@@ -1104,115 +1019,390 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
       </header>
 
       <main
-        className="flex-1 overflow-y-auto px-3 py-5 sm:px-8 sm:py-8"
+        className="flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-6"
         ref={stageRef}
       >
         {isLongPassage ? (
           <div
+            ref={splitRowRef}
             key={`card-${index}-${currentCard.id}`}
+            data-testid="session-passage-split-row"
             className={cn(
-              'study-card-enter mx-auto grid w-full items-start gap-6 lg:grid-cols-[minmax(0,1fr)_260px]',
-              navDirection === 'back' && 'is-back',
-              db.settings.readerWidth === 'wide' ? 'max-w-[1340px]' : 'max-w-[1180px]'
+              'mx-auto flex w-full flex-col items-stretch gap-4 lg:flex-row lg:items-start lg:gap-0',
+              db.settings.readerWidth === 'wide' ? 'max-w-[1580px]' : 'max-w-[1460px]'
             )}
           >
-            <Card className="min-w-0 gap-0 px-5 py-7 shadow-card sm:px-12 sm:py-10">
+            {/* Left Column: Long-Form Article Stream (scrolls freely down <main>) */}
+            <Card
+              className={cn(
+                'study-card-enter min-w-0 flex-1 gap-0 px-5 py-7 shadow-card sm:px-11 sm:py-9',
+                navDirection === 'back' && 'is-back'
+              )}
+            >
               {renderCardBody()}
             </Card>
 
-            <Card className="gap-3 px-4 py-4 shadow-card lg:sticky lg:top-0">
-              <div className="flex items-center gap-1.5 text-[12.5px] font-bold text-brand-ink">
-                <BookOpen className="size-3.5" />
-                <span>章节大纲 · README 导读</span>
-              </div>
+            {/* Draggable Splitter + Right Sticky 3-in-1 Companion Panel (stays pinned on right while article scrolls) */}
+            {!rightSidebarCollapsed && (
+              <>
+                <PassageResizableHandle
+                  isDragging={isResizingRight}
+                  onMouseDown={(e) => startResizeRight(e, splitRowRef.current)}
+                  onDoubleClick={resetRightWidth}
+                />
 
-              {parsedFront.toc.length === 0 ? (
-                <div className="text-xs leading-relaxed text-muted-foreground">
-                  当前段落无多级子标题。可在正文中划选任意重点句子一键生成挖空闪卡。
-                </div>
-              ) : (
-                <nav className="flex flex-col gap-0.5">
-                  {parsedFront.toc.map((item) => (
-                    <a
-                      key={item.id}
-                      href={`#${item.id}`}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        document
-                          .getElementById(item.id)
-                          ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                      }}
-                      className="rounded-md py-1 pr-1.5 text-[12.5px] leading-snug text-muted-foreground no-underline transition-colors hover:bg-muted hover:text-foreground"
-                      style={{ paddingLeft: `${(item.level - 1) * 10 + 6}px` }}
-                    >
-                      {item.text}
-                    </a>
-                  ))}
-                </nav>
-              )}
-
-              {parsedFront.clozes.length > 0 && (
-                <>
-                  <Separator />
-                  <div className="text-xs leading-relaxed text-muted-foreground">
-                    包含 <strong className="text-foreground">{parsedFront.clozes.length}</strong> 处交互挖空，可逐个点击自测或按空格全部揭晓。
-                  </div>
-                </>
-              )}
-
-              {sharedHighlights.length > 0 && (
-                <>
-                  <Separator />
-                  <div className="flex items-center justify-between gap-1.5">
-                    <span className="flex items-center gap-1 text-xs font-bold text-foreground">
-                      <Highlighter className="size-3.5 text-primary" />
-                      <span>本节划线批注 ({sharedHighlights.length})</span>
-                    </span>
-                    <button
-                      type="button"
-                      data-testid="session-toggle-hide-hl-btn"
-                      onClick={() => setHideHighlights((v) => !v)}
-                      className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
-                      title={hideHighlights ? '恢复显示正文荧光划线' : '临时隐藏荧光划线做无提示自测'}
-                    >
-                      {hideHighlights ? (
-                        <>
-                          <Eye className="size-3" />
-                          <span>显划线</span>
-                        </>
-                      ) : (
-                        <>
-                          <EyeOff className="size-3" />
-                          <span>隐划线</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                  <div className="flex max-h-[240px] flex-col gap-1.5 overflow-y-auto pr-0.5">
-                    {sharedHighlights.map((hl) => (
+                <Card
+                  data-testid="session-right-sticky-panel"
+                  style={
+                    {
+                      '--session-right-w': `${rightPanelWidth}px`,
+                    } as React.CSSProperties
+                  }
+                  className="flex w-full shrink-0 flex-col gap-3 overflow-hidden p-4 shadow-card lg:sticky lg:top-0 lg:max-h-[calc(100vh-172px)] lg:w-[var(--session-right-w)]"
+                >
+                  {/* Sticky Companion Top Tab Bar */}
+                  <div className="flex shrink-0 items-center justify-between gap-1.5">
+                    <div className="grid flex-1 grid-cols-3 gap-1 rounded-xl bg-muted/80 p-1 text-xs">
                       <button
-                        key={hl.id}
                         type="button"
-                        onClick={() => {
-                          setHideHighlights(false);
-                          if (frontProseRef.current) {
-                            scrollAndPulseHighlight(frontProseRef.current, hl.id);
-                          }
-                        }}
-                        className="cursor-pointer rounded-md border-l-2 border-primary bg-subtle px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-muted"
+                        data-testid="session-tab-note"
+                        onClick={() => setSessionRightTab('note')}
+                        className={cn(
+                          'inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg px-2 py-1.5 font-semibold transition-all',
+                          sessionRightTab === 'note'
+                            ? 'bg-card text-foreground shadow-xs'
+                            : 'text-muted-foreground hover:text-foreground'
+                        )}
                       >
-                        <div className="line-clamp-2 text-foreground/90">“{hl.quote}”</div>
-                        {hl.note && (
-                          <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
-                            注：{hl.note}
-                          </div>
+                        <FileText className="size-3.5 text-primary" />
+                        <span>笔记</span>
+                        {Boolean(sharedPassageNote.trim()) && (
+                          <span className="size-1.5 rounded-full bg-primary" />
                         )}
                       </button>
-                    ))}
+
+                      <button
+                        type="button"
+                        data-testid="session-tab-highlights"
+                        onClick={() => setSessionRightTab('highlights')}
+                        className={cn(
+                          'inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg px-2 py-1.5 font-semibold transition-all tabular-nums',
+                          sessionRightTab === 'highlights'
+                            ? 'bg-card text-foreground shadow-xs'
+                            : 'text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        <Highlighter className="size-3.5 text-primary" />
+                        <span>批注</span>
+                        {sharedHighlights.length > 0 && (
+                          <span className="rounded-full bg-primary/14 px-1.5 text-[10.5px] text-primary">
+                            {sharedHighlights.length}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        data-testid="session-tab-toc"
+                        onClick={() => setSessionRightTab('toc')}
+                        className={cn(
+                          'inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg px-2 py-1.5 font-semibold transition-all',
+                          sessionRightTab === 'toc'
+                            ? 'bg-card text-foreground shadow-xs'
+                            : 'text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        <ListTree className="size-3.5 text-primary" />
+                        <span>大纲</span>
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="session-collapse-right-panel-btn"
+                      onClick={() => setRightSidebarCollapsed(true)}
+                      title="收起右侧笔记栏，全宽沉浸阅读"
+                      className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                    >
+                      <PanelRightClose className="size-4" />
+                    </button>
                   </div>
-                </>
-              )}
-            </Card>
+
+                  {/* Independent Scrollable Tab Body (overscroll-contain prevents stealing scroll from article) */}
+                  <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pr-0.5">
+                    {sessionRightTab === 'note' && (
+                      <div
+                        data-testid="session-passage-note-panel"
+                        className="flex min-h-0 flex-1 flex-col gap-2.5 animate-fade-in"
+                      >
+                        {!revealed &&
+                        !peekNoteBeforeReveal &&
+                        !editingSessionNote &&
+                        Boolean(sharedPassageNote.trim()) ? (
+                          <div
+                            data-testid="session-note-spoiler-guard"
+                            className="flex flex-col gap-3 rounded-xl border border-dashed border-primary/35 bg-primary/[0.05] p-4 text-xs"
+                          >
+                            <div className="flex items-start gap-2">
+                              <FileText className="mt-0.5 size-4 shrink-0 text-primary" />
+                              <div className="leading-relaxed">
+                                <div className="font-bold text-foreground">
+                                  已记录本节随章推导笔记
+                                </div>
+                                <div className="mt-0.5 text-muted-foreground">
+                                  未揭晓前默认折叠防剧透；按下方 Space 揭晓答案后将自动展开，也可立即提前查看或追记。
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                data-testid="session-peek-note-btn"
+                                onClick={() => setPeekNoteBeforeReveal(true)}
+                              >
+                                <Eye className="size-3" />
+                                <span>提前展开查看</span>
+                              </Button>
+                              <Button
+                                type="button"
+                                size="xs"
+                                data-testid="session-edit-note-btn"
+                                onClick={() => setEditingSessionNote(true)}
+                              >
+                                <PenLine className="size-3" />
+                                <span>直接写 / 追记笔记</span>
+                              </Button>
+                            </div>
+                          </div>
+                        ) : (
+                          <div
+                            data-testid="session-note-revealed-body"
+                            className="flex min-h-0 flex-1 flex-col gap-2.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 px-0.5">
+                              <span className="truncate text-[11.5px] text-muted-foreground">
+                                {linkedSectionInfo
+                                  ? `双向同步：《${linkedSectionInfo.doc.title}》`
+                                  : '当前长文卡专属随章笔记'}
+                              </span>
+                              {Boolean(sharedPassageNote.trim()) && (
+                                <Button
+                                  type="button"
+                                  variant={editingSessionNote ? 'soft' : 'outline'}
+                                  size="xs"
+                                  data-testid="session-edit-note-btn"
+                                  onClick={() => setEditingSessionNote((v) => !v)}
+                                >
+                                  <PenLine className="size-3" />
+                                  <span>
+                                    {editingSessionNote ? '完成预览' : '编辑 / 追记笔记'}
+                                  </span>
+                                </Button>
+                              )}
+                            </div>
+
+                            {editingSessionNote || !sharedPassageNote.trim() ? (
+                              <PassageNoteEditor
+                                targetKey={`session::${currentCard.id}`}
+                                value={sharedPassageNote}
+                                onChange={(nextNote) => {
+                                  if (onUpdatePassageNote) {
+                                    onUpdatePassageNote({
+                                      card: currentCard,
+                                      note: nextNote,
+                                    });
+                                  } else {
+                                    setLocalFallbackNotes((prev) => ({
+                                      ...prev,
+                                      [currentCard.id]: nextNote,
+                                    }));
+                                  }
+                                }}
+                                minRows={10}
+                                fillHeight={true}
+                                allowSplitPreview={true}
+                                onNotifyError={onNotifyError}
+                                testIdPrefix="session-passage-note"
+                              />
+                            ) : (
+                              <div className="rounded-xl border bg-subtle/45 px-3.5 py-3">
+                                <RichContent
+                                  markdown={sharedPassageNote}
+                                  revealAllCloze={true}
+                                  className="text-[13.5px]"
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {sessionRightTab === 'highlights' && (
+                      <div className="flex flex-col gap-2.5 animate-fade-in">
+                        <div className="flex items-center justify-between gap-1.5 px-0.5">
+                          <span className="text-xs font-semibold text-muted-foreground">
+                            点击卡片定位左文对应句子
+                          </span>
+                          {sharedHighlights.length > 0 && (
+                            <button
+                              type="button"
+                              data-testid="session-toggle-hide-hl-btn"
+                              onClick={() => setHideHighlights((v) => !v)}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+                              title={
+                                hideHighlights
+                                  ? '恢复显示正文荧光划线'
+                                  : '临时隐藏荧光划线做无提示自测'
+                              }
+                            >
+                              {hideHighlights ? (
+                                <>
+                                  <Eye className="size-3" />
+                                  <span>显划线</span>
+                                </>
+                              ) : (
+                                <>
+                                  <EyeOff className="size-3" />
+                                  <span>隐划线</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
+
+                        {sharedHighlights.length === 0 ? (
+                          <div className="rounded-xl border border-dashed bg-subtle p-4 text-center text-xs leading-relaxed text-muted-foreground">
+                            在左侧长文中划选任意词句，即可浮出 4 色荧光笔、想法批注或一键转闪卡。
+                          </div>
+                        ) : (
+                          <div className="flex flex-col gap-2">
+                            {sharedHighlights.map((hl) => {
+                              const borderColor =
+                                hl.color === 'amber'
+                                  ? 'border-l-amber-500'
+                                  : hl.color === 'sky'
+                                  ? 'border-l-sky-500'
+                                  : hl.color === 'rose'
+                                  ? 'border-l-rose-500'
+                                  : 'border-l-emerald-500';
+                              return (
+                                <div
+                                  key={hl.id}
+                                  onClick={() => {
+                                    setHideHighlights(false);
+                                    if (frontProseRef.current) {
+                                      scrollAndPulseHighlight(
+                                        frontProseRef.current,
+                                        hl.id
+                                      );
+                                    }
+                                  }}
+                                  className={cn(
+                                    'group/shl cursor-pointer rounded-lg border border-l-[3.5px] bg-subtle/80 px-3 py-2 text-xs transition-colors hover:bg-subtle',
+                                    borderColor
+                                  )}
+                                >
+                                  <div className="flex items-start justify-between gap-2">
+                                    <div className="line-clamp-3 leading-snug text-foreground/95">
+                                      “{hl.quote}”
+                                    </div>
+                                    <button
+                                      type="button"
+                                      aria-label="删除划线"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        if (onDeletePassageHighlight) {
+                                          onDeletePassageHighlight({
+                                            card: currentCard,
+                                            highlightId: hl.id,
+                                          });
+                                        } else {
+                                          setLocalFallbackHighlights((prev) => ({
+                                            ...prev,
+                                            [currentCard.id]: sharedHighlights.filter(
+                                              (h) => h.id !== hl.id
+                                            ),
+                                          }));
+                                        }
+                                      }}
+                                      className="hidden size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground group-hover/shl:inline-flex hover:bg-again-soft hover:text-again"
+                                    >
+                                      <Trash2 className="size-3" />
+                                    </button>
+                                  </div>
+                                  {hl.note && (
+                                    <div className="mt-1.5 rounded-md bg-card/85 px-2 py-1 text-[11.5px] text-muted-foreground">
+                                      <RichContent
+                                        markdown={hl.note}
+                                        revealAllCloze={true}
+                                        className="text-xs"
+                                      />
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {sessionRightTab === 'toc' && (
+                      <div className="flex flex-col gap-2.5 animate-fade-in">
+                        <div className="flex items-center gap-1.5 px-0.5 text-xs font-bold text-brand-ink">
+                          <BookOpen className="size-3.5" />
+                          <span>章节大纲 · README 导读</span>
+                        </div>
+
+                        {parsedFront.toc.length === 0 ? (
+                          <div className="rounded-xl border border-dashed bg-subtle p-4 text-center text-xs leading-relaxed text-muted-foreground">
+                            当前段落无多级子标题。
+                          </div>
+                        ) : (
+                          <nav className="flex flex-col gap-0.5">
+                            {parsedFront.toc.map((item) => (
+                              <a
+                                key={item.id}
+                                href={`#${item.id}`}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  document
+                                    .getElementById(item.id)
+                                    ?.scrollIntoView({
+                                      behavior: 'smooth',
+                                      block: 'start',
+                                    });
+                                }}
+                                className="rounded-md py-1 pr-1.5 text-[12.5px] leading-snug text-muted-foreground no-underline transition-colors hover:bg-muted hover:text-foreground"
+                                style={{ paddingLeft: `${(item.level - 1) * 10 + 6}px` }}
+                              >
+                                · {item.text}
+                              </a>
+                            ))}
+                          </nav>
+                        )}
+
+                        {parsedFront.clozes.length > 0 && (
+                          <>
+                            <Separator />
+                            <div className="text-xs leading-relaxed text-muted-foreground">
+                              包含{' '}
+                              <strong className="text-foreground">
+                                {parsedFront.clozes.length}
+                              </strong>{' '}
+                              处交互挖空，可逐个点击自测或按空格全部揭晓。
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </Card>
+              </>
+            )}
           </div>
         ) : (
           <Card

@@ -19,6 +19,8 @@ import {
   Highlighter,
   ListTree,
   PanelLeftOpen,
+  PanelRightClose,
+  PanelRightOpen,
   Pencil,
   Play,
   Search,
@@ -49,6 +51,10 @@ import {
   SelectionFloatingToolbar,
 } from './PassageHighlightOverlay';
 import { PassageNoteEditor } from './PassageNoteEditor';
+import {
+  PassageResizableHandle,
+  usePassageRightPanelWidth,
+} from './PassageResizableSplit';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -213,6 +219,16 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   const [rightTab, setRightTab] = useState<'note' | 'highlights' | 'toc'>('note');
   const [noteScope, setNoteScope] = useState<'section' | 'doc'>('section');
   const [splitNoteMode, setSplitNoteMode] = useState(false);
+  const [rightDrawerCollapsed, setRightDrawerCollapsed] = useState(false);
+  const [bookshelfDrawerOpen, setBookshelfDrawerOpen] = useState(false);
+  const {
+    width: rightPanelWidth,
+    setWidth: setRightPanelWidth,
+    isDragging: isResizingRight,
+    resetWidth: resetRightWidth,
+    startResize: startResizeRight,
+  } = usePassageRightPanelWidth('dmplan_passage_right_width_v1', 380);
+  const studioRowRef = useRef<HTMLDivElement | null>(null);
   const [colorFilter, setColorFilter] = useState<'all' | HighlightColor>('all');
   const [selectionAnchor, setSelectionAnchor] = useState<SelectionAnchorPayload | null>(null);
   const [activePopoverHl, setActivePopoverHl] = useState<{
@@ -231,21 +247,28 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   const sectionProseRef = useRef<HTMLDivElement | null>(null);
   const wholeProseRef = useRef<HTMLDivElement | null>(null);
 
-  // Alt+N keyboard shortcut to toggle Split-View side-by-side notebook
+  // Alt+N keyboard shortcut to toggle wide Split-View side-by-side notebook
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && (e.key === 'n' || e.key === 'N')) {
         e.preventDefault();
         setSplitNoteMode((v) => {
           const next = !v;
-          if (next) setRightTab('note');
+          if (next) {
+            setRightDrawerCollapsed(false);
+            setRightTab('note');
+            if (rightPanelWidth < 460) setRightPanelWidth(480);
+          }
           return next;
         });
+      }
+      if (e.key === 'Escape' && bookshelfDrawerOpen) {
+        setBookshelfDrawerOpen(false);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [bookshelfDrawerOpen, rightPanelWidth, setRightPanelWidth]);
 
   // Reset warm state ONLY when switching documents, then pre-warm full-document HTML in idle time
   // so toggling between 分章节专注精读 <-> 全文通览模式 keeps the DOM warm (<1ms, zero remount)!
@@ -950,14 +973,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     visibleUnfiledDocs.length === 0;
 
   return (
-    <div
-      className={cn(
-        'mx-auto flex w-full flex-col gap-6 transition-[max-width] duration-250',
-        splitNoteMode ? 'max-w-[1480px]' : 'max-w-[1320px]'
-      )}
-    >
+    <div className="mx-auto flex w-full max-w-[1560px] flex-col gap-5">
       {/* Reader Header */}
-      <Card className="flex-row flex-wrap items-center justify-between gap-3.5 px-6 py-5">
+      <Card className="flex-row flex-wrap items-center justify-between gap-3.5 px-6 py-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="soft">渐进式精读 · README Studio</Badge>
@@ -968,20 +986,34 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           <h2 className="mt-1.5 text-xl font-extrabold tracking-tight">{activeDoc.title}</h2>
         </div>
 
-        <div className="flex flex-wrap gap-2">
-          {splitNoteMode && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant={bookshelfDrawerOpen ? 'soft' : 'outline'}
+            size="sm"
+            data-testid="reader-bookshelf-drawer-btn"
+            onClick={() => setBookshelfDrawerOpen((v) => !v)}
+            className={cn(!splitNoteMode && 'min-[1520px]:hidden')}
+            title="打开书架与章节目录抽屉"
+          >
+            <PanelLeftOpen className="size-4 text-primary" />
+            <span>书架与章节 ({doneCount}/{activeDoc.sections.length})</span>
+          </Button>
+
+          {rightDrawerCollapsed && (
             <Button
               type="button"
-              variant="ghost"
+              variant="soft"
               size="sm"
-              data-testid="reader-exit-split-bookshelf-btn"
-              onClick={() => setSplitNoteMode(false)}
-              title="退出分屏并展开左侧文档书架"
+              data-testid="reader-reopen-right-drawer-btn"
+              onClick={() => setRightDrawerCollapsed(false)}
+              title="展开右侧粘性跟随笔记栏"
             >
-              <PanelLeftOpen className="size-4 text-primary" />
-              <span>展开书架</span>
+              <PanelRightOpen className="size-4" />
+              <span>展开笔记栏</span>
             </Button>
           )}
+
           <Button
             type="button"
             variant={splitNoteMode ? 'soft' : 'outline'}
@@ -989,14 +1021,19 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
             onClick={() =>
               setSplitNoteMode((v) => {
                 const next = !v;
-                if (next) setRightTab('note');
+                if (next) {
+                  setRightDrawerCollapsed(false);
+                  setBookshelfDrawerOpen(false);
+                  setRightTab('note');
+                  if (rightPanelWidth < 460) setRightPanelWidth(480);
+                }
                 return next;
               })
             }
-            title="切换左右对开宽幅 Markdown 笔记模式 (Alt+N)"
+            title="收起左侧书架并加宽右侧双栏对开笔记本 (Alt+N)"
           >
             <Columns2 className="size-4" />
-            <span>{splitNoteMode ? '退出分屏笔记' : '分屏记笔记'}</span>
+            <span>{splitNoteMode ? '退出宽屏分栏' : '宽屏分屏笔记'}</span>
           </Button>
           <Button
             type="button"
@@ -1033,19 +1070,40 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
         </div>
       </Card>
 
-      {/* Studio Layout: 3-Pane Standard vs 2-Pane Wide Split-View Notebook */}
+      {/* Backdrop when floating bookshelf drawer is open on <1520px or Split-View */}
+      {bookshelfDrawerOpen && (
+        <div
+          aria-hidden="true"
+          onClick={() => setBookshelfDrawerOpen(false)}
+          className={cn(
+            'fixed inset-0 z-30 bg-black/25 backdrop-blur-[1px] animate-fade-in',
+            !splitNoteMode && 'min-[1520px]:hidden'
+          )}
+        />
+      )}
+
+      {/* Studio Main Row: Left Article Stream + Resizable Splitter + Right Sticky Companion Panel */}
       <div
+        ref={studioRowRef}
         data-testid="reader-studio-grid"
         data-split-mode={splitNoteMode ? 'true' : 'false'}
-        className={cn(
-          'grid items-start gap-[18px]',
-          splitNoteMode
-            ? 'lg:grid-cols-[minmax(0,1.12fr)_minmax(380px,0.92fr)]'
-            : 'lg:grid-cols-[252px_minmax(0,1fr)] min-[1440px]:grid-cols-[260px_minmax(0,1fr)_300px]'
-        )}
+        className="relative flex flex-col items-stretch gap-4 lg:flex-row lg:items-start lg:gap-0"
       >
-        {/* Left: Collapsible Folder Bookshelf & Chapter List (hidden in Split-View for wide side-by-side writing) */}
-        <Card className={cn('gap-3 p-3.5 lg:sticky lg:top-4', splitNoteMode && 'hidden')}>
+        {/* Left: Collapsible Folder Bookshelf & Chapter List
+            - Inline sticky left column on >=1520px when !splitNoteMode
+            - Floating slide-over drawer on <1520px (e.g. default 1380x880 window) or when splitNoteMode is active
+            so Left Article + Right Sticky Notebook ALWAYS stay side-by-side without wrapping! */}
+        <Card
+          className={cn(
+            'gap-3 p-3.5',
+            bookshelfDrawerOpen
+              ? 'fixed top-[76px] left-[224px] z-40 flex max-h-[calc(100vh-92px)] w-[280px] overflow-y-auto shadow-float animate-fade-in min-[981px]:left-[268px]'
+              : 'hidden',
+            !splitNoteMode &&
+              !bookshelfDrawerOpen &&
+              'min-[1520px]:sticky min-[1520px]:top-0 min-[1520px]:mr-[18px] min-[1520px]:flex min-[1520px]:max-h-[calc(100vh-108px)] min-[1520px]:w-[252px] min-[1520px]:shrink-0 min-[1520px]:overflow-y-auto'
+          )}
+        >
           <div className="flex flex-col gap-2">
             {/* Bookshelf Header & Quick Actions */}
             <div className={cn(sectionLabelClass, 'pb-0.5')}>
@@ -1403,6 +1461,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                     onClick={() => {
                       setViewWholeDoc(false);
                       setSelectedSectionId(sec.id);
+                      setBookshelfDrawerOpen(false);
                     }}
                   >
                     {sec.completed ? (
@@ -1426,17 +1485,22 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
         {/* Center: Spacious README Typography Paper (pre-warmed dual layer for 0ms mode toggle) */}
         <article
-          className="min-h-[540px] min-w-0 rounded-2xl border bg-card px-6 py-8 text-card-foreground shadow-card sm:px-[42px] sm:py-[36px]"
+          className="min-h-[540px] min-w-0 flex-1 rounded-2xl border bg-card px-6 py-8 text-card-foreground shadow-card sm:px-[40px] sm:py-[34px]"
           onMouseUp={handleMouseUp}
         >
-          {splitNoteMode && !viewWholeDoc && activeDoc.sections.length > 1 && (
-            <div className="mb-5 flex items-center justify-between gap-2 rounded-xl border bg-subtle/60 px-3 py-2 text-xs">
-              <span className="font-semibold text-muted-foreground">当前分屏精读小节：</span>
+          {!viewWholeDoc && activeDoc.sections.length > 1 && (
+            <div
+              className={cn(
+                'mb-5 flex items-center justify-between gap-2 rounded-xl border bg-subtle/60 px-3 py-2 text-xs',
+                !splitNoteMode && 'min-[1520px]:hidden'
+              )}
+            >
+              <span className="font-semibold text-muted-foreground">当前精读小节：</span>
               <select
                 aria-label="切换当前精读小节"
                 value={activeSection?.id || ''}
                 onChange={(e) => setSelectedSectionId(e.target.value)}
-                className="max-w-[68%] cursor-pointer truncate rounded-md border bg-card px-2 py-1 text-xs font-semibold text-foreground outline-none"
+                className="max-w-[70%] cursor-pointer truncate rounded-md border bg-card px-2 py-1 text-xs font-semibold text-foreground outline-none"
               >
                 {activeDoc.sections.map((s, idx) => (
                   <option key={s.id} value={s.id}>
@@ -1498,295 +1562,313 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           )}
         </article>
 
-        {/* Right: Three-in-One Study Notebook, Multi-Color Highlights & Outline Drawer */}
-        <Card
-          role="complementary"
-          data-testid="reader-right-drawer"
-          className={cn(
-            'gap-3 p-4',
-            splitNoteMode
-              ? 'lg:sticky lg:top-4'
-              : 'lg:col-span-full min-[1440px]:sticky min-[1440px]:top-4 min-[1440px]:col-span-1'
-          )}
-        >
-          {/* 3-in-1 Drawer Tabs */}
-          <div className="flex items-center justify-between gap-1.5">
-            <div className="grid flex-1 grid-cols-3 gap-1 rounded-xl bg-muted/80 p-1 text-xs">
-              <button
-                type="button"
-                data-testid="reader-tab-note"
-                onClick={() => setRightTab('note')}
-                className={cn(
-                  'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 font-semibold transition-all',
-                  rightTab === 'note'
-                    ? 'bg-card text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                <FileText className="size-3.5 text-primary" />
-                <span>笔记</span>
-                {hasAnyNoteWritten && (
-                  <span className="size-1.5 rounded-full bg-primary" />
-                )}
-              </button>
+        {/* Draggable Splitter + Right Sticky 3-in-1 Companion Drawer (stays pinned beside article while scrolling) */}
+        {!rightDrawerCollapsed && (
+          <>
+            <PassageResizableHandle
+              isDragging={isResizingRight}
+              onMouseDown={(e) => startResizeRight(e, studioRowRef.current)}
+              onDoubleClick={resetRightWidth}
+            />
 
-              <button
-                type="button"
-                data-testid="reader-tab-highlights"
-                onClick={() => setRightTab('highlights')}
-                className={cn(
-                  'inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg px-2 py-1.5 font-semibold transition-all tabular-nums',
-                  rightTab === 'highlights'
-                    ? 'bg-card text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                <Highlighter className="size-3.5 text-primary" />
-                <span>批注</span>
-                {totalHighlightBadgeCount > 0 && (
-                  <span className="rounded-full bg-primary/14 px-1.5 text-[10.5px] text-primary">
-                    {totalHighlightBadgeCount}
-                  </span>
-                )}
-              </button>
-
-              <button
-                type="button"
-                data-testid="reader-tab-toc"
-                onClick={() => setRightTab('toc')}
-                className={cn(
-                  'inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg px-2 py-1.5 font-semibold transition-all',
-                  rightTab === 'toc'
-                    ? 'bg-card text-foreground shadow-xs'
-                    : 'text-muted-foreground hover:text-foreground'
-                )}
-              >
-                <ListTree className="size-3.5 text-primary" />
-                <span>大纲</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Tab 1: Free-Form Section / Whole-Book Markdown Notebook */}
-          {rightTab === 'note' && (
-            <div className="flex flex-col gap-2.5 animate-fade-in">
-              <div className="flex items-center justify-between gap-2">
-                <div className="inline-flex rounded-lg border bg-subtle p-0.5 text-xs">
+            <Card
+              role="complementary"
+              data-testid="reader-right-drawer"
+              style={
+                {
+                  '--reader-right-w': `${rightPanelWidth}px`,
+                } as React.CSSProperties
+              }
+              className="flex w-full shrink-0 flex-col gap-3 overflow-hidden p-4 shadow-card lg:sticky lg:top-0 lg:max-h-[calc(100vh-108px)] lg:w-[var(--reader-right-w)]"
+            >
+              {/* 3-in-1 Drawer Fixed Top Tabs */}
+              <div className="flex shrink-0 items-center justify-between gap-1.5">
+                <div className="grid flex-1 grid-cols-3 gap-1 rounded-xl bg-muted/80 p-1 text-xs">
                   <button
                     type="button"
-                    data-testid="reader-note-scope-section"
-                    onClick={() => setNoteScope('section')}
+                    data-testid="reader-tab-note"
+                    onClick={() => setRightTab('note')}
                     className={cn(
-                      'cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors',
-                      noteScope === 'section'
-                        ? 'bg-card font-semibold text-foreground shadow-2xs'
+                      'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 font-semibold transition-all',
+                      rightTab === 'note'
+                        ? 'bg-card text-foreground shadow-xs'
                         : 'text-muted-foreground hover:text-foreground'
                     )}
                   >
-                    本节随章笔记
+                    <FileText className="size-3.5 text-primary" />
+                    <span>笔记</span>
+                    {hasAnyNoteWritten && (
+                      <span className="size-1.5 rounded-full bg-primary" />
+                    )}
                   </button>
+
                   <button
                     type="button"
-                    data-testid="reader-note-scope-doc"
-                    onClick={() => setNoteScope('doc')}
+                    data-testid="reader-tab-highlights"
+                    onClick={() => setRightTab('highlights')}
                     className={cn(
-                      'cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors',
-                      noteScope === 'doc'
-                        ? 'bg-card font-semibold text-foreground shadow-2xs'
+                      'inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg px-2 py-1.5 font-semibold transition-all tabular-nums',
+                      rightTab === 'highlights'
+                        ? 'bg-card text-foreground shadow-xs'
                         : 'text-muted-foreground hover:text-foreground'
                     )}
                   >
-                    全书全局总结
+                    <Highlighter className="size-3.5 text-primary" />
+                    <span>批注</span>
+                    {totalHighlightBadgeCount > 0 && (
+                      <span className="rounded-full bg-primary/14 px-1.5 text-[10.5px] text-primary">
+                        {totalHighlightBadgeCount}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="reader-tab-toc"
+                    onClick={() => setRightTab('toc')}
+                    className={cn(
+                      'inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg px-2 py-1.5 font-semibold transition-all',
+                      rightTab === 'toc'
+                        ? 'bg-card text-foreground shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    <ListTree className="size-3.5 text-primary" />
+                    <span>大纲</span>
                   </button>
                 </div>
 
                 <button
                   type="button"
-                  onClick={() => setSplitNoteMode((v) => !v)}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-primary"
-                  title="切换宽幅对开分屏模式 (Alt+N)"
+                  data-testid="reader-collapse-right-drawer-btn"
+                  onClick={() => setRightDrawerCollapsed(true)}
+                  title="收起右侧笔记栏，全宽阅读长文"
+                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
                 >
-                  <Columns2 className="size-3.5" />
-                  <span>{splitNoteMode ? '收窄侧栏' : '放大分屏'}</span>
+                  <PanelRightClose className="size-4" />
                 </button>
               </div>
 
-              <div className="truncate px-0.5 text-[11.5px] text-muted-foreground">
-                {noteScope === 'section' && activeSection
-                  ? `对应章节：${activeSection.heading}`
-                  : `对应全书：《${activeDoc.title}》全局脉络`}
-              </div>
+              {/* Independent Scrollable Drawer Body (overscroll-contain prevents stealing scroll from left article) */}
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain pr-0.5">
+                {/* Tab 1: Free-Form Section / Whole-Book Markdown Notebook */}
+                {rightTab === 'note' && (
+                  <div className="flex min-h-0 flex-1 flex-col gap-2.5 animate-fade-in">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="inline-flex rounded-lg border bg-subtle p-0.5 text-xs">
+                        <button
+                          type="button"
+                          data-testid="reader-note-scope-section"
+                          onClick={() => setNoteScope('section')}
+                          className={cn(
+                            'cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors',
+                            noteScope === 'section'
+                              ? 'bg-card font-semibold text-foreground shadow-2xs'
+                              : 'text-muted-foreground hover:text-foreground'
+                          )}
+                        >
+                          本节随章笔记
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="reader-note-scope-doc"
+                          onClick={() => setNoteScope('doc')}
+                          className={cn(
+                            'cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors',
+                            noteScope === 'doc'
+                              ? 'bg-card font-semibold text-foreground shadow-2xs'
+                              : 'text-muted-foreground hover:text-foreground'
+                          )}
+                        >
+                          全书全局总结
+                        </button>
+                      </div>
+                    </div>
 
-              {noteScope === 'section' && activeSection ? (
-                <PassageNoteEditor
-                  targetKey={`sec::${activeDoc.id}::${activeSection.id}`}
-                  value={currentSectionNoteText}
-                  onChange={handleChangeSectionNote}
-                  minRows={splitNoteMode ? 16 : 9}
-                  allowSplitPreview={splitNoteMode}
-                  onNotifyError={onNotifyError}
-                  testIdPrefix="reader-section-note"
-                  placeholder={`记录「${activeSection.heading}」的核心公式推导、个人理解或截图（支持 Markdown、$KaTeX$、SVG 与 Ctrl+V 截图粘贴）...`}
-                />
-              ) : (
-                <PassageNoteEditor
-                  targetKey={`doc::${activeDoc.id}`}
-                  value={currentDocNoteText}
-                  onChange={handleChangeDocNote}
-                  minRows={splitNoteMode ? 16 : 9}
-                  allowSplitPreview={splitNoteMode}
-                  onNotifyError={onNotifyError}
-                  testIdPrefix="reader-doc-note"
-                  placeholder={`记录《${activeDoc.title}》的跨章节知识框架、对比表格或复盘心得...`}
-                />
-              )}
-            </div>
-          )}
+                    <div className="truncate px-0.5 text-[11.5px] text-muted-foreground">
+                      {noteScope === 'section' && activeSection
+                        ? `对应章节：${activeSection.heading}`
+                        : `对应全书：《${activeDoc.title}》全局脉络`}
+                    </div>
 
-          {/* Tab 2: Multi-Color Passage Highlights & Inline Thoughts Stream */}
-          {rightTab === 'highlights' && (
-            <div className="flex flex-col gap-2.5 animate-fade-in">
-              {totalHighlightBadgeCount > 0 && (
-                <div className="flex flex-wrap items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setColorFilter('all')}
-                      className={cn(
-                        'cursor-pointer rounded-md px-2 py-0.5 text-[11.5px] font-semibold transition-colors',
-                        colorFilter === 'all'
-                          ? 'bg-primary/14 text-primary'
-                          : 'text-muted-foreground hover:bg-muted'
-                      )}
-                    >
-                      全部
-                    </button>
-                    {HIGHLIGHT_COLOR_META.map((c) => (
-                      <button
-                        key={c.id}
-                        type="button"
-                        title={`仅看${c.label}`}
-                        onClick={() =>
-                          setColorFilter((cur) => (cur === c.id ? 'all' : c.id))
-                        }
-                        className={cn(
-                          'size-4 cursor-pointer rounded-full transition-transform hover:scale-115',
-                          c.swatchClass,
-                          colorFilter === c.id &&
-                            'scale-115 ring-2 ring-offset-1 ring-offset-card'
-                        )}
+                    {noteScope === 'section' && activeSection ? (
+                      <PassageNoteEditor
+                        targetKey={`sec::${activeDoc.id}::${activeSection.id}`}
+                        value={currentSectionNoteText}
+                        onChange={handleChangeSectionNote}
+                        minRows={12}
+                        fillHeight={true}
+                        allowSplitPreview={true}
+                        onNotifyError={onNotifyError}
+                        testIdPrefix="reader-section-note"
+                        placeholder={`记录「${activeSection.heading}」的核心公式推导、个人理解或截图（支持 Markdown、$KaTeX$、SVG 与 Ctrl+V 截图粘贴）...`}
                       />
-                    ))}
+                    ) : (
+                      <PassageNoteEditor
+                        targetKey={`doc::${activeDoc.id}`}
+                        value={currentDocNoteText}
+                        onChange={handleChangeDocNote}
+                        minRows={12}
+                        fillHeight={true}
+                        allowSplitPreview={true}
+                        onNotifyError={onNotifyError}
+                        testIdPrefix="reader-doc-note"
+                        placeholder={`记录《${activeDoc.title}》的跨章节知识框架、对比表格或复盘心得...`}
+                      />
+                    )}
                   </div>
-                  <span className="text-[11px] text-muted-foreground">
-                    点击卡片定位原文
-                  </span>
-                </div>
-              )}
+                )}
 
-              {visibleAnnotationList.length === 0 ? (
-                <div className="rounded-xl border border-dashed bg-subtle p-4 text-center text-[12.5px] leading-relaxed text-muted-foreground">
-                  在左侧正文中用鼠标划选任意重点句子，上方会自动弹出 4 色荧光笔与想法工具条。
-                </div>
-              ) : (
-                <div
-                  data-testid="reader-highlights-stream"
-                  className="flex max-h-[520px] flex-col gap-2 overflow-y-auto pr-0.5"
-                >
-                  {visibleAnnotationList.map((hl) => {
-                    const borderColor =
-                      hl.color === 'amber'
-                        ? 'border-l-amber-500'
-                        : hl.color === 'sky'
-                        ? 'border-l-sky-500'
-                        : hl.color === 'rose'
-                        ? 'border-l-rose-500'
-                        : 'border-l-emerald-500';
-
-                    return (
-                      <div
-                        key={hl.id}
-                        data-testid={`reader-hl-card-${hl.id}`}
-                        onClick={() => jumpToHighlightInArticle(hl.sectionId, hl.id)}
-                        className={cn(
-                          'group/hl cursor-pointer rounded-lg border border-l-[3.5px] bg-subtle/80 px-3 py-2.5 text-[12.5px] transition-colors hover:bg-subtle',
-                          borderColor
-                        )}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="line-clamp-3 leading-snug text-foreground/95">
-                            “{hl.quote}”
-                          </div>
+                {/* Tab 2: Multi-Color Passage Highlights & Inline Thoughts Stream */}
+                {rightTab === 'highlights' && (
+                  <div className="flex flex-col gap-2.5 animate-fade-in">
+                    {totalHighlightBadgeCount > 0 && (
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5">
                           <button
                             type="button"
-                            aria-label="删除此条划线"
-                            data-testid={`reader-hl-delete-${hl.id}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleDeleteHighlightInternal(hl.sectionId, hl.id);
-                            }}
-                            className="hidden size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground group-hover/hl:inline-flex hover:bg-again-soft hover:text-again"
+                            onClick={() => setColorFilter('all')}
+                            className={cn(
+                              'cursor-pointer rounded-md px-2 py-0.5 text-[11.5px] font-semibold transition-colors',
+                              colorFilter === 'all'
+                                ? 'bg-primary/14 text-primary'
+                                : 'text-muted-foreground hover:bg-muted'
+                            )}
                           >
-                            <Trash2 className="size-3" />
+                            全部
                           </button>
-                        </div>
-
-                        {hl.note && (
-                          <div className="mt-1.5 rounded-md bg-card/85 px-2 py-1.5 text-xs text-muted-foreground">
-                            <RichContent
-                              markdown={hl.note}
-                              revealAllCloze={true}
-                              className="text-xs"
+                          {HIGHLIGHT_COLOR_META.map((c) => (
+                            <button
+                              key={c.id}
+                              type="button"
+                              title={`仅看${c.label}`}
+                              onClick={() =>
+                                setColorFilter((cur) => (cur === c.id ? 'all' : c.id))
+                              }
+                              className={cn(
+                                'size-4 cursor-pointer rounded-full transition-transform hover:scale-115',
+                                c.swatchClass,
+                                colorFilter === c.id &&
+                                  'scale-115 ring-2 ring-offset-1 ring-offset-card'
+                              )}
                             />
-                          </div>
-                        )}
-
-                        {viewWholeDoc && hl.sectionHeading && (
-                          <div className="mt-1 truncate text-[10.5px] text-muted-foreground/80">
-                            章节：{hl.sectionHeading}
-                          </div>
-                        )}
+                          ))}
+                        </div>
+                        <span className="text-[11px] text-muted-foreground">
+                          点击卡片定位原文
+                        </span>
                       </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-          )}
+                    )}
 
-          {/* Tab 3: Document Outline Navigation */}
-          {rightTab === 'toc' && (
-            <div className="flex flex-col gap-1.5 animate-fade-in">
-              {activeToc.length === 0 ? (
-                <div className="rounded-xl border border-dashed bg-subtle p-4 text-center text-xs text-muted-foreground">
-                  当前内容未包含 H1–H3 章节标题
-                </div>
-              ) : (
-                <div className="max-h-[420px] overflow-y-auto pr-0.5">
-                  {activeToc.map((t) => (
-                    <button
-                      key={t.id}
-                      type="button"
-                      onClick={() => {
-                        const root = viewWholeDoc
-                          ? wholeProseRef.current
-                          : sectionProseRef.current;
-                        const headingEl = root?.querySelector<HTMLElement>(
-                          `#${CSS.escape ? CSS.escape(t.id) : t.id}`
-                        );
-                        headingEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                      }}
-                      className="block w-full cursor-pointer truncate rounded-md px-2 py-1 text-left text-[12.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-                      style={{ paddingLeft: 8 + (t.level - 1) * 12 }}
-                    >
-                      · {t.text}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-          )}
-        </Card>
+                    {visibleAnnotationList.length === 0 ? (
+                      <div className="rounded-xl border border-dashed bg-subtle p-4 text-center text-[12.5px] leading-relaxed text-muted-foreground">
+                        在左侧正文中用鼠标划选任意重点句子，上方会自动弹出 4 色荧光笔与想法工具条。
+                      </div>
+                    ) : (
+                      <div
+                        data-testid="reader-highlights-stream"
+                        className="flex flex-col gap-2"
+                      >
+                        {visibleAnnotationList.map((hl) => {
+                          const borderColor =
+                            hl.color === 'amber'
+                              ? 'border-l-amber-500'
+                              : hl.color === 'sky'
+                              ? 'border-l-sky-500'
+                              : hl.color === 'rose'
+                              ? 'border-l-rose-500'
+                              : 'border-l-emerald-500';
+
+                          return (
+                            <div
+                              key={hl.id}
+                              data-testid={`reader-hl-card-${hl.id}`}
+                              onClick={() => jumpToHighlightInArticle(hl.sectionId, hl.id)}
+                              className={cn(
+                                'group/hl cursor-pointer rounded-lg border border-l-[3.5px] bg-subtle/80 px-3 py-2.5 text-[12.5px] transition-colors hover:bg-subtle',
+                                borderColor
+                              )}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="line-clamp-3 leading-snug text-foreground/95">
+                                  “{hl.quote}”
+                                </div>
+                                <button
+                                  type="button"
+                                  aria-label="删除此条划线"
+                                  data-testid={`reader-hl-delete-${hl.id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDeleteHighlightInternal(hl.sectionId, hl.id);
+                                  }}
+                                  className="hidden size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground group-hover/hl:inline-flex hover:bg-again-soft hover:text-again"
+                                >
+                                  <Trash2 className="size-3" />
+                                </button>
+                              </div>
+
+                              {hl.note && (
+                                <div className="mt-1.5 rounded-md bg-card/85 px-2 py-1.5 text-xs text-muted-foreground">
+                                  <RichContent
+                                    markdown={hl.note}
+                                    revealAllCloze={true}
+                                    className="text-xs"
+                                  />
+                                </div>
+                              )}
+
+                              {viewWholeDoc && hl.sectionHeading && (
+                                <div className="mt-1 truncate text-[10.5px] text-muted-foreground/80">
+                                  章节：{hl.sectionHeading}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Tab 3: Document Outline Navigation */}
+                {rightTab === 'toc' && (
+                  <div className="flex flex-col gap-1.5 animate-fade-in">
+                    {activeToc.length === 0 ? (
+                      <div className="rounded-xl border border-dashed bg-subtle p-4 text-center text-xs text-muted-foreground">
+                        当前内容未包含 H1–H3 章节标题
+                      </div>
+                    ) : (
+                      <div className="flex flex-col gap-0.5">
+                        {activeToc.map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => {
+                              const root = viewWholeDoc
+                                ? wholeProseRef.current
+                                : sectionProseRef.current;
+                              const headingEl = root?.querySelector<HTMLElement>(
+                                `#${CSS.escape ? CSS.escape(t.id) : t.id}`
+                              );
+                              headingEl?.scrollIntoView({
+                                behavior: 'smooth',
+                                block: 'start',
+                              });
+                            }}
+                            className="block w-full cursor-pointer truncate rounded-md px-2 py-1 text-left text-[12.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                            style={{ paddingLeft: 8 + (t.level - 1) * 12 }}
+                          >
+                            · {t.text}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </Card>
+          </>
+        )}
       </div>
 
       {/* Floating Selection Toolbar & Click-on-Highlight Edit Popover */}

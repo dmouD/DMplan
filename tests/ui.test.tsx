@@ -3400,7 +3400,15 @@ describe('DMplan End-to-End UI Integration', () => {
       sectionPane.querySelector<HTMLElement>('mark[data-hl-id]')!.getAttribute('data-hl-color')
     ).toBe('rose');
 
-    // 2. Toggle Split-View notebook ("分屏记笔记"), write section note & export .md study notes
+    // 2. Verify ReaderStudio right sticky companion layout, toggle Split-View notebook, write section note & export .md study notes
+    const readerGrid = container.querySelector<HTMLElement>('[data-testid="reader-studio-grid"]')!;
+    const readerRightDrawer = container.querySelector<HTMLElement>('[data-testid="reader-right-drawer"]')!;
+    expect(readerGrid.className).toContain('lg:flex-row');
+    expect(readerGrid.className).toContain('lg:items-start');
+    expect(readerRightDrawer.className).toContain('lg:sticky');
+    expect(readerRightDrawer.className).toContain('lg:top-0');
+    expect(readerRightDrawer.className).not.toContain('lg:col-span-full');
+
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="reader-split-note-btn"]')!.click();
     });
@@ -3427,7 +3435,7 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(exportedPayload!.content).toContain('🔴 易错');
     expect(exportedPayload!.content).toContain('自洽递推是 DP 与 TD 的共同灵魂');
 
-    // 3. Enter 长文精读复习专场 -> verify shared highlight + spoiler-safe folded note before reveal, then edit & sync back!
+    // 3. Enter 长文精读复习专场 -> verify right sticky companion layout, draggable splitter, collapse/reopen, spoiler-safe folded note, then edit & sync back!
     const startPassageBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('进入精读复习专场')
     )!;
@@ -3435,7 +3443,66 @@ describe('DMplan End-to-End UI Integration', () => {
       startPassageBtn.click();
     });
 
-    // Before reveal: spoiler guard folds the note, while highlight <mark> is painted in session prose
+    const sessionSplitRow = container.querySelector<HTMLElement>(
+      '[data-testid="session-passage-split-row"]'
+    )!;
+    const sessionRightPanel = container.querySelector<HTMLElement>(
+      '[data-testid="session-right-sticky-panel"]'
+    )!;
+    expect(sessionSplitRow).toBeTruthy();
+    expect(sessionSplitRow.className).toContain('lg:flex-row');
+    expect(sessionSplitRow.className).toContain('lg:items-start');
+    // Outer split row must NOT carry study-card-enter (transform breaks sticky); left article card carries it instead
+    expect(sessionSplitRow.className).not.toContain('study-card-enter');
+    expect(sessionRightPanel).toBeTruthy();
+    expect(sessionRightPanel.className).toContain('lg:sticky');
+    expect(sessionRightPanel.className).toContain('lg:top-0');
+    // Note panel lives INSIDE right sticky panel, NOT at the bottom of the left article card!
+    expect(sessionRightPanel.querySelector('[data-testid="session-passage-note-panel"]')).toBeTruthy();
+    const leftArticleCard = sessionSplitRow.firstElementChild as HTMLElement;
+    expect(leftArticleCard.querySelector('[data-testid="session-passage-note-panel"]')).toBeNull();
+
+    // Drag vertical resize handle left by 80px -> widens right panel from 380px to 460px & persists in localStorage; double-click resets to 380px
+    const resizeHandle = sessionSplitRow.querySelector<HTMLElement>(
+      '[data-testid="passage-resize-handle"]'
+    )!;
+    expect(resizeHandle).toBeTruthy();
+    expect(sessionRightPanel.style.getPropertyValue('--session-right-w')).toBe('380px');
+    await act(async () => {
+      resizeHandle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 900 }));
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 820 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    expect(sessionRightPanel.style.getPropertyValue('--session-right-w')).toBe('460px');
+    expect(window.localStorage.getItem('dmplan_passage_right_width_v1')).toBe('460');
+    await act(async () => {
+      resizeHandle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    expect(sessionRightPanel.style.getPropertyValue('--session-right-w')).toBe('380px');
+    expect(window.localStorage.getItem('dmplan_passage_right_width_v1')).toBe('380');
+
+    // Collapse right sticky panel for full-width reading, then reopen from header
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="session-collapse-right-panel-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="session-right-sticky-panel"]')).toBeNull();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="session-reopen-right-panel-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="session-right-sticky-panel"]')).toBeTruthy();
+
+    // Switch to 批注 tab in right sticky panel -> verify synced highlight quote & note, then switch back to 笔记 tab
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="session-tab-highlights"]')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="session-right-sticky-panel"]')!.textContent
+    ).toContain('自洽递推是 DP 与 TD 的共同灵魂');
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="session-tab-note"]')!.click();
+    });
+
+    // Before reveal: spoiler guard folds the note inside right sticky panel, while highlight <mark> is painted in session prose
     expect(container.querySelector('[data-testid="session-note-spoiler-guard"]')).toBeTruthy();
     expect(container.querySelector('[data-testid="session-note-revealed-body"]')).toBeNull();
     expect(container.querySelector('mark[data-hl-color="rose"]')).toBeTruthy();

@@ -25,6 +25,7 @@ interface PassageNoteEditorProps {
   placeholder?: string;
   minRows?: number;
   allowSplitPreview?: boolean;
+  fillHeight?: boolean;
   defaultMode?: NoteEditorMode;
   onNotifyError?: (message: string) => void;
   testIdPrefix?: string;
@@ -51,6 +52,7 @@ export const PassageNoteEditor: React.FC<PassageNoteEditorProps> = ({
   placeholder = '记录本节核心推导、个人理解、易错边界或反例（支持 Markdown、$KaTeX$ 公式、SVG 图与 Ctrl+V 截图粘贴）...',
   minRows = 8,
   allowSplitPreview = false,
+  fillHeight = false,
   defaultMode = 'write',
   onNotifyError,
   testIdPrefix = 'passage-note',
@@ -160,7 +162,7 @@ export const PassageNoteEditor: React.FC<PassageNoteEditorProps> = ({
   return (
     <div
       data-testid={`${testIdPrefix}-root`}
-      className={cn('flex flex-col gap-2', className)}
+      className={cn('flex flex-col gap-2', fillHeight && 'min-h-0 flex-1', className)}
     >
       {/* Formatting & View Mode Bar */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border bg-subtle/70 px-2 py-1">
@@ -340,7 +342,10 @@ export const PassageNoteEditor: React.FC<PassageNoteEditorProps> = ({
               void handleIngestImageFiles(files);
             }
           }}
-          className="textarea-field resize-y bg-card font-sans text-[13px] leading-relaxed"
+          className={cn(
+            'textarea-field resize-y bg-card font-sans text-[13px] leading-relaxed',
+            fillHeight && effectiveMode === 'write' && 'min-h-[240px] flex-1'
+          )}
         />
       )}
 
