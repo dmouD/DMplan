@@ -163,6 +163,18 @@ export function extractClozeItems(source: string): ClozeTokenInfo[] {
   return items;
 }
 
+const MAX_MARKDOWN_CACHE_ENTRIES = 36;
+const markdownRenderCache = new Map<string, RenderedMarkdownResult>();
+
+function getMarkdownCacheKey(
+  rawSource: string,
+  options: RenderMarkdownOptions
+): string | null {
+  if (options.activeClozeGroup != null) return null;
+  if (options.revealedClozeKeys && options.revealedClozeKeys.size > 0) return null;
+  return `${options.revealAllCloze ? '1' : '0'}\u0000${rawSource}`;
+}
+
 /**
  * Full clean-room Markdown + KaTeX + Cloze + GitHub Alert renderer.
  * Tokenizes code & LaTeX BEFORE Markdown parsing so underscores/asterisks inside
@@ -174,6 +186,17 @@ export function renderRichMarkdown(
 ): RenderedMarkdownResult {
   if (!rawSource || !rawSource.trim()) {
     return { html: '', toc: [], clozes: [] };
+  }
+
+  const cacheKey = getMarkdownCacheKey(rawSource, options);
+  if (cacheKey !== null) {
+    const cached = markdownRenderCache.get(cacheKey);
+    if (cached) {
+      // Refresh LRU order
+      markdownRenderCache.delete(cacheKey);
+      markdownRenderCache.set(cacheKey, cached);
+      return cached;
+    }
   }
 
   const codeVault: string[] = [];
@@ -401,5 +424,15 @@ export function renderRichMarkdown(
     ],
   });
 
-  return { html: cleanHtml, toc, clozes };
+  const result: RenderedMarkdownResult = { html: cleanHtml, toc, clozes };
+  if (cacheKey !== null) {
+    if (markdownRenderCache.size >= MAX_MARKDOWN_CACHE_ENTRIES) {
+      const oldestKey = markdownRenderCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        markdownRenderCache.delete(oldestKey);
+      }
+    }
+    markdownRenderCache.set(cacheKey, result);
+  }
+  return result;
 }

@@ -11,6 +11,7 @@ import { DecksView } from '../src/components/DecksView';
 import { Sidebar } from '../src/components/Sidebar';
 import { TodayHub } from '../src/components/TodayHub';
 import { TutorialView } from '../src/components/TutorialView';
+import { ReaderStudio } from '../src/components/ReaderStudio';
 import { AgentOrganizePanel } from '../src/components/AgentOrganizePanel';
 import { canReparentDeck } from '../src/core/analytics';
 import { parseMarkdownToStudyPack, planHierarchicalImport } from '../src/core/importer';
@@ -2728,5 +2729,226 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(phase0Btn.getAttribute('aria-pressed')).toBe('true');
     expect(container.textContent).toContain('编辑态源码');
     expect(container.textContent).toContain('{{c1::50%::关键数值}}');
+  });
+
+  it('supports ReaderStudio bookshelf folders with smooth accordion animation, folder/book search, and instant dual-layer mode switching', async () => {
+    const nowIso = '2026-12-06T06:00:00Z';
+    const initialDb = createEmptyDatabase();
+    initialDb.decks = [
+      {
+        id: 'd_os',
+        name: '操作系统',
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_rl',
+        name: '强化学习',
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#3B82F6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+    initialDb.documents = [
+      {
+        id: 'doc_os1',
+        title: '第1章 操作系统概述',
+        deckId: 'd_os',
+        markdown: '# 第1章 操作系统概述\n\n## 1.1 基本概念\n\n操作系统管理硬件与软件资源。\n\n## 1.2 系统调用\n\n用户态进入核心态的受控入口。',
+        sections: [
+          {
+            id: 's_os1_1',
+            heading: '1.1 基本概念',
+            level: 2,
+            content: '操作系统管理硬件与软件资源。',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 's_os1_2',
+            heading: '1.2 系统调用',
+            level: 2,
+            content: '用户态进入核心态的受控入口。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 's_os1_1',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'doc_os2',
+        title: '第2章 进程与线程管理',
+        deckId: 'd_os',
+        markdown: '# 第2章 进程与线程管理\n\n## 2.1 PCB 结构体\n\nPCB 是进程存在的唯一标志。',
+        sections: [
+          {
+            id: 's_os2_1',
+            heading: '2.1 PCB 结构体',
+            level: 2,
+            content: 'PCB 是进程存在的唯一标志。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 's_os2_1',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'doc_rl1',
+        title: '贝尔曼最优方程推导讲义',
+        deckId: 'd_rl',
+        markdown: '# 贝尔曼最优方程推导讲义\n\n## 压缩映射定理\n\n算子满足 γ 收缩性质。',
+        sections: [
+          {
+            id: 's_rl1_1',
+            heading: '压缩映射定理',
+            level: 2,
+            content: '算子满足 γ 收缩性质。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 's_rl1_1',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    await act(async () => {
+      root.render(
+        <ReaderStudio
+          db={initialDb}
+          onToggleSectionDone={() => {}}
+          onAddHighlightCard={() => {}}
+          onDeleteDocument={() => {}}
+          onOpenMarkdownImporter={() => {}}
+          onStartPassageSession={() => {}}
+        />
+      );
+    });
+
+    // 1. Create folder "操作系统专卷" and move doc_os1 + doc_os2 into it
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-new-folder-btn"]')!.click();
+    });
+    const folderInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="reader-new-folder-input"]'
+    )!;
+    const inputSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    await act(async () => {
+      inputSetter?.call(folderInput, '操作系统专卷');
+      folderInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-new-folder-submit"]')!.click();
+    });
+
+    const folderEl = container.querySelector<HTMLElement>('[data-testid^="reader-folder-rf_"]')!;
+    expect(folderEl).toBeTruthy();
+    const folderId = folderEl.getAttribute('data-testid')!.replace('reader-folder-', '');
+
+    // Move doc_os1 & doc_os2 into the new folder via quick move panel
+    for (const docId of ['doc_os1', 'doc_os2']) {
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(`[data-testid="reader-move-doc-btn-${docId}"]`)!
+          .click();
+      });
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            `[data-testid="reader-move-target-${docId}-${folderId}"]`
+          )!
+          .click();
+      });
+    }
+
+    const folderBody = container.querySelector<HTMLElement>(
+      `[data-testid="reader-folder-body-${folderId}"]`
+    )!;
+    expect(folderBody.getAttribute('data-expanded')).toBe('true');
+    expect(folderBody.className).toContain('grid-rows-[1fr]');
+    expect(folderBody.textContent).toContain('第1章 操作系统概述');
+    expect(folderBody.textContent).toContain('第2章 进程与线程管理');
+
+    // 2. Smooth accordion collapse -> grid-rows-[0fr] opacity-0
+    const folderToggle = container.querySelector<HTMLButtonElement>(
+      `[data-testid="reader-folder-toggle-${folderId}"]`
+    )!;
+    await act(async () => {
+      folderToggle.click();
+    });
+    expect(folderBody.getAttribute('data-expanded')).toBe('false');
+    expect(folderBody.className).toContain('grid-rows-[0fr]');
+
+    // 3. Search by folder name ("操作系统专卷") -> auto-expands matching folder & hides unrelated unfiled doc
+    const searchInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="reader-shelf-search-input"]'
+    )!;
+    await act(async () => {
+      inputSetter?.call(searchInput, '操作系统专卷');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(folderBody.getAttribute('data-expanded')).toBe('true');
+    expect(folderBody.textContent).toContain('第1章 操作系统概述');
+    expect(folderBody.textContent).toContain('第2章 进程与线程管理');
+    expect(
+      container.querySelector('[data-testid="reader-bookshelf-list"]')!.textContent
+    ).not.toContain('贝尔曼最优方程推导讲义');
+
+    // Search by book title ("进程与线程") -> shows parent folder with only the matching book
+    await act(async () => {
+      inputSetter?.call(searchInput, '进程与线程');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(folderBody.textContent).toContain('第2章 进程与线程管理');
+    expect(folderBody.textContent).not.toContain('第1章 操作系统概述');
+
+    // Clear search -> restores collapsed folder state and unfiled books
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-shelf-search-clear"]')!.click();
+    });
+    expect(folderBody.getAttribute('data-expanded')).toBe('false');
+    expect(
+      container.querySelector('[data-testid="reader-bookshelf-list"]')!.textContent
+    ).toContain('贝尔曼最优方程推导讲义');
+
+    // 4. Instant dual-layer switch between 分章节专注精读 <-> 全文通览模式 without remounting DOM panes
+    const toggleWholeBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="reader-toggle-whole-doc-btn"]'
+    )!;
+    await act(async () => {
+      toggleWholeBtn.click();
+    });
+    const sectionPane = container.querySelector<HTMLElement>('[data-testid="reader-section-pane"]')!;
+    const wholePane = container.querySelector<HTMLElement>('[data-testid="reader-whole-doc-pane"]')!;
+    expect(sectionPane.hidden).toBe(true);
+    expect(wholePane.hidden).toBe(false);
+    expect(wholePane.textContent).toContain('1.1 基本概念');
+    expect(wholePane.textContent).toContain('1.2 系统调用');
+
+    // Toggle back to section view -> keeps exact same wholePane DOM node warm in memory!
+    await act(async () => {
+      toggleWholeBtn.click();
+    });
+    expect(sectionPane.hidden).toBe(false);
+    expect(wholePane.hidden).toBe(true);
+    expect(container.querySelector('[data-testid="reader-whole-doc-pane"]')).toBe(wholePane);
   });
 });

@@ -23,6 +23,7 @@ import {
   PlanTask,
   PlatformInfo,
   Rating,
+  ReaderFolder,
   ReadingDocument,
   ReviewLogEntry,
   StudyCard,
@@ -160,13 +161,28 @@ export const App: React.FC = () => {
   const skipAutoSaveDbRef = useRef<DMplanDatabase | null>(null);
   const pendingSaveTimerRef = useRef<number | null>(null);
   const hasPendingSaveRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
 
   updateDialogOpenRef.current = Boolean(updateDialogInfo);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     const id = Date.now();
     setToast({ id, message: msg });
-    window.setTimeout(() => {
+    if (toastTimerRef.current !== null) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      if (typeof window === 'undefined') return;
       setToast((cur) => (cur && cur.id === id ? null : cur));
     }, 2850);
   }, []);
@@ -1342,6 +1358,128 @@ export const App: React.FC = () => {
                 setActiveTab('editor');
               }}
               onStartPassageSession={(dId, mode) => handleStartSession(dId, mode)}
+              onCreateFolder={(rawName) => {
+                const trimmed = rawName.trim();
+                if (!trimmed) return '';
+                const existing = (db.readerFolders || []).find(
+                  (f) => f.name.trim().toLowerCase() === trimmed.toLowerCase()
+                );
+                if (existing) return existing.id;
+                const folderId = `rf_${Date.now().toString(36)}_${Math.random()
+                  .toString(36)
+                  .slice(2, 6)}`;
+                const createdAt = new Date().toISOString();
+                setDb((prev) => {
+                  if (!prev) return prev;
+                  const curFolders = prev.readerFolders || [];
+                  if (
+                    curFolders.some(
+                      (f) => f.name.trim().toLowerCase() === trimmed.toLowerCase()
+                    )
+                  ) {
+                    return prev;
+                  }
+                  return {
+                    ...prev,
+                    readerFolders: [
+                      ...curFolders,
+                      { id: folderId, name: trimmed, createdAt },
+                    ],
+                  };
+                });
+                showToast(`已新建书架文件夹「${trimmed}」`);
+                return folderId;
+              }}
+              onRenameFolder={(folderId, nextName) => {
+                const trimmed = nextName.trim();
+                if (!trimmed) return;
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        readerFolders: (prev.readerFolders || []).map((f) =>
+                          f.id === folderId ? { ...f, name: trimmed } : f
+                        ),
+                      }
+                    : prev
+                );
+              }}
+              onDeleteFolder={(folderId) => {
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        readerFolders: (prev.readerFolders || []).filter(
+                          (f) => f.id !== folderId
+                        ),
+                        documents: prev.documents.map((doc) =>
+                          doc.folderId === folderId ? { ...doc, folderId: null } : doc
+                        ),
+                      }
+                    : prev
+                );
+                showToast('已解散文件夹，内部书目已保留在书架中');
+              }}
+              onMoveDocumentToFolder={(docId, folderId) => {
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        documents: prev.documents.map((doc) =>
+                          doc.id === docId ? { ...doc, folderId } : doc
+                        ),
+                      }
+                    : prev
+                );
+              }}
+              onAutoGroupDocuments={() => {
+                setDb((prev) => {
+                  if (!prev) return prev;
+                  const deckMap = new Map(prev.decks.map((d) => [d.id, d]));
+                  const resolveRootName = (deckId: string): string => {
+                    let cur = deckMap.get(deckId);
+                    if (!cur) return '未分类书目';
+                    const seen = new Set<string>();
+                    while (cur.parentId && !seen.has(cur.id)) {
+                      seen.add(cur.id);
+                      const p = deckMap.get(cur.parentId);
+                      if (!p) break;
+                      cur = p;
+                    }
+                    return cur.name.trim() || '未分类书目';
+                  };
+
+                  const nextFolders: ReaderFolder[] = [...(prev.readerFolders || [])];
+                  const validIds = new Set(nextFolders.map((f) => f.id));
+                  const nowIso = new Date().toISOString();
+                  let seq = 0;
+
+                  const nextDocs = prev.documents.map((doc) => {
+                    if (doc.folderId && validIds.has(doc.folderId)) return doc;
+                    const groupName = resolveRootName(doc.deckId);
+                    let folder = nextFolders.find(
+                      (f) => f.name.trim().toLowerCase() === groupName.toLowerCase()
+                    );
+                    if (!folder) {
+                      folder = {
+                        id: `rf_${Date.now().toString(36)}_${seq++}`,
+                        name: groupName,
+                        createdAt: nowIso,
+                      };
+                      nextFolders.push(folder);
+                      validIds.add(folder.id);
+                    }
+                    return { ...doc, folderId: folder.id };
+                  });
+
+                  return {
+                    ...prev,
+                    readerFolders: nextFolders,
+                    documents: nextDocs,
+                  };
+                });
+                showToast('已按所属学科自动收纳书架文档！');
+              }}
             />
           )}
 
@@ -1488,6 +1626,43 @@ export const App: React.FC = () => {
 
                 setDb((prev) => {
                   if (!prev) return prev;
+                  const mergedDecks = [...prev.decks, ...plan.createdDecks];
+                  const deckMap = new Map(mergedDecks.map((d) => [d.id, d]));
+                  const nextFolders: ReaderFolder[] = [...(prev.readerFolders || [])];
+                  const nowIso = new Date().toISOString();
+                  let fSeq = 0;
+
+                  const filedIncomingDocs = plan.documents.map((doc) => {
+                    if (doc.folderId) return doc;
+                    const curDeck = deckMap.get(doc.deckId);
+                    // Auto-file into root subject folder when importing multiple chapters or nested chapter decks
+                    if (!curDeck || (!curDeck.parentId && plan.documents.length < 2)) {
+                      return doc;
+                    }
+                    let rootDeck = curDeck;
+                    const seen = new Set<string>();
+                    while (rootDeck.parentId && !seen.has(rootDeck.id)) {
+                      seen.add(rootDeck.id);
+                      const parent = deckMap.get(rootDeck.parentId);
+                      if (!parent) break;
+                      rootDeck = parent;
+                    }
+                    const folderName = rootDeck.name.trim();
+                    if (!folderName) return doc;
+                    let folder = nextFolders.find(
+                      (f) => f.name.trim().toLowerCase() === folderName.toLowerCase()
+                    );
+                    if (!folder) {
+                      folder = {
+                        id: `rf_${Date.now().toString(36)}_${fSeq++}`,
+                        name: folderName,
+                        createdAt: nowIso,
+                      };
+                      nextFolders.push(folder);
+                    }
+                    return { ...doc, folderId: folder.id };
+                  });
+
                   const keptCards =
                     overwriteSet.size > 0
                       ? prev.cards.filter((c) => !overwriteSet.has(c.deckId))
@@ -1500,8 +1675,9 @@ export const App: React.FC = () => {
                       : prev.documents;
                   return {
                     ...prev,
-                    decks: [...prev.decks, ...plan.createdDecks],
-                    documents: [...plan.documents, ...keptDocs],
+                    decks: mergedDecks,
+                    readerFolders: nextFolders,
+                    documents: [...filedIncomingDocs, ...keptDocs],
                     cards: [...plan.cards, ...keptCards],
                   };
                 });

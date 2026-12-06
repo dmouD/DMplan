@@ -3,6 +3,8 @@ import { renderRichMarkdown, TocItem } from '../core/markdown';
 
 interface RichContentProps {
   markdown: string;
+  /** Optional pre-rendered HTML to avoid duplicate Markdown/KaTeX/DOMPurify passes. */
+  renderedHtml?: string;
   revealAllCloze?: boolean;
   revealedClozeKeys?: Set<string>;
   onToggleClozeKey?: (key: string) => void;
@@ -12,19 +14,19 @@ interface RichContentProps {
 
 export const RichContent: React.FC<RichContentProps> = ({
   markdown,
+  renderedHtml,
   revealAllCloze = false,
   revealedClozeKeys,
   onToggleClozeKey,
   className = '',
 }) => {
-  const rendered = useMemo(
-    () =>
-      renderRichMarkdown(markdown, {
-        revealAllCloze,
-        revealedClozeKeys,
-      }),
-    [markdown, revealAllCloze, revealedClozeKeys]
-  );
+  const html = useMemo(() => {
+    if (renderedHtml !== undefined) return renderedHtml;
+    return renderRichMarkdown(markdown, {
+      revealAllCloze,
+      revealedClozeKeys,
+    }).html;
+  }, [markdown, renderedHtml, revealAllCloze, revealedClozeKeys]);
 
   const handleClick = (e: React.MouseEvent<HTMLDivElement>) => {
     const target = e.target as HTMLElement;
@@ -42,7 +44,7 @@ export const RichContent: React.FC<RichContentProps> = ({
     <div
       className={`dmplan-prose ${className}`}
       onClick={handleClick}
-      dangerouslySetInnerHTML={{ __html: rendered.html }}
+      dangerouslySetInnerHTML={{ __html: html }}
     />
   );
 };

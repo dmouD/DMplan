@@ -89,10 +89,17 @@ export interface ReadingSection {
   highlights: PassageHighlight[];
 }
 
+export interface ReaderFolder {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
 export interface ReadingDocument {
   id: string;
   title: string;
   deckId: string;
+  folderId?: string | null;
   sourceFileName?: string;
   markdown: string;
   sections: ReadingSection[];
@@ -165,6 +172,7 @@ export interface DMplanDatabase {
   decks: Deck[];
   cards: StudyCard[];
   documents: ReadingDocument[];
+  readerFolders?: ReaderFolder[];
   reviewLogs: ReviewLogEntry[];
   tasks: PlanTask[];
   focusSessions: FocusSession[];

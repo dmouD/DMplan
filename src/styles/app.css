@@ -424,6 +424,15 @@ html.theme-switching *::after {
   margin-bottom: 0;
 }
 
+/* Skip off-screen block layout in full-document reader view for instant mode switching */
+.dmplan-reader-whole .dmplan-codeblock,
+.dmplan-reader-whole .dmplan-math-block,
+.dmplan-reader-whole .dmplan-callout,
+.dmplan-reader-whole table {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}
+
 .dmplan-prose .dmplan-h1 {
   font-size: 1.55em;
   font-weight: 800;

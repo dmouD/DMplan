@@ -180,6 +180,27 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
     db.settings && typeof db.settings === 'object' && !Array.isArray(db.settings)
       ? db.settings
       : {};
+  const rawFolders = Array.isArray(db.readerFolders)
+    ? db.readerFolders.filter(
+        (f): f is NonNullable<DMplanDatabase['readerFolders']>[number] =>
+          Boolean(
+            f &&
+              typeof f === 'object' &&
+              typeof f.id === 'string' &&
+              f.id.trim() !== '' &&
+              typeof f.name === 'string' &&
+              f.name.trim() !== ''
+          )
+      )
+    : [];
+  const validFolderIds = new Set(rawFolders.map((f) => f.id));
+  const rawDocs = Array.isArray(db.documents) ? db.documents || [] : [];
+  const normalizedDocs = rawDocs.map((doc) =>
+    doc.folderId && !validFolderIds.has(doc.folderId)
+      ? { ...doc, folderId: null }
+      : doc
+  );
+
   return {
     schemaVersion:
       typeof db.schemaVersion === 'number' &&
@@ -189,7 +210,8 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
         : 1,
     decks: Array.isArray(db.decks) ? db.decks || [] : [],
     cards: Array.isArray(db.cards) ? db.cards || [] : [],
-    documents: Array.isArray(db.documents) ? db.documents || [] : [],
+    documents: normalizedDocs,
+    readerFolders: rawFolders,
     reviewLogs: Array.isArray(db.reviewLogs) ? db.reviewLogs || [] : [],
     tasks: Array.isArray(db.tasks) ? db.tasks || [] : [],
     focusSessions: Array.isArray(db.focusSessions) ? db.focusSessions || [] : [],
