@@ -1,5 +1,12 @@
 # DMplan 更新日志
 
+## 1.0.7
+
+- **卡片与长文全链路离线 SVG 矢量图 & 本地内容寻址图库**：`renderRichMarkdown` 新增一等公民 ```` ```svg ```` / ```` ```xml-svg ```` 矢量围栏、原生 `<svg>` 与 `data:image/svg+xml` 离线解析管道（`DOMPurify` SVG 专用配置净化，完整保留文字标注、多边形箭头与渐变定义并严防 XSS），搭配深色模式自适应浅色衬底画布与点击全屏高清放大镜（Lightbox）；Go 后端新增 `%APPDATA%\DMplan\media\`（Linux 为 `~/.config/DMplan/media/`）内容寻址去重图库（`SaveMedia` / `LoadMedia` / `ExportAllMedia` / `ImportMediaBatch`），支持导入 `.md` 时自动扫描同目录相对路径图片入库、`.dmplan.json` 全量备份随包无损迁移（浏览器预览模式自动回退 `IndexedDB`）。
+- **全题型截图粘贴 / 拖拽配图 & 内置 AI 制卡 Skill 升级**：「制卡与导入」全部题型均支持插入 `SVG 矢量图` 模板、插入题干/解析配图以及正反双框 `Ctrl+V` 剪贴板截图粘贴与文件拖拽入库；同步升级内置 `dmplan-card-maker` 技能规范（`SKILL.md`）、标准示例卡片包与 `validate-md.mjs` 矢量图干跑校验规则。
+- **精读工作台书架文件夹收纳、双向检索与零延迟切页**：左侧书架新增文件夹分组收纳（首次进入默认收起、支持拖拽归档、快捷移动面板、按所属学科一键自动归类及流畅展开/收纳动画）与文件夹/书名双向实时检索；双层预热挂载配合 `markdown.ts` LRU 缓存实现「分章节专注精读 ↔ 全文通览模式」零卡顿秒切。
+- **千卡规模知识牌组加载提速 & 目录默认收起动效**：新增单遍 $O(D + N)$ 自底向上统计聚合引擎 `computeAllDeckStatsMap` 消除多级目录重复全表扫描；「知识牌组」采用首屏 48 卡分批渐进挂载、`IntersectionObserver` 滚动无缝预加载、`content-visibility: auto` 离屏隔离与 `DeckCardRow` 行级记忆化，1,300+ 张卡片点击秒开；左侧「目录层级筛选」默认收起并新增 `.deck-tree-accordion` 丝滑展开与收纳动画。
+
 ## 1.0.6
 
 - **计划完成流畅动效 & 左至右划线过渡**：「计划与专注」与「今日学习行动清单」新增完成勾选圆环回弹（`task-check-pop`）+ SVG 对勾笔迹绘制动效、由左向右展开的平滑删除线（`scaleX(0) -> scaleX(1)`）以及 `useTaskListFlip` 列表重排平滑位移过渡。
