@@ -66,10 +66,12 @@ type ImportFileOptions struct {
 }
 
 // ImportedFile represents a file read by ImportFile.
+// Text formats populate Content (UTF-8); binary book formats (.pdf, .epub) populate DataBase64.
 type ImportedFile struct {
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	Content string `json:"content"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	Content    string `json:"content"`
+	DataBase64 string `json:"dataBase64,omitempty"`
 }
 
 // ImportFileResult is returned by ImportFile.
@@ -320,8 +322,8 @@ func (a *DMplanAPI) ImportFile(ctx context.Context, opts *ImportFileOptions) (Im
 	if len(filters) == 0 {
 		filters = []mygo.FileFilter{
 			{
-				Name:       "支持的学习文件 (.md, .json, .csv, .tsv, .txt)",
-				Extensions: []string{"md", "markdown", "json", "csv", "tsv", "txt"},
+				Name:       "支持的学习与书籍文件 (.md, .mdx, .pdf, .epub, .json, .csv, .tsv, .txt)",
+				Extensions: []string{"md", "mdx", "markdown", "pdf", "epub", "json", "csv", "tsv", "txt"},
 			},
 		}
 	}
@@ -345,9 +347,18 @@ func (a *DMplanAPI) ImportFile(ctx context.Context, opts *ImportFileOptions) (Im
 		if readErr != nil {
 			return ImportFileResult{Canceled: true, Files: []ImportedFile{}}, readErr
 		}
-		content := string(data)
 		extLower := strings.ToLower(filepath.Ext(fp))
-		if extLower == ".md" || extLower == ".markdown" {
+		if extLower == ".pdf" || extLower == ".epub" {
+			files = append(files, ImportedFile{
+				Name:       filepath.Base(fp),
+				Path:       fp,
+				Content:    "",
+				DataBase64: base64.StdEncoding.EncodeToString(data),
+			})
+			continue
+		}
+		content := string(data)
+		if extLower == ".md" || extLower == ".mdx" || extLower == ".markdown" {
 			content = ingestMarkdownLocalImages(filepath.Dir(fp), content, a.store)
 		}
 		files = append(files, ImportedFile{

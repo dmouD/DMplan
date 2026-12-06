@@ -1,7 +1,7 @@
 import DOMPurify from 'dompurify';
 import { getDesktopAPI } from './storage';
 
-const MEDIA_ID_REGEX = /^[a-f0-9]{16,64}\.(svg|png|jpe?g|gif|webp|bmp|avif)$/i;
+const MEDIA_ID_REGEX = /^[a-f0-9]{16,64}\.(svg|png|jpe?g|gif|webp|bmp|avif|pdf)$/i;
 const IDB_NAME = 'dmplan_media_db_v1';
 const IDB_STORE = 'media_blobs';
 
@@ -65,7 +65,20 @@ export function normalizeMediaExtAndMime(
   if (lower.endsWith('.avif') || lower === 'avif' || lower === 'image/avif') {
     return { ext: '.avif', mime: 'image/avif' };
   }
+  if (lower.endsWith('.pdf') || lower === 'pdf' || lower === 'application/pdf') {
+    return { ext: '.pdf', mime: 'application/pdf' };
+  }
   return null;
+}
+
+export function extractMediaIdFromUri(uriOrId: string): string | null {
+  const trimmed = String(uriOrId || '').trim();
+  if (!trimmed) return null;
+  const raw = trimmed.toLowerCase().startsWith('dmplan-media://')
+    ? trimmed.slice('dmplan-media://'.length)
+    : trimmed;
+  const clean = raw.split(/[?#]/)[0].trim().toLowerCase();
+  return isValidMediaId(clean) ? clean : null;
 }
 
 /**
@@ -186,7 +199,7 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function base64ToUint8(b64Raw: string): Uint8Array {
+export function base64ToUint8(b64Raw: string): Uint8Array {
   let clean = b64Raw.trim();
   const comma = clean.indexOf(',');
   if (comma !== -1 && clean.slice(0, comma).toLowerCase().startsWith('data:')) {
@@ -357,11 +370,36 @@ export async function storeMediaBlob(
   }
 
   let rawBytes = new Uint8Array(await blob.arrayBuffer());
-  if (rawBytes.length === 0) {
-    throw new Error('图片内容为空');
+  return storeMediaBytes(rawBytes, fileNameHint, blob.type || undefined);
+}
+
+/**
+ * Persists raw image/SVG/PDF bytes into `%APPDATA%\DMplan\media\` (or IndexedDB in browser mode),
+ * populates the synchronous display cache (for images), and returns `{ mediaId, uri, displayUrl }`.
+ */
+export async function storeMediaBytes(
+  inputBytes: Uint8Array,
+  fileNameHint?: string,
+  mimeHint?: string
+): Promise<{ mediaId: string; uri: string; displayUrl: string }> {
+  const meta =
+    normalizeMediaExtAndMime(mimeHint || '') ||
+    normalizeMediaExtAndMime(fileNameHint || '');
+  if (!meta) {
+    throw new Error('不支持的媒体格式（支持 SVG / PNG / JPG / GIF / WebP / PDF）');
   }
-  if (rawBytes.length > 20 * 1024 * 1024) {
-    throw new Error('单张图片不能超过 20 MB');
+
+  let rawBytes = inputBytes;
+  if (rawBytes.length === 0) {
+    throw new Error('文件内容为空');
+  }
+  const maxBytes = meta.mime === 'application/pdf' ? 150 * 1024 * 1024 : 20 * 1024 * 1024;
+  if (rawBytes.length > maxBytes) {
+    throw new Error(
+      meta.mime === 'application/pdf'
+        ? '单个 PDF 文件不能超过 150 MB'
+        : '单张图片不能超过 20 MB'
+    );
   }
 
   // Sanitize SVG before persisting so stored SVG assets are always clean
@@ -384,8 +422,9 @@ export async function storeMediaBlob(
       dataBase64: b64,
     });
     const displayUrl =
-      cacheBytesAsDisplayUrl(res.mediaId, rawBytes, res.mimeType || meta.mime) ||
-      '';
+      meta.mime === 'application/pdf'
+        ? ''
+        : cacheBytesAsDisplayUrl(res.mediaId, rawBytes, res.mimeType || meta.mime) || '';
     notifyMediaHydrated();
     return { mediaId: res.mediaId, uri: res.uri, displayUrl };
   }
@@ -394,9 +433,39 @@ export async function storeMediaBlob(
   const mediaId = `${hashHex}${meta.ext}`;
   const dataUrl = `data:${meta.mime};base64,${b64}`;
   await idbPutDataUrl(mediaId, dataUrl);
-  const displayUrl = cacheBytesAsDisplayUrl(mediaId, rawBytes, meta.mime) || dataUrl;
+  const displayUrl =
+    meta.mime === 'application/pdf'
+      ? ''
+      : cacheBytesAsDisplayUrl(mediaId, rawBytes, meta.mime) || dataUrl;
   notifyMediaHydrated();
   return { mediaId, uri: `dmplan-media://${mediaId}`, displayUrl };
+}
+
+/**
+ * Loads raw binary bytes (`Uint8Array`) for a `dmplan-media://<mediaId>` URI or `<mediaId>`,
+ * used by the offline PDF canvas renderer.
+ */
+export async function loadMediaBytes(uriOrMediaId: string): Promise<Uint8Array | null> {
+  const cleanId = extractMediaIdFromUri(uriOrMediaId);
+  if (!cleanId) return null;
+
+  try {
+    const desktopAPI = getDesktopAPI();
+    if (desktopAPI?.loadMedia) {
+      const res = await desktopAPI.loadMedia(cleanId);
+      if (res.found && res.dataBase64) {
+        return base64ToUint8(res.dataBase64);
+      }
+    }
+
+    const idbDataUrl = await idbGetDataUrl(cleanId);
+    if (idbDataUrl) {
+      return base64ToUint8(idbDataUrl);
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 /** Resolves `mediaId` (`<hash>.<ext>`) to a renderable `blob:` or safe `data:` URL. */
@@ -510,7 +579,8 @@ export async function ingestWebFilesWithCompanionImages(
   const imageFiles: File[] = [];
 
   for (const f of fileList) {
-    if (normalizeMediaExtAndMime(f.name) || normalizeMediaExtAndMime(f.type)) {
+    const meta = normalizeMediaExtAndMime(f.name) || normalizeMediaExtAndMime(f.type);
+    if (meta && meta.ext !== '.pdf') {
       imageFiles.push(f);
     } else {
       textFiles.push(f);
@@ -546,7 +616,7 @@ export async function ingestWebFilesWithCompanionImages(
   if (uriByBasename.size === 0) return readTextFiles;
 
   return readTextFiles.map((item) => {
-    if (!/\.(md|markdown)$/i.test(item.name)) return item;
+    if (!/\.(md|mdx|markdown)$/i.test(item.name)) return item;
     const rewritten = item.content.replace(
       /!\[([^\]]*)\]\(([^)\n]+)\)/g,
       (match, alt: string, rawTarget: string) => {

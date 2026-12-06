@@ -31,6 +31,11 @@ import {
   planHierarchicalImport,
   PlannedBatchImportResult,
 } from '../core/importer';
+import {
+  parseBrowserFileToBook,
+  parseImportedDesktopFileToBook,
+  pickDeterministicSpineKey,
+} from '../core/bookParsers';
 import { getDesktopAPI, hasDesktopAPI } from '../core/storage';
 import {
   ingestWebFilesWithCompanionImages,
@@ -521,28 +526,25 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
     genConcepts,
   ]);
 
-  const applyImportedFiles = (rawFiles: Array<{ name: string; content: string }>) => {
-    if (rawFiles.length === 0) return;
-    const sorted = [...rawFiles].sort((a, b) =>
-      a.name.localeCompare(b.name, 'zh-CN', { numeric: true })
+  const applyImportedItems = (items: ImportSourceItem[]) => {
+    if (items.length === 0) return;
+    const sorted = [...items].sort((a, b) =>
+      a.fileName.localeCompare(b.fileName, 'zh-CN', { numeric: true })
     );
-    if (sorted.length === 1) {
-      const first = sorted[0];
+    const single = sorted[0];
+    const isBinaryBook =
+      single.bookMeta?.format === 'pdf' || single.bookMeta?.format === 'epub';
+    if (sorted.length === 1 && !isBinaryBook) {
       setQueuedFiles([]);
-      setImportFileName(first.name);
-      setImportRawText(first.content);
-      setImportMode(/\.(csv|tsv)$/i.test(first.name) ? 'tsv' : 'markdown');
+      setImportFileName(single.fileName);
+      setImportRawText(single.content);
+      setImportMode(single.mode || 'markdown');
       return;
     }
-    const items: ImportSourceItem[] = sorted.map((f) => ({
-      fileName: f.name,
-      content: f.content,
-      mode: /\.(csv|tsv)$/i.test(f.name) ? 'tsv' : 'markdown',
-    }));
-    setQueuedFiles(items);
-    setImportFileName(sorted[0].name);
+    setQueuedFiles(sorted);
+    setImportFileName(sorted[0].fileName);
     setImportRawText('');
-    setImportMode(items.every((i) => i.mode === 'tsv') ? 'tsv' : 'markdown');
+    setImportMode(sorted.every((i) => i.mode === 'tsv') ? 'tsv' : 'markdown');
   };
 
   const handleOpenSystemFile = async () => {
@@ -551,14 +553,44 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
     setInlineError(null);
     try {
       const res = await desktopAPI.importFile({
-        title: '选择 1 个或多个 README.md / 章节 Markdown / CSV / TSV 文件',
+        title: '选择 1 个或多个 .md / .mdx / .pdf / .epub / .csv / .tsv 文件',
+        filters: [
+          {
+            name: '学习资料与电子书 (.md, .mdx, .pdf, .epub, .csv, .tsv)',
+            extensions: ['md', 'mdx', 'markdown', 'pdf', 'epub', 'csv', 'tsv', 'txt'],
+          },
+        ],
       });
       if (!res.canceled && res.files.length > 0) {
-        applyImportedFiles(res.files);
+        const items: ImportSourceItem[] = [];
+        for (const f of res.files) {
+          if (/\.(csv|tsv)$/i.test(f.name)) {
+            items.push({ fileName: f.name, content: f.content, mode: 'tsv' });
+          } else {
+            const parsed = await parseImportedDesktopFileToBook(f);
+            items.push({
+              fileName: f.name,
+              content: parsed.markdown,
+              mode: 'markdown',
+              bookMeta: {
+                format: parsed.format,
+                author: parsed.author,
+                coverImageUri: parsed.coverImageUri,
+                spineColor: pickDeterministicSpineKey(parsed.title),
+                sourceMediaUri: parsed.sourceMediaUri,
+                pageCount: parsed.pageCount,
+                preferredPdfMode: parsed.format === 'pdf' ? 'canvas' : undefined,
+              },
+            });
+          }
+        }
+        applyImportedItems(items);
       }
     } catch (err) {
       console.error('[DMplan] Import file failed:', err);
-      reportError('读取本地文件失败，请检查文件权限或 UTF-8 编码');
+      reportError(
+        err instanceof Error ? err.message : '读取本地文件失败，请检查文件权限或格式'
+      );
     }
   };
 
@@ -566,13 +598,74 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
     const fileList = Array.from(e.target.files || []);
     e.target.value = '';
     if (fileList.length === 0) return;
+    setInlineError(null);
     try {
-      const readAll = await ingestWebFilesWithCompanionImages(fileList);
-      if (readAll.length > 0) {
-        applyImportedFiles(readAll);
+      const hasPdfOrEpub = fileList.some((f) => /\.(pdf|epub)$/i.test(f.name));
+      if (!hasPdfOrEpub) {
+        const readAll = await ingestWebFilesWithCompanionImages(fileList);
+        if (readAll.length > 0) {
+          applyImportedItems(
+            readAll.map((f) => ({
+              fileName: f.name,
+              content: f.content,
+              mode: /\.(csv|tsv)$/i.test(f.name) ? 'tsv' : 'markdown',
+            }))
+          );
+        }
+        return;
       }
-    } catch {
-      reportError('读取本地文件失败，请检查 UTF-8 编码');
+
+      const companionImages: File[] = [];
+      const docFiles: File[] = [];
+      for (const f of fileList) {
+        const meta = normalizeMediaExtAndMime(f.name) || normalizeMediaExtAndMime(f.type);
+        if (meta && meta.ext !== '.pdf') {
+          companionImages.push(f);
+        } else {
+          docFiles.push(f);
+        }
+      }
+      const companionMap = new Map<string, string>();
+      for (const img of companionImages) {
+        try {
+          const saved = await storeMediaBlob(img, img.name);
+          companionMap.set(img.name.toLowerCase(), saved.uri);
+        } catch {
+          // Ignore invalid image
+        }
+      }
+
+      const items: ImportSourceItem[] = [];
+      for (const df of docFiles) {
+        if (/\.(csv|tsv)$/i.test(df.name)) {
+          items.push({
+            fileName: df.name,
+            content: await df.text(),
+            mode: 'tsv',
+          });
+        } else {
+          const parsed = await parseBrowserFileToBook(df, companionMap);
+          items.push({
+            fileName: df.name,
+            content: parsed.markdown,
+            mode: 'markdown',
+            bookMeta: {
+              format: parsed.format,
+              author: parsed.author,
+              coverImageUri: parsed.coverImageUri,
+              spineColor: pickDeterministicSpineKey(parsed.title),
+              sourceMediaUri: parsed.sourceMediaUri,
+              pageCount: parsed.pageCount,
+              preferredPdfMode: parsed.format === 'pdf' ? 'canvas' : undefined,
+            },
+          });
+        }
+      }
+      applyImportedItems(items);
+    } catch (err) {
+      reportError(
+        err instanceof Error ? err.message : '读取或解析本地文件失败，请检查文件格式'
+      );
     }
   };
 
@@ -1163,17 +1256,17 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                 {hasDesktopAPI() ? (
                   <Button type="button" onClick={handleOpenSystemFile}>
                     <FileUp />
-                    <span>选择本地文件（支持多选 .md / .tsv）</span>
+                    <span>选择本地文件（.md / .mdx / .pdf / .epub / .tsv）</span>
                   </Button>
                 ) : (
                   <Button asChild>
                     <label className="cursor-pointer">
                       <FileUp />
-                      <span>选择本地文件（支持多选 .md / .tsv）</span>
+                      <span>选择本地文件（.md / .mdx / .pdf / .epub / .tsv）</span>
                       <input
                         type="file"
                         multiple
-                        accept=".md,.markdown,.txt,.csv,.tsv,.svg,.png,.jpg,.jpeg,.gif,.webp"
+                        accept=".md,.mdx,.markdown,.pdf,.epub,.txt,.csv,.tsv,.svg,.png,.jpg,.jpeg,.gif,.webp"
                         hidden
                         data-testid="web-import-file-input"
                         onChange={handleWebFilePick}

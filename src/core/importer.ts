@@ -7,6 +7,7 @@ import {
   StudyCard,
 } from '../types/models';
 import { createInitialFSRSState, toLocalDateKey } from './fsrs';
+import { inferBookFormat, normalizeMdxToMarkdown } from './bookParsers';
 import { migrateDatabaseIfNeeded } from './storage';
 
 const IMPORT_DECK_COLORS = ['#14B886', '#3B82F6', '#8B5CF6', '#F59E0B', '#F43F5E'];
@@ -20,7 +21,7 @@ function normalizeDeckKey(name: string): string {
 }
 
 function stripFileExt(fileName?: string): string {
-  return (fileName || '').replace(/\.(md|markdown|txt|tsv|csv)$/i, '').trim();
+  return (fileName || '').replace(/\.(md|mdx|markdown|pdf|epub|txt|tsv|csv)$/i, '').trim();
 }
 
 /**
@@ -150,12 +151,16 @@ export function parseMarkdownToStudyPack(params: {
     now = new Date(),
   } = params;
 
-  const { deckPath: declaredDeckPath, body: normalized } = extractMarkdownDeckMeta(markdown);
+  const mdxNormalized = normalizeMdxToMarkdown(markdown, fileName || 'document.md');
+  const { deckPath: declaredDeckPath, body: normalized } = extractMarkdownDeckMeta(
+    mdxNormalized.markdown
+  );
   const nowIso = now.toISOString();
 
-  // Extract document title from first H1 (outside code fences) or filename
+  // Extract document title from first H1 (outside code fences), frontmatter title, or filename
   const h1Title = findFirstH1OutsideCodeFence(normalized);
-  const docTitle = h1Title || stripFileExt(fileName) || '未命名精读笔记';
+  const docTitle =
+    h1Title || mdxNormalized.title || stripFileExt(fileName) || '未命名精读笔记';
 
   // Split into sections at #, ## or ### headings (ignoring `#` comments inside fenced code blocks)
   const lines = normalized.split('\n');
@@ -238,11 +243,15 @@ export function parseMarkdownToStudyPack(params: {
   }
 
   const docId = uid('doc');
+  const inferredFmt = inferBookFormat(fileName);
   const document: ReadingDocument = {
     id: docId,
     title: docTitle,
     deckId,
     sourceFileName: fileName,
+    format: inferredFmt,
+    author: mdxNormalized.author,
+    coverImageUri: mdxNormalized.coverImageUri,
     markdown: normalized,
     sections,
     lastSectionId: sections[0]?.id ?? null,
@@ -438,6 +447,19 @@ export interface ImportSourceItem {
   fileName: string;
   content: string;
   mode?: 'markdown' | 'tsv';
+  bookMeta?: Partial<
+    Pick<
+      ReadingDocument,
+      | 'format'
+      | 'author'
+      | 'coverImageUri'
+      | 'spineColor'
+      | 'sourceMediaUri'
+      | 'pageCount'
+      | 'preferredPdfMode'
+      | 'folderId'
+    >
+  >;
 }
 
 export interface PlannedDeckSummary {
@@ -603,10 +625,14 @@ export function planHierarchicalImport(params: {
       item.mode ?? (/\.(tsv|csv)$/i.test(item.fileName) ? 'tsv' : 'markdown');
 
     if (effectiveMode === 'markdown') {
-      const { deckPath: declaredDeckPath, body } = extractMarkdownDeckMeta(item.content);
+      const preNormalized = normalizeMdxToMarkdown(item.content, item.fileName);
+      const { deckPath: declaredDeckPath, body } = extractMarkdownDeckMeta(
+        preNormalized.markdown
+      );
       if (!body) continue;
       const h1Title = findFirstH1OutsideCodeFence(body);
-      const docTitle = h1Title || stripFileExt(item.fileName) || '导入知识牌组';
+      const docTitle =
+        h1Title || preNormalized.title || stripFileExt(item.fileName) || '导入知识牌组';
 
       let docBaseDeckId: string;
       if (!hierarchical) {
@@ -643,7 +669,13 @@ export function planHierarchicalImport(params: {
         generateConceptCards,
         now,
         resolveSectionDeckId: (_sec, _idx, _allSections, meta) => {
-          if (!hierarchical || !meta.hasH2) return docBaseDeckId;
+          if (
+            !hierarchical ||
+            !meta.hasH2 ||
+            (!generatePassageCards && !generateConceptCards)
+          ) {
+            return docBaseDeckId;
+          }
           if (meta.enclosingH2Heading) {
             const subDeckId = ensureDeckChild(
               meta.enclosingH2Heading,
@@ -657,7 +689,16 @@ export function planHierarchicalImport(params: {
         },
       });
 
-      documents.push({ ...parsed.document, deckId: docBaseDeckId });
+      const mergedFormat = item.bookMeta?.format ?? parsed.document.format;
+      documents.push({
+        ...parsed.document,
+        deckId: docBaseDeckId,
+        ...(item.bookMeta || {}),
+        format: mergedFormat,
+        preferredPdfMode:
+          item.bookMeta?.preferredPdfMode ??
+          (mergedFormat === 'pdf' ? 'canvas' : undefined),
+      });
       allCards.push(...parsed.generatedCards);
     } else {
       const { deckPath: headerDeckPath } = extractDelimitedDeckMeta(item.content);

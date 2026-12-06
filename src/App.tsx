@@ -1655,6 +1655,63 @@ export const App: React.FC = () => {
                 });
                 showToast('已按所属学科自动收纳书架文档！');
               }}
+              onToggle3DBookshelf={(enabled) => {
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        settings: {
+                          ...prev.settings,
+                          enable3DBookshelf: enabled,
+                        },
+                      }
+                    : prev
+                );
+                showToast(
+                  enabled
+                    ? '已开启交互式 3D 藏书架（可随时在顶栏或设置页切回经典书架）'
+                    : '已切回经典效率书架视图'
+                );
+              }}
+              onCommitBookshelfImport={(plan, targetFolderId) => {
+                setDb((prev) => {
+                  if (!prev) return prev;
+                  const mergedDecks = [...prev.decks, ...plan.createdDecks];
+                  const incomingDocs = plan.documents.map((doc) => ({
+                    ...doc,
+                    folderId: targetFolderId ?? doc.folderId ?? null,
+                  }));
+                  return {
+                    ...prev,
+                    decks: mergedDecks,
+                    documents: [...incomingDocs, ...prev.documents],
+                    cards: [...plan.cards, ...prev.cards],
+                  };
+                });
+                if (plan.documents[0]) {
+                  setReaderDocId(plan.documents[0].id);
+                }
+                showToast(
+                  plan.cards.length > 0
+                    ? `已入驻书架 ${plan.documents.length} 本书籍，并同步生成 ${plan.cards.length} 张记忆卡片！`
+                    : `成功将 ${plan.documents.length} 本书籍入驻精读书架！`
+                );
+              }}
+              onUpdateDocumentMeta={(docId, patch) => {
+                const nowIso = new Date().toISOString();
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        documents: prev.documents.map((d) =>
+                          d.id === docId
+                            ? { ...d, ...patch, updatedAt: nowIso }
+                            : d
+                        ),
+                      }
+                    : prev
+                );
+              }}
             />
           )}
 

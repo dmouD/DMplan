@@ -106,12 +106,32 @@ export interface ReaderFolder {
   createdAt: string;
 }
 
+export type BookFormat = 'md' | 'mdx' | 'pdf' | 'epub';
+
+export type SpineThemeKey =
+  | 'navy'
+  | 'burgundy'
+  | 'forest'
+  | 'ochre'
+  | 'slate'
+  | 'terracotta'
+  | 'plum'
+  | 'teal';
+
 export interface ReadingDocument {
   id: string;
   title: string;
   deckId: string;
   folderId?: string | null;
   sourceFileName?: string;
+  format?: BookFormat;
+  author?: string;
+  coverImageUri?: string;
+  spineColor?: SpineThemeKey | string;
+  sourceMediaUri?: string;
+  pageCount?: number;
+  lastPdfPage?: number;
+  preferredPdfMode?: 'canvas' | 'reflow';
   markdown: string;
   sections: ReadingSection[];
   lastSectionId: string | null;
@@ -173,6 +193,7 @@ export interface AppSettings {
   showKeyboardHints: boolean;
   vacationPostponeDays: number;
   hideTutorialInSidebar?: boolean;
+  enable3DBookshelf?: boolean;
   autoCheckUpdates?: boolean;
   autoDownloadUpdates?: boolean;
   updateMirrorFallback?: boolean;
@@ -234,6 +255,7 @@ export interface ImportedFile {
   name: string;
   path: string;
   content: string;
+  dataBase64?: string;
 }
 
 export interface ImportFileResult {

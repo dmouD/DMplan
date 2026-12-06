@@ -54,7 +54,7 @@
 +------------------------------------------------------------------------------+
 | 前端工作台 (React 19 + Vite, 运行于 WebView / 浏览器 / jsdom)                |
 |                                                                              |
-|  [21 个视图/组件 src/components/*.tsx] <---> [src/App.tsx 中央 db 状态 & 路由]  |
+|  [24 个视图/组件 src/components/*.tsx] <---> [src/App.tsx 中央 db 状态 & 路由]  |
 |             |                                     |           ^              |
 |             v                                     | 180ms防抖 | 初始化/事件   |
 |  [src/core/ 领域引擎]                              v           |              |
@@ -165,6 +165,7 @@ studyplan_app/
 │   │   └── app.css                     # 30 个命名 @keyframes 动效（22 个核心由 E2E 校验）、.dmplan-prose 排版、KaTeX/遮罩/热力图样式
 │   ├── core/
 │   │   ├── analytics.ts                # 牌组树（含环检测）、单遍聚合统计、5 模式队列、连续打卡、24 周热力图、预测
+│   │   ├── bookParsers.ts              # MDX / EPUB / PDF 多格式离线解析、封面提取与布纹书脊主题配色引擎
 │   │   ├── domHighlighter.ts           # 非侵入式 DOM 文本节点/内联公式 4 色荧光染色、上下文锚点定位与滚动闪烁
 │   │   ├── fsrs.ts                     # FSRS v4.5/v5 调度引擎、遗忘曲线、假期顺延与日期键工具
 │   │   ├── importer.ts                 # Markdown 拆节抽卡、长文笔记导出、CSV/TSV 导入导出与备份校验
@@ -179,12 +180,15 @@ studyplan_app/
 │       ├── AboutStarfieldView.tsx      # 60fps Canvas 深空银河关于页（旋转天穹、光谱恒星、星座连线、流星）
 │       ├── AgentOrganizePanel.tsx      # 网页 AI 与本地 Coding Agent 深链启动器（?raw 嵌入制卡 Skill）
 │       ├── AnimatedNumber.tsx          # 数值平滑递增动效组件
+│       ├── BookImportModal.tsx         # 书架专属多格式书籍导入弹窗与拖拽上传（.md/.mdx/.pdf/.epub）
+│       ├── Bookshelf3DGallery.tsx      # 交互式 3D 立式书脊长廊与双页扉页导读展开组件
 │       ├── CardEditorStudio.tsx        # 5 题型制卡工作台、图片遮罩绘制、批量导入与 AI 整理宿主
 │       ├── CheckInCalendarView.tsx     # 坚持打卡月历与每日详情检查器
 │       ├── DecksView.tsx               # 多级牌组树、分批渐进挂载卡片浏览、标熟/暂停/导出管理
 │       ├── PassageHighlightOverlay.tsx # 划词上方悬浮 4 色荧光笔/想法气泡条与点击染色区编辑气泡
 │       ├── PassageNoteEditor.tsx       # 随章/全书离线 Markdown 笔记编辑器（公式栏、SVG、Ctrl+V 贴图与同屏预览）
 │       ├── PassageResizableSplit.tsx   # 长文左读右记可拖拽调宽分隔条与宽度记忆 Hook
+│       ├── PdfCanvasReader.tsx         # 离线高清原版 PDF 页面画布与可选文字层阅读器
 │       ├── PlannerDatePicker.tsx       # 视口自适应悬浮完整月历选择器（含快捷日期与当日计划状态点）
 │       ├── PlannerFocusView.tsx        # 当日学习任务清单、番茄钟严格锁全屏遮罩与假期顺延
 │       ├── ReaderStudio.tsx            # 渐进精读工作台（书架收纳、4 色荧光染色、对开分屏笔记本与 .md 笔记导出）

@@ -1163,6 +1163,171 @@ html.theme-switching *::after {
   animation: hl-locate-pulse 0.65s ease-out 2;
 }
 
+/* =========================================================
+   PDF.JS SELECTABLE TEXT LAYER OVERLAY
+   ========================================================= */
+.dmplan-pdf-text-layer {
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  z-index: 2;
+}
+
+.dmplan-pdf-text-layer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.dmplan-pdf-text-layer ::selection {
+  background: rgba(20, 184, 134, 0.28);
+  color: transparent;
+}
+
+/* =========================================================
+   INTERACTIVE 3D HARDCOVER BOOKSHELF & TWO-PAGE SPREAD
+   ========================================================= */
+.dmplan-shelf-stage {
+  background:
+    radial-gradient(ellipse at 50% 36%, rgba(255, 255, 255, 0.78) 0%, rgba(245, 241, 232, 0.92) 72%, rgba(236, 230, 218, 0.96) 100%);
+}
+
+[data-theme='dark'] .dmplan-shelf-stage {
+  background:
+    radial-gradient(ellipse at 50% 34%, rgba(30, 41, 59, 0.88) 0%, rgba(15, 23, 36, 0.96) 76%, rgba(10, 15, 26, 0.99) 100%);
+}
+
+.dmplan-book-spine {
+  position: relative;
+  box-shadow:
+    inset 3px 0 5px rgba(255, 255, 255, 0.17),
+    inset 7px 0 1px rgba(0, 0, 0, 0.18),
+    inset -5px 0 9px rgba(0, 0, 0, 0.38),
+    0 12px 22px -8px rgba(15, 23, 42, 0.34);
+  transition:
+    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.25s ease;
+}
+
+.dmplan-book-spine::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0.025) 0px,
+    rgba(255, 255, 255, 0.025) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+.dmplan-book-spine:hover {
+  transform: translateY(-10px);
+  filter: brightness(1.06);
+  box-shadow:
+    inset 3px 0 6px rgba(255, 255, 255, 0.22),
+    inset 7px 0 1px rgba(0, 0, 0, 0.18),
+    inset -5px 0 9px rgba(0, 0, 0, 0.36),
+    0 20px 28px -10px rgba(15, 23, 42, 0.42);
+}
+
+.dmplan-spine-vertical-title {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  letter-spacing: 0.12em;
+}
+
+.dmplan-center-3d-book {
+  transform-style: preserve-3d;
+  transform: perspective(1400px) rotateY(-6deg);
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow:
+    -8px 18px 34px -10px rgba(15, 23, 42, 0.28),
+    0 4px 12px rgba(15, 23, 42, 0.1);
+}
+
+.dmplan-center-3d-book:hover {
+  transform: perspective(1400px) rotateY(-2deg) translateY(-4px);
+  box-shadow:
+    -10px 24px 42px -10px rgba(15, 23, 42, 0.34),
+    0 6px 16px rgba(15, 23, 42, 0.12);
+}
+
+/* Hardcover page-block fore-edge thickness on the right side */
+.dmplan-center-3d-book::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  right: -9px;
+  width: 9px;
+  border-radius: 0 3px 3px 0;
+  background: repeating-linear-gradient(
+    90deg,
+    #efe9dd 0px,
+    #e2dacb 2px,
+    #f6f2e9 4px
+  );
+  box-shadow: inset -1px 0 3px rgba(0, 0, 0, 0.18);
+}
+
+/* Spine groove crease on the left side of the front cover */
+.dmplan-center-3d-book::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 10px;
+  width: 3px;
+  z-index: 3;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.12),
+    rgba(255, 255, 255, 0.45)
+  );
+}
+
+@keyframes shelf-cover-enter {
+  from {
+    opacity: 0;
+    transform: perspective(1400px) rotateY(-38deg) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: perspective(1400px) rotateY(-6deg) scale(1);
+  }
+}
+
+.dmplan-cover-morph {
+  animation: shelf-cover-enter 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes shelf-spread-unfold {
+  from {
+    opacity: 0;
+    transform: perspective(1500px) rotateX(4deg) scaleX(0.76) scaleY(0.95);
+  }
+  to {
+    opacity: 1;
+    transform: perspective(1500px) rotateX(0deg) scaleX(1) scaleY(1);
+  }
+}
+
+.dmplan-book-spread {
+  transform-origin: center center;
+  animation: shelf-spread-unfold 0.44s cubic-bezier(0.22, 1, 0.36, 1) both;
+  box-shadow:
+    0 26px 58px -16px rgba(15, 23, 42, 0.32),
+    0 4px 14px rgba(15, 23, 42, 0.08);
+}
+
 /* ---------- Respect reduced-motion preference ---------- */
 @media (prefers-reduced-motion: reduce) {
   *,

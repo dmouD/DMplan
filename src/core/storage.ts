@@ -268,6 +268,10 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
         typeof rawSettings.hideTutorialInSidebar === 'boolean'
           ? rawSettings.hideTutorialInSidebar
           : false,
+      enable3DBookshelf:
+        typeof rawSettings.enable3DBookshelf === 'boolean'
+          ? rawSettings.enable3DBookshelf
+          : false,
       autoCheckUpdates:
         typeof rawSettings.autoCheckUpdates === 'boolean'
           ? rawSettings.autoCheckUpdates

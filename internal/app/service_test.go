@@ -326,8 +326,8 @@ func TestImportFile_NilOptsCancelAndMultiFileRead(t *testing.T) {
 		t.Fatal("expected Multiple=true")
 	}
 	wantFilters := []mygo.FileFilter{{
-		Name:       "支持的学习文件 (.md, .json, .csv, .tsv, .txt)",
-		Extensions: []string{"md", "markdown", "json", "csv", "tsv", "txt"},
+		Name:       "支持的学习与书籍文件 (.md, .mdx, .pdf, .epub, .json, .csv, .tsv, .txt)",
+		Extensions: []string{"md", "mdx", "markdown", "pdf", "epub", "json", "csv", "tsv", "txt"},
 	}}
 	if !reflect.DeepEqual(capturedOpts.Filters, wantFilters) {
 		t.Fatalf("default Filters = %+v, want %+v", capturedOpts.Filters, wantFilters)
@@ -588,5 +588,59 @@ func TestDMplanAPI_MediaStoreAndMarkdownImageIngest(t *testing.T) {
 	restored, err := api2.LoadMedia(saved1.MediaID)
 	if err != nil || !restored.Found {
 		t.Fatalf("restored LoadMedia failed: %+v err=%v", restored, err)
+	}
+
+	// 4. Verify .pdf media persistence + .mdx image ingest + binary .pdf/.epub ImportFile Base64 transport
+	pdfSample := []byte("%PDF-1.7\n1 0 obj<<>>endobj\n%%EOF")
+	pdfSaved, err := api.SaveMedia(SaveMediaRequest{
+		FileName:   "textbook.pdf",
+		MimeType:   "application/pdf",
+		DataBase64: base64.StdEncoding.EncodeToString(pdfSample),
+	})
+	if err != nil || !strings.HasSuffix(pdfSaved.MediaID, ".pdf") || pdfSaved.MimeType != "application/pdf" {
+		t.Fatalf("SaveMedia(.pdf) unexpected: res=%+v err=%v", pdfSaved, err)
+	}
+	pdfLoaded, err := api.LoadMedia(pdfSaved.MediaID)
+	if err != nil || !pdfLoaded.Found || pdfLoaded.MimeType != "application/pdf" {
+		t.Fatalf("LoadMedia(.pdf) unexpected: res=%+v err=%v", pdfLoaded, err)
+	}
+
+	mdxPath := filepath.Join(notesDir, "chapter.mdx")
+	if err := os.WriteFile(mdxPath, []byte("# MDX 章节\n\n![图](./assets/arch%20diagram.svg)\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pdfDiskPath := filepath.Join(notesDir, "book.pdf")
+	if err := os.WriteFile(pdfDiskPath, pdfSample, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	epubBytes := []byte("PK\x03\x04mock-epub-binary-\xff\xfe\x00")
+	epubDiskPath := filepath.Join(notesDir, "novel.epub")
+	if err := os.WriteFile(epubDiskPath, epubBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	apiMulti, err := NewDMplanAPI(Config{
+		Store: st,
+		Dialog: mockDialog{
+			openFn: func(_ context.Context, _ mygo.OpenDialogOptions) ([]string, error) {
+				return []string{mdxPath, pdfDiskPath, epubDiskPath}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	multiRes, err := apiMulti.ImportFile(context.Background(), nil)
+	if err != nil || multiRes.Canceled || len(multiRes.Files) != 3 {
+		t.Fatalf("ImportFile(.mdx/.pdf/.epub) unexpected: res=%+v err=%v", multiRes, err)
+	}
+	if !strings.Contains(multiRes.Files[0].Content, "dmplan-media://") || multiRes.Files[0].DataBase64 != "" {
+		t.Fatalf("expected .mdx local image rewritten & empty DataBase64, got: %+v", multiRes.Files[0])
+	}
+	if multiRes.Files[1].Content != "" || multiRes.Files[1].DataBase64 != base64.StdEncoding.EncodeToString(pdfSample) {
+		t.Fatalf("expected .pdf binary DataBase64 preserved, got: %+v", multiRes.Files[1])
+	}
+	if multiRes.Files[2].Content != "" || multiRes.Files[2].DataBase64 != base64.StdEncoding.EncodeToString(epubBytes) {
+		t.Fatalf("expected .epub binary DataBase64 preserved, got: %+v", multiRes.Files[2])
 	}
 }

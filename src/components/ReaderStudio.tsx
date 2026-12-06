@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeft,
   BookOpen,
+  BookPlus,
   Check,
   CheckCircle2,
   ChevronRight,
@@ -17,6 +19,7 @@ import {
   FolderPlus,
   FolderSync,
   Highlighter,
+  Library,
   ListTree,
   PanelLeftOpen,
   PanelRightClose,
@@ -37,13 +40,25 @@ import {
   ReadingSection,
   StudySessionMode,
 } from '../types/models';
-import { exportDocumentNotesToMarkdown } from '../core/importer';
+import {
+  BOOK_FORMAT_META,
+  extractPdfPageMarker,
+  inferBookFormat,
+  resolveBookSpineTheme,
+} from '../core/bookParsers';
+import {
+  exportDocumentNotesToMarkdown,
+  PlannedBatchImportResult,
+} from '../core/importer';
 import { renderRichMarkdown } from '../core/markdown';
 import {
   extractSelectionAnchorFromRoot,
   scrollAndPulseHighlight,
   SelectionAnchorPayload,
 } from '../core/domHighlighter';
+import { BookImportModal } from './BookImportModal';
+import { Bookshelf3DGallery, useResolvedCoverUrl } from './Bookshelf3DGallery';
+import { PdfCanvasReader } from './PdfCanvasReader';
 import { RichContent } from './RichContent';
 import {
   ActiveHighlightPopover,
@@ -109,6 +124,15 @@ interface ReaderStudioProps {
   onDeleteFolder?: (folderId: string) => void;
   onMoveDocumentToFolder?: (docId: string, folderId: string | null) => void;
   onAutoGroupDocuments?: () => void;
+  onToggle3DBookshelf?: (enabled: boolean) => void;
+  onCommitBookshelfImport?: (
+    plan: PlannedBatchImportResult,
+    targetFolderId: string | null
+  ) => void;
+  onUpdateDocumentMeta?: (
+    docId: string,
+    patch: Partial<ReadingDocument>
+  ) => void;
 }
 
 const sectionLabelClass =
@@ -119,6 +143,28 @@ const listBtnClass =
 
 const listBtnActiveClass =
   'bg-primary/10 font-semibold text-brand-ink hover:bg-primary/10 hover:text-brand-ink';
+
+const ClassicBookMiniCover: React.FC<{ doc: ReadingDocument }> = ({ doc }) => {
+  const coverUrl = useResolvedCoverUrl(doc.coverImageUri);
+  const spine = resolveBookSpineTheme(doc);
+  if (coverUrl) {
+    return (
+      <img
+        src={coverUrl}
+        alt=""
+        draggable={false}
+        className="h-7 w-5 shrink-0 rounded-[2px] border border-black/10 object-cover shadow-2xs"
+      />
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      style={{ background: spine.spineBg }}
+      className="inline-block h-6 w-2 shrink-0 rounded-[2px] shadow-2xs"
+    />
+  );
+};
 
 function resolveRootDeckName(db: DMplanDatabase, deckId: string): string | null {
   const deckMap = new Map(db.decks.map((d) => [d.id, d]));
@@ -153,17 +199,126 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   onDeleteFolder,
   onMoveDocumentToFolder,
   onAutoGroupDocuments,
+  onToggle3DBookshelf,
+  onCommitBookshelfImport,
+  onUpdateDocumentMeta,
 }) => {
   const [selectedDocId, setSelectedDocId] = useState<string>(
     initialDocId || db.documents[0]?.id || ''
   );
 
+  // Local fallback state when mounted standalone in tests without settings/doc persistence callbacks
+  const [localEnable3D, setLocalEnable3D] = useState<boolean>(
+    () => Boolean(db.settings.enable3DBookshelf)
+  );
+  const [localImportedDocs, setLocalImportedDocs] = useState<ReadingDocument[]>([]);
+  const [localDocMetaPatch, setLocalDocMetaPatch] = useState<
+    Record<string, Partial<ReadingDocument>>
+  >({});
+
+  const effectiveEnable3D = onToggle3DBookshelf
+    ? Boolean(db.settings.enable3DBookshelf)
+    : localEnable3D;
+
+  // When 3D Bookshelf is enabled, show the full-stage 3D Spine Gallery (focusing initialDocId in the center)
+  const [shelfHallOpen, setShelfHallOpen] = useState<boolean>(
+    () => Boolean(db.settings.enable3DBookshelf)
+  );
+
+  useEffect(() => {
+    setLocalEnable3D(Boolean(db.settings.enable3DBookshelf));
+    if (db.settings.enable3DBookshelf) {
+      setShelfHallOpen(true);
+    } else {
+      setShelfHallOpen(false);
+    }
+  }, [db.settings.enable3DBookshelf]);
+
+  const handleSet3DBookshelf = (enabled: boolean) => {
+    if (onToggle3DBookshelf) {
+      onToggle3DBookshelf(enabled);
+    } else {
+      setLocalEnable3D(enabled);
+    }
+    setShelfHallOpen(enabled);
+  };
+
+  // Dedicated Bookshelf Import Modal & Drag-and-Drop state
+  const [bookImportOpen, setBookImportOpen] = useState<boolean>(false);
+  const [importDefaultFolderId, setImportDefaultFolderId] = useState<string | null>(null);
+  const [droppedImportFiles, setDroppedImportFiles] = useState<File[]>([]);
+  const [classicFormatFilter, setClassicFormatFilter] = useState<
+    'all' | 'md-mdx' | 'pdf' | 'epub'
+  >('all');
+
+  const openBookImportModal = (
+    folderId: string | null = null,
+    droppedFiles?: File[]
+  ) => {
+    setImportDefaultFolderId(folderId);
+    if (droppedFiles && droppedFiles.length > 0) {
+      setDroppedImportFiles(droppedFiles);
+    }
+    setBookImportOpen(true);
+  };
+
+  const allDocuments = useMemo(() => {
+    const base = onCommitBookshelfImport
+      ? db.documents
+      : [...localImportedDocs, ...db.documents];
+    if (Object.keys(localDocMetaPatch).length === 0) return base;
+    return base.map((d) =>
+      localDocMetaPatch[d.id] ? { ...d, ...localDocMetaPatch[d.id] } : d
+    );
+  }, [db.documents, localImportedDocs, localDocMetaPatch, onCommitBookshelfImport]);
+
+  const effectiveDbForShelf = useMemo(
+    () =>
+      allDocuments === db.documents
+        ? db
+        : { ...db, documents: allDocuments },
+    [db, allDocuments]
+  );
+
+  const updateDocMetaInternal = (
+    docId: string,
+    patch: Partial<ReadingDocument>
+  ) => {
+    if (onUpdateDocumentMeta) {
+      onUpdateDocumentMeta(docId, patch);
+    } else {
+      setLocalDocMetaPatch((prev) => ({
+        ...prev,
+        [docId]: { ...(prev[docId] || {}), ...patch },
+      }));
+    }
+  };
+
+  const handleCommitBookshelfImportInternal = (
+    plan: PlannedBatchImportResult,
+    targetFolderId: string | null
+  ) => {
+    if (onCommitBookshelfImport) {
+      onCommitBookshelfImport(plan, targetFolderId);
+    } else {
+      const filed = plan.documents.map((d) => ({
+        ...d,
+        folderId: targetFolderId ?? d.folderId ?? null,
+      }));
+      setLocalImportedDocs((prev) => [...filed, ...prev]);
+    }
+    if (plan.documents[0]) {
+      setSelectedDocId(plan.documents[0].id);
+      setSelectedSectionId(plan.documents[0].sections[0]?.id || '');
+    }
+  };
+
   // Sync selectedDocId if initialDocId prop changes from external navigation
   useEffect(() => {
-    if (initialDocId && db.documents.some((d) => d.id === initialDocId)) {
+    if (initialDocId && allDocuments.some((d) => d.id === initialDocId)) {
       setSelectedDocId(initialDocId);
     }
-  }, [initialDocId, db.documents]);
+  }, [initialDocId, allDocuments]);
 
   // Local fallback state when mounted standalone in tests without folder persistence callbacks
   const [localFolders, setLocalFolders] = useState<ReaderFolder[]>(
@@ -207,7 +362,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   }, [creatingFolder]);
 
   const activeDoc: ReadingDocument | null =
-    db.documents.find((d) => d.id === selectedDocId) || db.documents[0] || null;
+    allDocuments.find((d) => d.id === selectedDocId) || allDocuments[0] || null;
 
   const [selectedSectionId, setSelectedSectionId] = useState<string>(
     activeDoc?.lastSectionId || activeDoc?.sections[0]?.id || ''
@@ -320,9 +475,17 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     ? wholeDocRendered?.toc ?? sectionRendered.toc
     : sectionRendered.toc;
 
-  // Group books by folder & apply real-time folder/book name search
+  // Group books by folder & apply real-time folder/book name search + format filter
   const normalizedQuery = searchQuery.trim().toLowerCase();
   const isSearching = normalizedQuery.length > 0;
+  const isFilteringShelf = isSearching || classicFormatFilter !== 'all';
+
+  const matchesFormatFilter = (doc: ReadingDocument): boolean => {
+    if (classicFormatFilter === 'all') return true;
+    const fmt = inferBookFormat(doc);
+    if (classicFormatFilter === 'md-mdx') return fmt === 'md' || fmt === 'mdx';
+    return fmt === classicFormatFilter;
+  };
 
   const { visibleFolderEntries, visibleUnfiledDocs, unfiledTotalCount } = useMemo(() => {
     const docsByFolder = new Map<string, ReadingDocument[]>();
@@ -330,7 +493,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     for (const f of folders) {
       docsByFolder.set(f.id, []);
     }
-    for (const doc of db.documents) {
+    for (const doc of allDocuments) {
       const fId = getDocFolderId(doc);
       if (fId && docsByFolder.has(fId)) {
         docsByFolder.get(fId)!.push(doc);
@@ -339,7 +502,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
       }
     }
 
-    if (!isSearching) {
+    if (!isSearching && classicFormatFilter === 'all') {
       return {
         visibleFolderEntries: folders.map((folder) => ({
           folder,
@@ -358,18 +521,23 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     }> = [];
 
     for (const folder of folders) {
-      const allInFolder = docsByFolder.get(folder.id) || [];
-      const folderNameMatches = folder.name.toLowerCase().includes(normalizedQuery);
-      if (folderNameMatches) {
+      const allInFolder = (docsByFolder.get(folder.id) || []).filter(matchesFormatFilter);
+      const folderNameMatches =
+        isSearching && folder.name.toLowerCase().includes(normalizedQuery);
+      if (folderNameMatches && (classicFormatFilter === 'all' || allInFolder.length > 0)) {
         filteredFolders.push({
           folder,
           docs: allInFolder,
           folderMatched: true,
         });
       } else {
-        const matchingDocs = allInFolder.filter((d) =>
-          d.title.toLowerCase().includes(normalizedQuery)
-        );
+        const matchingDocs = isSearching
+          ? allInFolder.filter(
+              (d) =>
+                d.title.toLowerCase().includes(normalizedQuery) ||
+                (d.author || '').toLowerCase().includes(normalizedQuery)
+            )
+          : allInFolder;
         if (matchingDocs.length > 0) {
           filteredFolders.push({
             folder,
@@ -380,16 +548,29 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
       }
     }
 
-    const filteredUnfiled = unfiled.filter((d) =>
-      d.title.toLowerCase().includes(normalizedQuery)
-    );
+    const filteredUnfiled = unfiled
+      .filter(matchesFormatFilter)
+      .filter(
+        (d) =>
+          !isSearching ||
+          d.title.toLowerCase().includes(normalizedQuery) ||
+          (d.author || '').toLowerCase().includes(normalizedQuery)
+      );
 
     return {
       visibleFolderEntries: filteredFolders,
       visibleUnfiledDocs: filteredUnfiled,
       unfiledTotalCount: unfiled.length,
     };
-  }, [db.documents, folders, isSearching, normalizedQuery, localDocFolderMap]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    allDocuments,
+    folders,
+    isSearching,
+    normalizedQuery,
+    classicFormatFilter,
+    localDocFolderMap,
+  ]);
 
   const allFoldersCollapsed =
     folders.length > 0 && !folders.some((f) => expandedFolderIds.has(f.id));
@@ -572,28 +753,108 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     }
   };
 
+  // Full-stage 3D Interactive Bookshelf Hall when enable3DBookshelf is ON
+  if (effectiveEnable3D && shelfHallOpen) {
+    return (
+      <div className="mx-auto flex w-full max-w-[1560px] flex-col gap-4">
+        <Bookshelf3DGallery
+          db={effectiveDbForShelf}
+          folders={folders}
+          selectedDocId={selectedDocId}
+          getDocFolderId={getDocFolderId}
+          onSelectAndOpenBook={(docId, secId) => {
+            const target = allDocuments.find((d) => d.id === docId);
+            setSelectedDocId(docId);
+            if (secId) {
+              setSelectedSectionId(secId);
+            } else if (target) {
+              setSelectedSectionId(target.lastSectionId || target.sections[0]?.id || '');
+            }
+            setShelfHallOpen(false);
+          }}
+          onOpenBookImportModal={openBookImportModal}
+          onSwitchToClassicShelf={() => handleSet3DBookshelf(false)}
+          onCreateFolder={(name) => createFolderInternal(name) || ''}
+          onMoveDocumentToFolder={moveDocToFolder}
+          onUpdateDocumentMeta={updateDocMetaInternal}
+          onDeleteDocument={onDeleteDocument}
+          onStartPassageSession={onStartPassageSession}
+          onNotifyError={onNotifyError}
+        />
+
+        <BookImportModal
+          open={bookImportOpen}
+          onOpenChange={setBookImportOpen}
+          db={effectiveDbForShelf}
+          defaultFolderId={importDefaultFolderId}
+          initialDroppedFiles={droppedImportFiles}
+          onClearDroppedFiles={() => setDroppedImportFiles([])}
+          onCreateFolder={(name) => createFolderInternal(name) || ''}
+          onCommitBookshelfImport={handleCommitBookshelfImportInternal}
+        />
+      </div>
+    );
+  }
+
   if (!activeDoc) {
     return (
       <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6">
         <Card className="py-0">
           <Empty className="gap-5 md:py-14">
-            <EmptyHeader className="max-w-[520px]">
+            <EmptyHeader className="max-w-[540px]">
               <EmptyMedia variant="icon" className="size-14 rounded-xl bg-primary/10 text-primary">
                 <BookOpen className="size-8" />
               </EmptyMedia>
-              <EmptyTitle className="text-xl font-bold">README / 长文渐进精读工作台</EmptyTitle>
+              <EmptyTitle className="text-xl font-bold">多格式电子书与长文精读工作台</EmptyTitle>
               <EmptyDescription className="leading-relaxed">
-                导入任意 Markdown 教程、`README.md` 手册或公式推导讲义，按章节沉浸阅读并划词一键转化为抗遗忘复习闪卡。
+                支持导入 <code>.md</code>、<code>.mdx</code>、<code>.pdf</code>、<code>.epub</code> 电子书与课程讲义，按章节沉浸阅读、记录右侧吸顶笔记或划词一键转化为抗遗忘复习闪卡。
               </EmptyDescription>
             </EmptyHeader>
             <EmptyContent>
-              <Button type="button" size="xl" onClick={onOpenMarkdownImporter}>
-                <FilePlus2 />
-                <span>导入首篇 README / Markdown 文档</span>
-              </Button>
+              <div className="flex flex-wrap items-center justify-center gap-3">
+                <Button
+                  type="button"
+                  size="xl"
+                  data-testid="reader-empty-import-book-btn"
+                  onClick={() => openBookImportModal(null)}
+                >
+                  <BookPlus />
+                  <span>导入书籍 / 文档 (.md / .mdx / .pdf / .epub)</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xl"
+                  onClick={onOpenMarkdownImporter}
+                >
+                  <FilePlus2 />
+                  <span>智能批量拆卡导入</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="soft"
+                  size="xl"
+                  data-testid="reader-empty-enable-3d-btn"
+                  onClick={() => handleSet3DBookshelf(true)}
+                >
+                  <Library className="size-4" />
+                  <span>开启 3D 藏书架</span>
+                </Button>
+              </div>
             </EmptyContent>
           </Empty>
         </Card>
+
+        <BookImportModal
+          open={bookImportOpen}
+          onOpenChange={setBookImportOpen}
+          db={effectiveDbForShelf}
+          defaultFolderId={importDefaultFolderId}
+          initialDroppedFiles={droppedImportFiles}
+          onClearDroppedFiles={() => setDroppedImportFiles([])}
+          onCreateFolder={(name) => createFolderInternal(name) || ''}
+          onCommitBookshelfImport={handleCommitBookshelfImportInternal}
+        />
       </div>
     );
   }
@@ -826,6 +1087,11 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     const isActiveDoc = doc.id === activeDoc.id;
     const currentFolderId = getDocFolderId(doc);
     const isMoveMenuOpen = movingDocId === doc.id;
+    const fmt = inferBookFormat(doc);
+    const fmtMeta = BOOK_FORMAT_META[fmt];
+    const docDone = doc.sections.filter((s) => s.completed).length;
+    const docTotal = Math.max(1, doc.sections.length);
+    const docPct = Math.round((docDone / docTotal) * 100);
 
     return (
       <div key={doc.id} className="flex flex-col gap-1" data-testid={`reader-doc-item-${doc.id}`}>
@@ -848,15 +1114,35 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           <button
             type="button"
             aria-current={isActiveDoc ? 'true' : undefined}
-            className={cn(listBtnClass, 'flex-1 py-1.5', isActiveDoc && listBtnActiveClass)}
+            className={cn(
+              listBtnClass,
+              'relative flex-1 flex-col items-stretch gap-1 overflow-hidden py-1.5',
+              isActiveDoc && listBtnActiveClass
+            )}
             onClick={() => {
               setSelectedDocId(doc.id);
               setSelectedSectionId(doc.lastSectionId || doc.sections[0]?.id || '');
             }}
-            title={doc.title}
+            title={`${doc.title} (${fmtMeta.label} · 已读 ${docDone}/${docTotal} 节)`}
           >
-            <BookOpen className="size-3.5" />
-            <span className="truncate">{doc.title}</span>
+            <div className="flex w-full min-w-0 items-center gap-2">
+              <ClassicBookMiniCover doc={doc} />
+              <span className="flex-1 truncate">{doc.title}</span>
+              <span
+                className={cn(
+                  'inline-flex shrink-0 items-center rounded border px-1 py-px font-mono text-[9.5px] leading-tight font-bold',
+                  fmtMeta.badgeClass
+                )}
+              >
+                {fmtMeta.label}
+              </span>
+            </div>
+            <div className="h-[2.5px] w-full overflow-hidden rounded-full bg-border/60">
+              <div
+                className="h-full rounded-full bg-primary/80 transition-all duration-300"
+                style={{ width: `${docPct}%` }}
+              />
+            </div>
           </button>
 
           <Button
@@ -877,7 +1163,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
             <FolderInput className="size-[13px]" />
           </Button>
 
-          {db.documents.length > 1 && (
+          {allDocuments.length > 1 && (
             <Button
               type="button"
               variant="ghost"
@@ -968,9 +1254,21 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   };
 
   const nothingMatchedSearch =
-    isSearching &&
+    isFilteringShelf &&
     visibleFolderEntries.length === 0 &&
     visibleUnfiledDocs.length === 0;
+
+  const activeDocFormat = inferBookFormat(activeDoc);
+  const activeDocFmtMeta = BOOK_FORMAT_META[activeDocFormat];
+  const isPdfWithMedia =
+    activeDocFormat === 'pdf' && Boolean(activeDoc.sourceMediaUri);
+  const pdfViewMode: 'canvas' | 'reflow' = isPdfWithMedia
+    ? activeDoc.preferredPdfMode || 'canvas'
+    : 'reflow';
+  const targetPdfPage =
+    isPdfWithMedia && activeSection
+      ? extractPdfPageMarker(activeSection.content)
+      : null;
 
   return (
     <div className="mx-auto flex w-full max-w-[1560px] flex-col gap-5">
@@ -978,8 +1276,29 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
       <Card className="flex-row flex-wrap items-center justify-between gap-3.5 px-6 py-4">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="soft">渐进式精读 · README Studio</Badge>
+            {effectiveEnable3D && (
+              <Button
+                type="button"
+                variant="soft"
+                size="xs"
+                data-testid="reader-back-to-3d-shelf-btn"
+                onClick={() => setShelfHallOpen(true)}
+              >
+                <ArrowLeft className="size-3.5" />
+                <span>返回 3D 书架</span>
+              </Button>
+            )}
+            <Badge variant="soft">渐进式精读 · Reading Studio</Badge>
+            <span
+              className={cn(
+                'inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10.5px] font-bold',
+                activeDocFmtMeta.badgeClass
+              )}
+            >
+              {activeDocFmtMeta.label}
+            </span>
             <span className="text-[12.5px] text-muted-foreground">
+              {activeDoc.author ? `作者：${activeDoc.author} · ` : ''}
               归属牌组：{deckName} · 已关联 {linkedCardsCount} 张卡片
             </span>
           </div>
@@ -987,6 +1306,19 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {!effectiveEnable3D && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              data-testid="reader-toggle-3d-shelf-btn"
+              onClick={() => handleSet3DBookshelf(true)}
+              title="切换至交互式 3D 立体藏书架"
+            >
+              <Library className="size-4 text-primary" />
+              <span>3D 书架</span>
+            </Button>
+          )}
           <Button
             type="button"
             variant={bookshelfDrawerOpen ? 'soft' : 'outline'}
@@ -1063,9 +1395,19 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
             <Play className="size-3.5" fill="currentColor" />
             <span>进入精读复习专场</span>
           </Button>
-          <Button type="button" variant="outline" onClick={onOpenMarkdownImporter}>
+          <Button
+            type="button"
+            variant="outline"
+            data-testid="reader-open-book-import-btn"
+            onClick={() => openBookImportModal(getDocFolderId(activeDoc))}
+            title="导入 .md / .mdx / .pdf / .epub 书籍或文档至书架"
+          >
+            <BookPlus className="size-4 text-primary" />
+            <span>导入书籍</span>
+          </Button>
+          <Button type="button" variant="ghost" size="sm" onClick={onOpenMarkdownImporter}>
             <FilePlus2 />
-            <span>导入新 Markdown</span>
+            <span>拆卡导入</span>
           </Button>
         </div>
       </Card>
@@ -1094,14 +1436,33 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
             - Floating slide-over drawer on <1520px (e.g. default 1380x880 window) or when splitNoteMode is active
             so Left Article + Right Sticky Notebook ALWAYS stay side-by-side without wrapping! */}
         <Card
+          onDragOver={(e) => {
+            if (!draggedDocId && e.dataTransfer?.types?.includes('Files')) {
+              e.preventDefault();
+              setDragOverTarget('__external_files__');
+            }
+          }}
+          onDragLeave={(e) => {
+            if (e.currentTarget === e.target && dragOverTarget === '__external_files__') {
+              setDragOverTarget(null);
+            }
+          }}
+          onDrop={(e) => {
+            if (!draggedDocId && e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+              e.preventDefault();
+              setDragOverTarget(null);
+              openBookImportModal(getDocFolderId(activeDoc), Array.from(e.dataTransfer.files));
+            }
+          }}
           className={cn(
             'gap-3 p-3.5',
+            dragOverTarget === '__external_files__' && 'ring-2 ring-primary/50',
             bookshelfDrawerOpen
               ? 'fixed top-[76px] left-[224px] z-40 flex max-h-[calc(100vh-92px)] w-[280px] overflow-y-auto shadow-float animate-fade-in min-[981px]:left-[268px]'
               : 'hidden',
             !splitNoteMode &&
               !bookshelfDrawerOpen &&
-              'min-[1520px]:sticky min-[1520px]:top-0 min-[1520px]:mr-[18px] min-[1520px]:flex min-[1520px]:max-h-[calc(100vh-108px)] min-[1520px]:w-[252px] min-[1520px]:shrink-0 min-[1520px]:overflow-y-auto'
+              'min-[1520px]:sticky min-[1520px]:top-0 min-[1520px]:mr-[18px] min-[1520px]:flex min-[1520px]:max-h-[calc(100vh-108px)] min-[1520px]:w-[258px] min-[1520px]:shrink-0 min-[1520px]:overflow-y-auto'
           )}
         >
           <div className="flex flex-col gap-2">
@@ -1110,10 +1471,29 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
               <span className="flex items-center gap-1">
                 <span>精读文档书架</span>
                 <span className="font-mono text-[10.5px] text-muted-foreground/80 tabular-nums">
-                  ({db.documents.length})
+                  ({allDocuments.length})
                 </span>
               </span>
               <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  data-testid="reader-shelf-enable-3d-btn"
+                  onClick={() => handleSet3DBookshelf(true)}
+                  title="切换为 3D 立体藏书架"
+                  className="inline-flex h-6 cursor-pointer items-center gap-0.5 rounded-md px-1.5 text-[10.5px] font-bold text-primary transition-colors hover:bg-primary/12"
+                >
+                  <Library className="size-3" />
+                  <span>3D</span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="reader-shelf-quick-import-btn"
+                  onClick={() => openBookImportModal(getDocFolderId(activeDoc))}
+                  title="导入 .md / .mdx / .pdf / .epub 书籍"
+                  className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-primary"
+                >
+                  <BookPlus className="size-3.5" />
+                </button>
                 {unfiledTotalCount >= 2 && db.decks.length > 0 && (
                   <button
                     type="button"
@@ -1178,6 +1558,61 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
               )}
             </div>
 
+            {/* Format Quick-Filter Chips */}
+            <div
+              data-testid="reader-format-filter-bar"
+              className="grid grid-cols-4 gap-1 rounded-lg bg-subtle p-0.5 text-[10.5px]"
+            >
+              {(
+                [
+                  { id: 'all', label: '全部' },
+                  { id: 'md-mdx', label: 'MD/MDX' },
+                  { id: 'pdf', label: 'PDF' },
+                  { id: 'epub', label: 'EPUB' },
+                ] as const
+              ).map((chip) => (
+                <button
+                  key={chip.id}
+                  type="button"
+                  data-testid={`reader-format-chip-${chip.id}`}
+                  onClick={() => setClassicFormatFilter(chip.id)}
+                  className={cn(
+                    'cursor-pointer rounded-md py-1 text-center font-medium transition-colors',
+                    classicFormatFilter === chip.id
+                      ? 'bg-card font-bold text-primary shadow-2xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {chip.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Pinned Continue-Reading Quick Card */}
+            <button
+              type="button"
+              data-testid="reader-continue-reading-card"
+              onClick={() => {
+                setSelectedSectionId(
+                  activeDoc.lastSectionId || activeDoc.sections[0]?.id || ''
+                );
+                setBookshelfDrawerOpen(false);
+              }}
+              className="flex items-center gap-2.5 rounded-xl border border-primary/25 bg-primary/[0.05] px-2.5 py-2 text-left transition-colors hover:bg-primary/10"
+              title={`继续上次阅读：${activeDoc.title}`}
+            >
+              <ClassicBookMiniCover doc={activeDoc} />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-1 text-[10px] font-bold text-primary">
+                  <span>继续阅读</span>
+                  <span className="font-mono tabular-nums">{sectionPct}%</span>
+                </div>
+                <div className="truncate text-xs font-semibold text-foreground">
+                  {activeDoc.title}
+                </div>
+              </div>
+            </button>
+
             {/* Inline New Folder Form */}
             {creatingFolder && (
               <form
@@ -1226,8 +1661,8 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
               {/* Folder Accordions */}
               {visibleFolderEntries.map(({ folder, docs, folderMatched }) => {
-                // Auto-expand matching folders during search; otherwise collapsed by default unless expanded
-                const isExpanded = isSearching
+                // Auto-expand matching folders during search or format filtering; otherwise collapsed by default unless expanded
+                const isExpanded = isFilteringShelf
                   ? true
                   : expandedFolderIds.has(folder.id);
                 const isEditingThis = editingFolderId === folder.id;
@@ -1243,9 +1678,12 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                     <div
                       data-testid={`reader-folder-header-${folder.id}`}
                       onDragOver={(e) => {
-                        if (!draggedDocId) return;
+                        if (!draggedDocId && !e.dataTransfer?.types?.includes('Files')) {
+                          return;
+                        }
                         e.preventDefault();
-                        e.dataTransfer.dropEffect = 'move';
+                        e.stopPropagation();
+                        e.dataTransfer.dropEffect = draggedDocId ? 'move' : 'copy';
                         if (dragOverTarget !== folder.id) {
                           setDragOverTarget(folder.id);
                         }
@@ -1257,9 +1695,18 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                       }}
                       onDrop={(e) => {
                         e.preventDefault();
+                        e.stopPropagation();
+                        setDragOverTarget(null);
+                        if (
+                          !draggedDocId &&
+                          e.dataTransfer?.files &&
+                          e.dataTransfer.files.length > 0
+                        ) {
+                          openBookImportModal(folder.id, Array.from(e.dataTransfer.files));
+                          return;
+                        }
                         const droppedId =
                           draggedDocId || e.dataTransfer.getData('text/plain');
-                        setDragOverTarget(null);
                         setDraggedDocId(null);
                         if (droppedId) {
                           moveDocToFolder(droppedId, folder.id);
@@ -1483,12 +1930,100 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           </div>
         </Card>
 
-        {/* Center: Spacious README Typography Paper (pre-warmed dual layer for 0ms mode toggle) */}
+        {/* Center: Spacious Typography Paper OR Dual-Mode Original PDF Canvas */}
         <article
           className="min-h-[540px] min-w-0 flex-1 rounded-2xl border bg-card px-6 py-8 text-card-foreground shadow-card sm:px-[40px] sm:py-[34px]"
-          onMouseUp={handleMouseUp}
+          onMouseUp={pdfViewMode === 'reflow' ? handleMouseUp : undefined}
         >
-          {!viewWholeDoc && activeDoc.sections.length > 1 && (
+          {/* Dual-Mode PDF Switcher Bar (Original Page Canvas <-> Reflowable Markdown Text) */}
+          {isPdfWithMedia && (
+            <div
+              data-testid="reader-pdf-mode-switcher"
+              className="mb-5 flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-subtle/75 px-3 py-2 text-xs"
+            >
+              <span className="font-medium text-muted-foreground">
+                PDF 双模精读视图（右侧吸顶笔记实时共享）：
+              </span>
+              <div className="inline-flex rounded-lg border bg-card p-0.5">
+                <button
+                  type="button"
+                  data-testid="reader-pdf-mode-canvas"
+                  onClick={() =>
+                    updateDocMetaInternal(activeDoc.id, {
+                      preferredPdfMode: 'canvas',
+                    })
+                  }
+                  className={cn(
+                    'cursor-pointer rounded-md px-2.5 py-1 font-semibold transition-colors',
+                    pdfViewMode === 'canvas'
+                      ? 'bg-primary text-primary-foreground shadow-2xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  原版页面画布
+                </button>
+                <button
+                  type="button"
+                  data-testid="reader-pdf-mode-reflow"
+                  onClick={() =>
+                    updateDocMetaInternal(activeDoc.id, {
+                      preferredPdfMode: 'reflow',
+                    })
+                  }
+                  className={cn(
+                    'cursor-pointer rounded-md px-2.5 py-1 font-semibold transition-colors',
+                    pdfViewMode === 'reflow'
+                      ? 'bg-primary text-primary-foreground shadow-2xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  流式重排文本（4 色划线）
+                </button>
+              </div>
+            </div>
+          )}
+
+          {isPdfWithMedia && pdfViewMode === 'canvas' && activeDoc.sourceMediaUri && (
+            <PdfCanvasReader
+              docId={activeDoc.id}
+              title={activeDoc.title}
+              sourceMediaUri={activeDoc.sourceMediaUri}
+              initialPage={activeDoc.lastPdfPage || 1}
+              targetPage={targetPdfPage}
+              fallbackPageCount={activeDoc.pageCount || 1}
+              onPageChange={(page) =>
+                updateDocMetaInternal(activeDoc.id, { lastPdfPage: page })
+              }
+              onSwitchToReflow={() =>
+                updateDocMetaInternal(activeDoc.id, { preferredPdfMode: 'reflow' })
+              }
+              onAppendQuoteToNote={(quote, page) => {
+                setRightDrawerCollapsed(false);
+                setRightTab('note');
+                const snippet = `> **[第 ${page} 页摘录]** ${quote}`;
+                if (noteScope === 'section' && activeSection) {
+                  const cur = getEffectiveSectionNote(activeSection);
+                  handleChangeSectionNote(cur ? `${cur}\n\n${snippet}` : snippet);
+                } else {
+                  const cur = getEffectiveDocNote(activeDoc);
+                  handleChangeDocNote(cur ? `${cur}\n\n${snippet}` : snippet);
+                }
+              }}
+              onCreateClozeFromQuote={(quote, page) => {
+                onAddHighlightCard({
+                  docId: activeDoc.id,
+                  sectionId: activeSection?.id || activeDoc.sections[0]?.id || '',
+                  deckId: activeDoc.deckId,
+                  quote,
+                  note: `源自《${activeDoc.title}》第 ${page} 页`,
+                  color: 'emerald',
+                  makeCloze: true,
+                });
+              }}
+            />
+          )}
+
+          {pdfViewMode === 'reflow' && !viewWholeDoc && activeDoc.sections.length > 1 && (
             <div
               className={cn(
                 'mb-5 flex items-center justify-between gap-2 rounded-xl border bg-subtle/60 px-3 py-2 text-xs',
@@ -1513,8 +2048,8 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
           <div
             data-testid="reader-section-pane"
-            hidden={viewWholeDoc}
-            className={cn(!viewWholeDoc && 'animate-fade-in')}
+            hidden={pdfViewMode !== 'reflow' || viewWholeDoc}
+            className={cn(pdfViewMode === 'reflow' && !viewWholeDoc && 'animate-fade-in')}
           >
             <RichContent
               markdown={sectionMarkdown}
@@ -1529,8 +2064,11 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           {wholeDocRendered && (
             <div
               data-testid="reader-whole-doc-pane"
-              hidden={!viewWholeDoc}
-              className={cn('dmplan-reader-whole', viewWholeDoc && 'animate-fade-in')}
+              hidden={pdfViewMode !== 'reflow' || !viewWholeDoc}
+              className={cn(
+                'dmplan-reader-whole',
+                pdfViewMode === 'reflow' && viewWholeDoc && 'animate-fade-in'
+              )}
             >
               <RichContent
                 markdown={activeDoc.markdown}
@@ -1546,7 +2084,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           {!viewWholeDoc && activeSection && (
             <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t pt-[18px]">
               <span className="text-[13px] text-muted-foreground">
-                提示：划选正文任意词句即浮出 4 色荧光笔、想法批注与挖空制卡条；点击已染色句子可修改或删除。
+                {pdfViewMode === 'canvas'
+                  ? '提示：可在上方原版 PDF 页面划选文字一键摘录到右侧笔记或转闪卡，也可切换至流式重排文本做 4 色染色。'
+                  : '提示：划选正文任意词句即浮出 4 色荧光笔、想法批注与挖空制卡条；点击已染色句子可修改或删除。'}
               </span>
               <Button
                 type="button"
@@ -1830,15 +2370,50 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                   </div>
                 )}
 
-                {/* Tab 3: Document Outline Navigation */}
+                {/* Tab 3: Document Chapters & Outline Navigation */}
                 {rightTab === 'toc' && (
-                  <div className="flex flex-col gap-1.5 animate-fade-in">
-                    {activeToc.length === 0 ? (
-                      <div className="rounded-xl border border-dashed bg-subtle p-4 text-center text-xs text-muted-foreground">
-                        当前内容未包含 H1–H3 章节标题
-                      </div>
-                    ) : (
+                  <div className="flex flex-col gap-2.5 animate-fade-in">
+                    {activeDoc.sections.length > 1 && (
                       <div className="flex flex-col gap-0.5">
+                        <span className="px-2 pb-1 text-[10.5px] font-bold tracking-wider text-muted-foreground uppercase">
+                          全书章节速跳 ({doneCount}/{activeDoc.sections.length})
+                        </span>
+                        {activeDoc.sections.map((sec, idx) => {
+                          const isCurrent = activeSection?.id === sec.id;
+                          return (
+                            <button
+                              key={sec.id}
+                              type="button"
+                              onClick={() => {
+                                setViewWholeDoc(false);
+                                setSelectedSectionId(sec.id);
+                              }}
+                              className={cn(
+                                'flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted',
+                                isCurrent
+                                  ? 'bg-primary/12 font-semibold text-brand-ink'
+                                  : 'text-foreground/85'
+                              )}
+                            >
+                              {sec.completed ? (
+                                <CheckCircle2 className="size-3.5 shrink-0 text-good" />
+                              ) : (
+                                <Circle className="size-3.5 shrink-0 text-muted-foreground/70" />
+                              )}
+                              <span className="flex-1 truncate">
+                                {idx + 1}. {sec.heading}
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {activeToc.length > 0 && pdfViewMode === 'reflow' && (
+                      <div className="flex flex-col gap-0.5 border-t pt-2">
+                        <span className="px-2 pb-1 text-[10.5px] font-bold tracking-wider text-muted-foreground uppercase">
+                          本节内子标题
+                        </span>
                         {activeToc.map((t) => (
                           <button
                             key={t.id}
@@ -1861,6 +2436,12 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                             · {t.text}
                           </button>
                         ))}
+                      </div>
+                    )}
+
+                    {activeDoc.sections.length <= 1 && activeToc.length === 0 && (
+                      <div className="rounded-xl border border-dashed bg-subtle p-4 text-center text-xs text-muted-foreground">
+                        当前内容未包含多级章节标题
                       </div>
                     )}
                   </div>
@@ -1902,6 +2483,18 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           });
         }}
         onClose={() => setActivePopoverHl(null)}
+      />
+
+      {/* Dedicated Multi-Format Bookshelf Import Dialog */}
+      <BookImportModal
+        open={bookImportOpen}
+        onOpenChange={setBookImportOpen}
+        db={effectiveDbForShelf}
+        defaultFolderId={importDefaultFolderId}
+        initialDroppedFiles={droppedImportFiles}
+        onClearDroppedFiles={() => setDroppedImportFiles([])}
+        onCreateFolder={(name) => createFolderInternal(name) || ''}
+        onCommitBookshelfImport={handleCommitBookshelfImportInternal}
       />
     </div>
   );

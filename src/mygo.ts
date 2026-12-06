@@ -41,11 +41,15 @@ export interface ImportFileResult {
   files: ImportedFile[];
 }
 
-/** ImportedFile represents a file read by ImportFile. */
+/**
+ * ImportedFile represents a file read by ImportFile.
+ * Text formats populate Content (UTF-8); binary book formats (.pdf, .epub) populate DataBase64.
+ */
 export interface ImportedFile {
   name: string;
   path: string;
   content: string;
+  dataBase64?: string;
 }
 
 /** LoadMediaResult returns base64-encoded media bytes for a given mediaId. */

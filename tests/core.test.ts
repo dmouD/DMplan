@@ -31,6 +31,14 @@ import {
   unwrapExistingHighlights,
 } from '../src/core/domHighlighter';
 import {
+  extractPdfPageMarker,
+  normalizeMdxToMarkdown,
+  parseEpubBytesToBook,
+  parsePdfBytesToBook,
+} from '../src/core/bookParsers';
+import { loadMediaBytes } from '../src/core/mediaStorage';
+import { strToU8, zipSync } from 'fflate';
+import {
   buildDeckTree,
   buildStudyQueue,
   computeAllDeckStatsMap,
@@ -646,6 +654,7 @@ describe('Adversarial Analytics & FSRS Edge Cases', () => {
       showKeyboardHints: true,
       vacationPostponeDays: 0,
       hideTutorialInSidebar: false,
+      enable3DBookshelf: false,
       autoCheckUpdates: true,
       autoDownloadUpdates: true,
       updateMirrorFallback: true,
@@ -1040,5 +1049,138 @@ deck: 操作系统 / 第2章 进程与线程
     expect(exportedMd).toContain('🔴 易错');
     expect(exportedMd).toContain('> 关键状态：历史轨迹');
     expect(exportedMd).toContain('**想法**：无后效性核心判据');
+  });
+
+  it('parses MDX, EPUB archives (with cover & chapter images), and PDF binaries offline', async () => {
+    // 1. MDX parsing: converts JSX Callouts/Cards, strips ESM imports/exports, preserves fenced JSX code blocks
+    const rawMdx = [
+      '---',
+      'title: 贝尔曼算子与收敛性讲义',
+      'author: Richard Sutton',
+      'deck: 强化学习 / 算子理论',
+      '---',
+      "import { Callout, Card } from '@/components/docs';",
+      'export const metadata = { readingTime: 12 };',
+      '',
+      '{/* 顶部内部注释应被剥离 */}',
+      '',
+      '## 1. 压缩映射定理',
+      '',
+      '<Callout type="warning" title="折扣因子边界">',
+      '仅当折扣因子满足 $\\gamma \\in [0, 1)$ 时，$\\mathcal{T}^\\pi$ 在无穷范数下构成严格压缩映射。',
+      '</Callout>',
+      '',
+      '<Card title="不动点唯一性">',
+      '- **巴拿赫不动点定理**：完备度量空间上的压缩映射必存在唯一不动点。',
+      '</Card>',
+      '',
+      '```tsx',
+      "import React from 'react';",
+      'export const Demo = () => <Callout>代码块内原样保留</Callout>;',
+      '```',
+    ].join('\n');
+
+    const mdxNorm = normalizeMdxToMarkdown(rawMdx, 'bellman.mdx');
+    expect(mdxNorm.title).toBe('贝尔曼算子与收敛性讲义');
+    expect(mdxNorm.author).toBe('Richard Sutton');
+    expect(mdxNorm.markdown).not.toContain('export const metadata');
+    expect(mdxNorm.markdown).not.toContain('顶部内部注释应被剥离');
+    expect(mdxNorm.markdown).toContain('> [!WARNING] **折扣因子边界**');
+    expect(mdxNorm.markdown).toContain('### 不动点唯一性');
+    expect(mdxNorm.markdown).toContain('export const Demo = () => <Callout>代码块内原样保留</Callout>;');
+
+    const mdxPack = parseMarkdownToStudyPack({
+      markdown: rawMdx,
+      fileName: 'bellman.mdx',
+      deckId: 'd_rl',
+    });
+    expect(mdxPack.document.format).toBe('mdx');
+    expect(mdxPack.document.author).toBe('Richard Sutton');
+    expect(mdxPack.declaredDeckPath).toBe('强化学习 / 算子理论');
+
+    // 2. EPUB ZIP archive parsing: container.xml -> content.opf -> toc.ncx -> cover.svg + XHTML chapters
+    const coverSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 160"><rect width="120" height="160" fill="#223859"/></svg>';
+    const epubZip = zipSync({
+      mimetype: strToU8('application/epub+zip'),
+      'META-INF/container.xml': strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?>
+         <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+           <rootfiles>
+             <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+           </rootfiles>
+         </container>`
+      ),
+      'OEBPS/content.opf': strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?>
+         <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="bookid">
+           <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+             <dc:title>堂吉诃德典藏本</dc:title>
+             <dc:creator>塞万提斯</dc:creator>
+             <meta name="cover" content="cover-img"/>
+           </metadata>
+           <manifest>
+             <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+             <item id="cover-img" href="images/cover.svg" media-type="image/svg+xml"/>
+             <item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>
+             <item id="ch2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/>
+           </manifest>
+           <spine toc="ncx">
+             <itemref idref="ch1"/>
+             <itemref idref="ch2"/>
+           </spine>
+         </package>`
+      ),
+      'OEBPS/toc.ncx': strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?>
+         <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+           <navMap>
+             <navPoint id="np1" playOrder="1">
+               <navLabel><text>第一章 游侠骑士的启程</text></navLabel>
+               <content src="text/ch1.xhtml"/>
+             </navPoint>
+             <navPoint id="np2" playOrder="2">
+               <navLabel><text>第二章 风车巨人之战</text></navLabel>
+               <content src="text/ch2.xhtml"/>
+             </navPoint>
+           </navMap>
+         </ncx>`
+      ),
+      'OEBPS/images/cover.svg': strToU8(coverSvg),
+      'OEBPS/text/ch1.xhtml': strToU8(
+        `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+           <h1>第一章 游侠骑士的启程</h1>
+           <p>在拉曼恰的一个村子里，住着一位<strong>热爱骑士小说</strong>的乡绅。</p>
+           <img src="../images/cover.svg" alt="骑士插图"/>
+         </body></html>`
+      ),
+      'OEBPS/text/ch2.xhtml': strToU8(
+        `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+           <h2>风车与理想</h2>
+           <p>原野上矗立着三十多架风车，桑丘连忙提醒主人那只是风车。</p>
+         </body></html>`
+      ),
+    });
+
+    const parsedEpub = await parseEpubBytesToBook(epubZip, 'don-quixote.epub');
+    expect(parsedEpub.format).toBe('epub');
+    expect(parsedEpub.title).toBe('堂吉诃德典藏本');
+    expect(parsedEpub.author).toBe('塞万提斯');
+    expect(parsedEpub.coverImageUri).toMatch(/^dmplan-media:\/\/[a-f0-9]+\.svg$/);
+    expect(parsedEpub.markdown).toContain('## 第一章 游侠骑士的启程');
+    expect(parsedEpub.markdown).toContain('**热爱骑士小说**');
+    expect(parsedEpub.markdown).toContain('![骑士插图](dmplan-media://');
+    expect(parsedEpub.markdown).toContain('## 第二章 风车巨人之战');
+
+    // 3. PDF binary persistence & page marker extraction
+    const minimalPdfBytes = strToU8('%PDF-1.7\n1 0 obj<< /Type /Catalog >>endobj\n%%EOF');
+    const parsedPdf = await parsePdfBytesToBook(minimalPdfBytes, 'convex-optimization.pdf');
+    expect(parsedPdf.format).toBe('pdf');
+    expect(parsedPdf.title).toBe('convex-optimization');
+    expect(parsedPdf.sourceMediaUri).toMatch(/^dmplan-media:\/\/[a-f0-9]+\.pdf$/);
+    expect(extractPdfPageMarker(parsedPdf.markdown)).toBe(1);
+    const loadedPdfBytes = await loadMediaBytes(parsedPdf.sourceMediaUri!);
+    expect(loadedPdfBytes).not.toBeNull();
+    expect(loadedPdfBytes!.length).toBe(minimalPdfBytes.length);
   });
 });

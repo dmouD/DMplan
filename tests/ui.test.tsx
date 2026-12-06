@@ -20,6 +20,7 @@ import { parseMarkdownToStudyPack, planHierarchicalImport } from '../src/core/im
 import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
 import { createInitialFSRSState, toLocalDateKey } from '../src/core/fsrs';
 import { sortTasksByPriority } from '../src/components/TaskPriority';
+import { strToU8, zipSync } from 'fflate';
 import type { DMplanDesktopAPI, StudyCard } from '../src/types/models';
 
 // Enable React 19 act environment
@@ -3548,5 +3549,193 @@ describe('DMplan End-to-End UI Integration', () => {
       '[data-testid="reader-section-note-textarea"]'
     )!;
     expect(updatedReaderNote.value).toContain('复习补充：算子压缩系数为');
+  });
+
+  it('supports importing MDX/PDF/EPUB onto the bookshelf, dual-mode PDF canvas/reflow reading, and toggling the interactive 3D Bookshelf in Settings & header', async () => {
+    const seed = createSeedDatabase(new Date('2026-12-06T10:00:00Z'));
+    window.localStorage.setItem('dmplan_database_v1', JSON.stringify(seed));
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // 1. Default enable3DBookshelf is OFF -> clicking 精读工作台 enters upgraded Classic Bookshelf + Reader
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
+    });
+
+    expect(container.querySelector('[data-testid="bookshelf-3d-gallery"]')).toBeNull();
+    expect(container.querySelector('[data-testid="reader-continue-reading-card"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="reader-format-filter-bar"]')).toBeTruthy();
+
+    const cardsBeforeBookImport = JSON.parse(
+      window.localStorage.getItem('dmplan_database_v1')!
+    ).cards.length;
+
+    // 2. Open BookImportModal and import .mdx + .epub + .pdf (default: 0 auto-cards generated!)
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-open-book-import-btn"]')!.click();
+    });
+    expect(document.body.querySelector('[data-testid="book-import-modal"]')).toBeTruthy();
+
+    const mdxFile = new File(
+      [
+        [
+          '---',
+          'title: 深度学习矩阵微积分',
+          'author: Goodfellow',
+          '---',
+          '<Callout type="tip" title="雅可比矩阵">',
+          '链式法则在向量值函数下表现为雅可比矩阵乘积。',
+          '</Callout>',
+        ].join('\n'),
+      ],
+      'matrix-calculus.mdx',
+      { type: 'text/markdown' }
+    );
+
+    const epubBytes = zipSync({
+      mimetype: strToU8('application/epub+zip'),
+      'META-INF/container.xml': strToU8(
+        `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
+      ),
+      'content.opf': strToU8(
+        `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>傲慢与偏见</dc:title><dc:creator>简·奥斯丁</dc:creator></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`
+      ),
+      'c1.xhtml': strToU8(
+        `<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>第一章 班纳特庄园</h1><p>凡是有财产的单身汉，必定需要娶位太太，这已经成了一条举世公认的真理。</p></body></html>`
+      ),
+    });
+    const epubFile = new File([epubBytes.slice().buffer], 'pride-and-prejudice.epub', {
+      type: 'application/epub+zip',
+    });
+
+    const pdfBytes = strToU8('%PDF-1.7\n1 0 obj<< /Type /Catalog >>endobj\n%%EOF');
+    const pdfFile = new File([pdfBytes.slice().buffer], 'linear-algebra-notes.pdf', {
+      type: 'application/pdf',
+    });
+
+    const modalInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="book-import-file-input"]'
+    )!;
+    await act(async () => {
+      Object.defineProperty(modalInput, 'files', {
+        value: [mdxFile, epubFile, pdfFile],
+        configurable: true,
+      });
+      modalInput.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    // Wait for lazy pdfjs-dist module load + EPUB/PDF parsing to populate queue
+    for (let attempt = 0; attempt < 30; attempt++) {
+      if (document.body.querySelector('[data-testid="book-import-queue"]')) break;
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+    }
+
+    const queueEl = document.body.querySelector('[data-testid="book-import-queue"]')!;
+    expect(queueEl).toBeTruthy();
+    expect(queueEl.textContent).toContain('MDX');
+    expect(queueEl.textContent).toContain('EPUB');
+    expect(queueEl.textContent).toContain('PDF');
+    expect(queueEl.textContent).toContain('傲慢与偏见');
+
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="book-import-confirm-btn"]')!.click();
+      await new Promise((r) => setTimeout(r, 240));
+    });
+
+    // Review queue was NOT bloated because BookImportModal defaults to bookshelf-only import
+    const savedAfterImport = JSON.parse(window.localStorage.getItem('dmplan_database_v1')!);
+    expect(savedAfterImport.cards.length).toBe(cardsBeforeBookImport);
+
+    // 3. Switch to imported PDF in Classic Shelf -> verify Dual-Mode PDF Canvas <-> Reflow toggle alongside sticky notebook
+    const pdfDoc = savedAfterImport.documents.find((d: { format?: string }) => d.format === 'pdf')!;
+    expect(pdfDoc).toBeTruthy();
+    await act(async () => {
+      container
+        .querySelector<HTMLElement>(`[data-testid="reader-doc-item-${pdfDoc.id}"] button`)!
+        .click();
+    });
+    expect(container.querySelector('[data-testid="reader-pdf-mode-switcher"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="pdf-canvas-reader"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="reader-right-drawer"]')).toBeTruthy();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-pdf-mode-reflow"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="pdf-canvas-reader"]')).toBeNull();
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="reader-section-pane"]')!.hidden
+    ).toBe(false);
+
+    // 4. Enable 3D Bookshelf in Settings -> return to 精读工作台 -> verify full 3D Spine Gallery -> Two-Page Spread -> Reader -> Return!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="settings"]')!.click();
+    });
+    const shelfSwitch = container.querySelector<HTMLButtonElement>(
+      '[data-testid="setting-enable-3d-bookshelf"]'
+    )!;
+    expect(shelfSwitch).toBeTruthy();
+    expect(shelfSwitch.getAttribute('data-state')).toBe('unchecked');
+    await act(async () => {
+      shelfSwitch.click();
+    });
+    expect(shelfSwitch.getAttribute('data-state')).toBe('checked');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
+    });
+
+    // Full-stage 3D Spine Gallery is now active!
+    const gallery = container.querySelector('[data-testid="bookshelf-3d-gallery"]')!;
+    expect(gallery).toBeTruthy();
+    expect(container.querySelector('[data-testid="shelf-3d-center-cover"]')).toBeTruthy();
+
+    // Click an EPUB spine -> unfold Two-Page Spread (OPEN / 翻阅) -> Enter Dual-Column Reading!
+    const epubDoc = savedAfterImport.documents.find((d: { format?: string }) => d.format === 'epub')!;
+    const epubSpine = container.querySelector<HTMLButtonElement>(
+      `[data-testid="shelf-3d-spine-${epubDoc.id}"]`
+    );
+    if (epubSpine) {
+      await act(async () => {
+        epubSpine.click();
+      });
+    }
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-open-spread-btn"]')!.click();
+    });
+    const openSpread = container.querySelector('[data-testid="shelf-3d-open-spread"]')!;
+    expect(openSpread).toBeTruthy();
+    expect(openSpread.textContent).toContain('傲慢与偏见');
+    expect(openSpread.textContent).toContain('简·奥斯丁');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-enter-reader-btn"]')!.click();
+    });
+    // Now inside Dual-Column Reader with sticky right notebook and "返回 3D 书架" button!
+    expect(container.querySelector('[data-testid="bookshelf-3d-gallery"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="reader-section-pane"]')!.textContent
+    ).toContain('举世公认的真理');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-back-to-3d-shelf-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="bookshelf-3d-gallery"]')).toBeTruthy();
+
+    // One-click switch back to Classic Shelf syncs setting back to false
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-switch-classic-btn"]')!.click();
+      await new Promise((r) => setTimeout(r, 220));
+    });
+    expect(container.querySelector('[data-testid="bookshelf-3d-gallery"]')).toBeNull();
+    expect(
+      JSON.parse(window.localStorage.getItem('dmplan_database_v1')!).settings.enable3DBookshelf
+    ).toBe(false);
   });
 });

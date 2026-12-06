@@ -21,7 +21,7 @@ const (
 	tempSuffix     = ".tmp"
 	backupsDirName = "backups"
 	mediaDirName   = "media"
-	maxMediaBytes  = 20 * 1024 * 1024
+	maxMediaBytes  = 150 * 1024 * 1024
 )
 
 // Config configures a Store instance.
@@ -126,6 +126,8 @@ func NormalizeMediaExt(extOrMime string) (ext string, mimeType string, ok bool) 
 		return ".bmp", "image/bmp", true
 	case ".avif", "avif", "image/avif":
 		return ".avif", "image/avif", true
+	case ".pdf", "pdf", "application/pdf":
+		return ".pdf", "application/pdf", true
 	default:
 		return "", "", false
 	}
