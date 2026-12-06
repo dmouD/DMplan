@@ -20,6 +20,8 @@ import {
   AppSettings,
   Deck,
   DMplanDatabase,
+  HighlightColor,
+  PassageHighlight,
   PlanTask,
   PlatformInfo,
   Rating,
@@ -52,7 +54,9 @@ import {
 import {
   exportDeckToMarkdown,
   exportDeckToTSV,
+  exportDocumentNotesToMarkdown,
   PlannedBatchImportResult,
+  resolveLinkedSectionForCard,
   validateImportedDatabase,
 } from './core/importer';
 import { exportAllMediaBundle, importMediaBundle } from './core/mediaStorage';
@@ -1328,10 +1332,16 @@ export const App: React.FC = () => {
                 deckId,
                 quote,
                 note,
+                color = 'emerald',
+                prefix,
+                suffix,
                 makeCloze,
               }) => {
                 const now = new Date();
-                const hlId = `hl_${Date.now().toString(36)}`;
+                const nowIso = now.toISOString();
+                const hlId = `hl_${Date.now().toString(36)}_${Math.random()
+                  .toString(36)
+                  .slice(2, 6)}`;
                 let createdCard: StudyCard | null = null;
                 if (makeCloze) {
                   createdCard = {
@@ -1343,8 +1353,9 @@ export const App: React.FC = () => {
                     back: note || '源自长文精读工作台重点摘录',
                     tags: ['精读摘录'],
                     sourceDocId: docId,
-                    createdAt: now.toISOString(),
-                    updatedAt: now.toISOString(),
+                    sourceSectionId: sectionId,
+                    createdAt: nowIso,
+                    updatedAt: nowIso,
                     fsrs: createInitialFSRSState(now),
                   };
                 }
@@ -1357,6 +1368,7 @@ export const App: React.FC = () => {
                           d.id === docId
                             ? {
                                 ...d,
+                                updatedAt: nowIso,
                                 sections: d.sections.map((s) =>
                                   s.id === sectionId
                                     ? {
@@ -1366,9 +1378,14 @@ export const App: React.FC = () => {
                                           {
                                             id: hlId,
                                             quote,
-                                            note,
-                                            color: 'emerald',
+                                            note: note || undefined,
+                                            color: color as HighlightColor,
+                                            prefix,
+                                            suffix,
+                                            sectionId,
                                             createdCardId: createdCard?.id,
+                                            createdAt: nowIso,
+                                            updatedAt: nowIso,
                                           },
                                         ],
                                       }
@@ -1381,9 +1398,125 @@ export const App: React.FC = () => {
                     : prev
                 );
                 showToast(
-                  makeCloze ? '已保存批注并生成复习挖空卡！' : '已保存重点批注'
+                  makeCloze ? '已保存划线并同步生成复习挖空卡！' : '已保存正文划线批注'
                 );
               }}
+              onUpdateHighlight={({ docId, sectionId, highlightId, patch }) => {
+                const nowIso = new Date().toISOString();
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        documents: prev.documents.map((d) =>
+                          d.id === docId
+                            ? {
+                                ...d,
+                                updatedAt: nowIso,
+                                sections: d.sections.map((s) =>
+                                  s.id === sectionId
+                                    ? {
+                                        ...s,
+                                        highlights: s.highlights.map((h) =>
+                                          h.id === highlightId
+                                            ? { ...h, ...patch, updatedAt: nowIso }
+                                            : h
+                                        ),
+                                      }
+                                    : s
+                                ),
+                              }
+                            : d
+                        ),
+                      }
+                    : prev
+                );
+              }}
+              onDeleteHighlight={({ docId, sectionId, highlightId }) => {
+                const nowIso = new Date().toISOString();
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        documents: prev.documents.map((d) =>
+                          d.id === docId
+                            ? {
+                                ...d,
+                                updatedAt: nowIso,
+                                sections: d.sections.map((s) =>
+                                  s.id === sectionId
+                                    ? {
+                                        ...s,
+                                        highlights: s.highlights.filter(
+                                          (h) => h.id !== highlightId
+                                        ),
+                                      }
+                                    : s
+                                ),
+                              }
+                            : d
+                        ),
+                      }
+                    : prev
+                );
+                showToast('已移除划线批注');
+              }}
+              onUpdateSectionNote={(docId, sectionId, nextNote) => {
+                const nowIso = new Date().toISOString();
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        documents: prev.documents.map((d) =>
+                          d.id === docId
+                            ? {
+                                ...d,
+                                updatedAt: nowIso,
+                                sections: d.sections.map((s) =>
+                                  s.id === sectionId
+                                    ? {
+                                        ...s,
+                                        note: nextNote,
+                                        noteUpdatedAt: nowIso,
+                                      }
+                                    : s
+                                ),
+                              }
+                            : d
+                        ),
+                      }
+                    : prev
+                );
+              }}
+              onUpdateDocNote={(docId, nextDocNote) => {
+                const nowIso = new Date().toISOString();
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        documents: prev.documents.map((d) =>
+                          d.id === docId
+                            ? {
+                                ...d,
+                                docNote: nextDocNote,
+                                docNoteUpdatedAt: nowIso,
+                                updatedAt: nowIso,
+                              }
+                            : d
+                        ),
+                      }
+                    : prev
+                );
+              }}
+              onExportDocNotes={(docSnapshot) => {
+                const safeTitle =
+                  docSnapshot.title.replace(/[\\/:*?"<>|]/g, '_').trim() || '精读笔记';
+                void handleExportText(
+                  `${safeTitle}-精读笔记.md`,
+                  exportDocumentNotesToMarkdown(docSnapshot, new Date()),
+                  'md'
+                );
+              }}
+              onNotifyError={showToast}
               onDeleteDocument={(docId) =>
                 setDb((prev) =>
                   prev
@@ -1981,6 +2114,224 @@ export const App: React.FC = () => {
             showToast('已将该卡片标记为熟知掌握');
           }}
           onQuickExtractCard={handleQuickExtractFromSelection}
+          onAddPassageHighlight={({
+            card,
+            quote,
+            color,
+            note,
+            prefix,
+            suffix,
+            makeCloze,
+          }) => {
+            const now = new Date();
+            const nowIso = now.toISOString();
+            const hlId = `hl_${Date.now().toString(36)}_${Math.random()
+              .toString(36)
+              .slice(2, 6)}`;
+            let createdCard: StudyCard | null = null;
+            if (makeCloze) {
+              createdCard = {
+                id: `card_${Date.now().toString(36)}`,
+                deckId: card.deckId,
+                cardType: 'cloze',
+                title: `精读摘录 · ${quote.slice(0, 22)}`,
+                front: `{{c1::${quote}::核心要点}}`,
+                back: note || `源自长文精读：${card.title || activeSession.deckTitle}`,
+                tags: ['精读摘录'],
+                sourceDocId: card.sourceDocId,
+                sourceSectionId: card.sourceSectionId,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+                fsrs: createInitialFSRSState(now),
+              };
+            }
+            const newHl: PassageHighlight = {
+              id: hlId,
+              quote,
+              note: note || undefined,
+              color,
+              prefix,
+              suffix,
+              createdCardId: createdCard?.id,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            };
+
+            setDb((prev) => {
+              if (!prev) return prev;
+              const linked = resolveLinkedSectionForCard(prev, card);
+              const nextCards = createdCard ? [createdCard, ...prev.cards] : prev.cards;
+              if (linked) {
+                return {
+                  ...prev,
+                  cards: nextCards,
+                  documents: prev.documents.map((d) =>
+                    d.id === linked.doc.id
+                      ? {
+                          ...d,
+                          updatedAt: nowIso,
+                          sections: d.sections.map((s) =>
+                            s.id === linked.section.id
+                              ? {
+                                  ...s,
+                                  highlights: [
+                                    ...s.highlights,
+                                    { ...newHl, sectionId: s.id },
+                                  ],
+                                }
+                              : s
+                          ),
+                        }
+                      : d
+                  ),
+                };
+              }
+              return {
+                ...prev,
+                cards: nextCards.map((c) =>
+                  c.id === card.id
+                    ? {
+                        ...c,
+                        highlights: [...(c.highlights || []), newHl],
+                        updatedAt: nowIso,
+                      }
+                    : c
+                ),
+              };
+            });
+            showToast(
+              makeCloze
+                ? '已保存划线并同步生成复习挖空卡！'
+                : '已保存划线批注（已同步至精读工作台）'
+            );
+          }}
+          onUpdatePassageHighlight={({ card, highlightId, patch }) => {
+            const nowIso = new Date().toISOString();
+            setDb((prev) => {
+              if (!prev) return prev;
+              const linked = resolveLinkedSectionForCard(prev, card);
+              if (linked) {
+                return {
+                  ...prev,
+                  documents: prev.documents.map((d) =>
+                    d.id === linked.doc.id
+                      ? {
+                          ...d,
+                          updatedAt: nowIso,
+                          sections: d.sections.map((s) =>
+                            s.id === linked.section.id
+                              ? {
+                                  ...s,
+                                  highlights: s.highlights.map((h) =>
+                                    h.id === highlightId
+                                      ? { ...h, ...patch, updatedAt: nowIso }
+                                      : h
+                                  ),
+                                }
+                              : s
+                          ),
+                        }
+                      : d
+                  ),
+                };
+              }
+              return {
+                ...prev,
+                cards: prev.cards.map((c) =>
+                  c.id === card.id
+                    ? {
+                        ...c,
+                        highlights: (c.highlights || []).map((h) =>
+                          h.id === highlightId
+                            ? { ...h, ...patch, updatedAt: nowIso }
+                            : h
+                        ),
+                        updatedAt: nowIso,
+                      }
+                    : c
+                ),
+              };
+            });
+          }}
+          onDeletePassageHighlight={({ card, highlightId }) => {
+            const nowIso = new Date().toISOString();
+            setDb((prev) => {
+              if (!prev) return prev;
+              const linked = resolveLinkedSectionForCard(prev, card);
+              if (linked) {
+                return {
+                  ...prev,
+                  documents: prev.documents.map((d) =>
+                    d.id === linked.doc.id
+                      ? {
+                          ...d,
+                          updatedAt: nowIso,
+                          sections: d.sections.map((s) =>
+                            s.id === linked.section.id
+                              ? {
+                                  ...s,
+                                  highlights: s.highlights.filter(
+                                    (h) => h.id !== highlightId
+                                  ),
+                                }
+                              : s
+                          ),
+                        }
+                      : d
+                  ),
+                };
+              }
+              return {
+                ...prev,
+                cards: prev.cards.map((c) =>
+                  c.id === card.id
+                    ? {
+                        ...c,
+                        highlights: (c.highlights || []).filter(
+                          (h) => h.id !== highlightId
+                        ),
+                        updatedAt: nowIso,
+                      }
+                    : c
+                ),
+              };
+            });
+            showToast('已移除划线批注');
+          }}
+          onUpdatePassageNote={({ card, note }) => {
+            const nowIso = new Date().toISOString();
+            setDb((prev) => {
+              if (!prev) return prev;
+              const linked = resolveLinkedSectionForCard(prev, card);
+              if (linked) {
+                return {
+                  ...prev,
+                  documents: prev.documents.map((d) =>
+                    d.id === linked.doc.id
+                      ? {
+                          ...d,
+                          updatedAt: nowIso,
+                          sections: d.sections.map((s) =>
+                            s.id === linked.section.id
+                              ? { ...s, note, noteUpdatedAt: nowIso }
+                              : s
+                          ),
+                        }
+                      : d
+                  ),
+                };
+              }
+              return {
+                ...prev,
+                cards: prev.cards.map((c) =>
+                  c.id === card.id
+                    ? { ...c, passageNote: note, updatedAt: nowIso }
+                    : c
+                ),
+              };
+            });
+          }}
+          onNotifyError={showToast}
           onRecordFocusMinutes={(mins) => {
             const now = new Date();
             setDb((prev) =>

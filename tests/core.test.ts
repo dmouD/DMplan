@@ -18,12 +18,18 @@ import {
 import { extractClozeItems, renderRichMarkdown } from '../src/core/markdown';
 import {
   exportDeckToTSV,
+  exportDocumentNotesToMarkdown,
   parseDelimitedCards,
   parseMarkdownToStudyPack,
   planHierarchicalImport,
+  resolveLinkedSectionForCard,
   splitDeckPath,
   validateImportedDatabase,
 } from '../src/core/importer';
+import {
+  applyPassageHighlights,
+  unwrapExistingHighlights,
+} from '../src/core/domHighlighter';
 import {
   buildDeckTree,
   buildStudyQueue,
@@ -945,5 +951,94 @@ deck: 操作系统 / 第2章 进程与线程
         computeDeckStats(db, sampleId, now)
       );
     }
+  });
+
+  it('applies non-invasive 4-color DOM highlights with prefix/suffix disambiguation, preserves KaTeX, and exports structured .md study notes', () => {
+    const now = new Date('2026-12-06T14:00:00Z');
+    const pack = parseMarkdownToStudyPack({
+      markdown: [
+        '# 强化学习笔记测试',
+        '',
+        '## 1.1 状态转移与无后效性',
+        '',
+        '第一处关键状态：当前状态决定了未来演化。中间段落包含公式 $\\gamma \\in [0, 1)$ 保持收敛。第二处关键状态：历史轨迹不再提供额外信息。',
+      ].join('\n'),
+      deckId: 'd_rl',
+      now,
+    });
+
+    const sec = pack.document.sections[0];
+    const passageCard = pack.generatedCards.find((c) => c.cardType === 'passage')!;
+    expect(passageCard.sourceDocId).toBe(pack.document.id);
+    expect(passageCard.sourceSectionId).toBe(sec.id);
+
+    // Also verify legacy fallback when sourceSectionId is absent
+    const legacyCard = { ...passageCard, sourceSectionId: undefined };
+    const resolved = resolveLinkedSectionForCard(
+      { documents: [pack.document] },
+      legacyCard
+    );
+    expect(resolved?.section.id).toBe(sec.id);
+
+    // Render HTML and apply two highlights targeting the SECOND occurrence of "关键状态" + spanning inline KaTeX
+    const { html } = renderRichMarkdown(`## ${sec.heading}\n\n${sec.content}`, {
+      revealAllCloze: true,
+    });
+    const host = document.createElement('div');
+    host.innerHTML = html;
+    const originalCleanHtml = host.innerHTML;
+
+    applyPassageHighlights(host, [
+      {
+        id: 'hl_second',
+        quote: '关键状态：历史轨迹',
+        prefix: '第二处',
+        suffix: '不再提供',
+        color: 'amber',
+        note: '注意与第一处区分：$P(S_{t+1}|S_t)$',
+      },
+      {
+        id: 'hl_math',
+        quote: '包含公式',
+        color: 'sky',
+      },
+    ]);
+
+    const marks = host.querySelectorAll('mark[data-hl-id]');
+    expect(marks.length).toBe(2);
+    const amberMark = host.querySelector('mark[data-hl-id="hl_second"]')!;
+    expect(amberMark.getAttribute('data-hl-color')).toBe('amber');
+    expect(amberMark.textContent).toBe('关键状态：历史轨迹');
+    expect(host.querySelector('.dmplan-hl-note-dot')?.getAttribute('data-hl-id')).toBe(
+      'hl_second'
+    );
+    // KaTeX structure remains intact
+    expect(host.querySelector('.katex')).toBeTruthy();
+
+    // Unwrapping restores exact original DOM structure
+    unwrapExistingHighlights(host);
+    expect(host.querySelectorAll('mark[data-hl-id]').length).toBe(0);
+    expect(host.innerHTML).toBe(originalCleanHtml);
+
+    // Export whole-book + section notes + highlights to Markdown
+    pack.document.docNote = '全书脉络：从 MDP 到贝尔曼不动点。';
+    sec.note = '随章推导：$V^\\pi(s) = \\mathbb{E}[G_t | S_t = s]$';
+    sec.highlights = [
+      {
+        id: 'hl_second',
+        quote: '关键状态：历史轨迹',
+        color: 'rose',
+        note: '无后效性核心判据',
+      },
+    ];
+    const exportedMd = exportDocumentNotesToMarkdown(pack.document, now);
+    expect(exportedMd).toContain('# 《强化学习笔记测试》精读笔记');
+    expect(exportedMd).toContain('## 全书总结与核心脉络');
+    expect(exportedMd).toContain('全书脉络：从 MDP 到贝尔曼不动点。');
+    expect(exportedMd).toContain('### 随章推导笔记');
+    expect(exportedMd).toContain('V^\\pi(s)');
+    expect(exportedMd).toContain('🔴 易错');
+    expect(exportedMd).toContain('> 关键状态：历史轨迹');
+    expect(exportedMd).toContain('**想法**：无后效性核心判据');
   });
 });

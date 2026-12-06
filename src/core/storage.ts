@@ -199,11 +199,16 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
     : [];
   const validFolderIds = new Set(rawFolders.map((f) => f.id));
   const rawDocs = Array.isArray(db.documents) ? db.documents || [] : [];
-  const normalizedDocs = rawDocs.map((doc) =>
-    doc.folderId && !validFolderIds.has(doc.folderId)
-      ? { ...doc, folderId: null }
-      : doc
-  );
+  const normalizedDocs = rawDocs.map((doc) => ({
+    ...doc,
+    folderId: doc.folderId && !validFolderIds.has(doc.folderId) ? null : doc.folderId,
+    sections: Array.isArray(doc.sections)
+      ? doc.sections.map((sec) => ({
+          ...sec,
+          highlights: Array.isArray(sec.highlights) ? sec.highlights : [],
+        }))
+      : [],
+  }));
 
   return {
     schemaVersion:

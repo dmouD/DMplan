@@ -37,12 +37,19 @@ export interface OcclusionMask {
   label: string;          // Answer text / hint inside mask
 }
 
+export type HighlightColor = 'emerald' | 'amber' | 'sky' | 'rose';
+
 export interface PassageHighlight {
   id: string;
   quote: string;
   note?: string;
-  color: 'emerald' | 'amber' | 'sky' | 'rose';
+  color: HighlightColor;
+  prefix?: string;          // Preceding plain-text context for exact DOM disambiguation
+  suffix?: string;          // Following plain-text context for exact DOM disambiguation
+  sectionId?: string;       // Section association when created in whole-doc mode
   createdCardId?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface StudyCard {
@@ -56,11 +63,13 @@ export interface StudyCard {
   options?: ChoiceOption[];         // For 'choice' cards
   imageDataUrl?: string;            // For 'occlusion' cards (SVG/PNG data URL)
   masks?: OcclusionMask[];          // For 'occlusion' cards
-  highlights?: PassageHighlight[];  // For 'passage' cards
+  highlights?: PassageHighlight[];  // For standalone 'passage' cards
+  passageNote?: string;             // Free-form Markdown note for standalone 'passage' cards
   checkpoints?: string[];           // Self-check bullet points for long-form passages
   tags: string[];
   starred?: boolean;
   sourceDocId?: string;
+  sourceSectionId?: string;
   createdAt: string;
   updatedAt: string;
   fsrs: FSRSCardState;
@@ -87,6 +96,8 @@ export interface ReadingSection {
   content: string;
   completed: boolean;
   highlights: PassageHighlight[];
+  note?: string;
+  noteUpdatedAt?: string;
 }
 
 export interface ReaderFolder {
@@ -104,6 +115,8 @@ export interface ReadingDocument {
   markdown: string;
   sections: ReadingSection[];
   lastSectionId: string | null;
+  docNote?: string;
+  docNoteUpdatedAt?: string;
   createdAt: string;
   updatedAt: string;
 }

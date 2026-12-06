@@ -1,11 +1,12 @@
 import {
   Deck,
   DMplanDatabase,
+  HighlightColor,
   ReadingDocument,
   ReadingSection,
   StudyCard,
 } from '../types/models';
-import { createInitialFSRSState } from './fsrs';
+import { createInitialFSRSState, toLocalDateKey } from './fsrs';
 import { migrateDatabaseIfNeeded } from './storage';
 
 const IMPORT_DECK_COLORS = ['#14B886', '#3B82F6', '#8B5CF6', '#F59E0B', '#F43F5E'];
@@ -270,6 +271,7 @@ export function parseMarkdownToStudyPack(params: {
         back: `源自精读文档《${docTitle}》章节「${sec.heading}」`,
         tags: ['Markdown导入', '挖空'],
         sourceDocId: docId,
+        sourceSectionId: sec.id,
         createdAt: nowIso,
         updatedAt: nowIso,
         fsrs: createInitialFSRSState(now),
@@ -306,6 +308,7 @@ export function parseMarkdownToStudyPack(params: {
         checkpoints,
         tags: ['长文精读', docTitle.slice(0, 14)],
         sourceDocId: docId,
+        sourceSectionId: sec.id,
         createdAt: nowIso,
         updatedAt: nowIso,
         fsrs: createInitialFSRSState(now),
@@ -330,6 +333,7 @@ export function parseMarkdownToStudyPack(params: {
           back: `所属章节：**${docTitle} → ${sec.heading}**`,
           tags: ['概念提取', docTitle.slice(0, 14)],
           sourceDocId: docId,
+          sourceSectionId: sec.id,
           createdAt: nowIso,
           updatedAt: nowIso,
           fsrs: createInitialFSRSState(now),
@@ -840,6 +844,141 @@ export function exportDeckToMarkdown(deck: Deck, cards: StudyCard[]): string {
     }
   });
   return out.join('\n');
+}
+
+const HIGHLIGHT_EXPORT_LABELS: Record<HighlightColor, string> = {
+  emerald: '🟢 重点',
+  amber: '🟡 思考',
+  sky: '🔵 概念',
+  rose: '🔴 易错',
+};
+
+/**
+ * Resolve the linked ReadingDocument + ReadingSection for a `passage` (or imported) StudyCard,
+ * seamlessly supporting both explicit `sourceSectionId` and legacy pre-v1.0.8 imported cards.
+ */
+export function resolveLinkedSectionForCard(
+  db: Pick<DMplanDatabase, 'documents'>,
+  card: StudyCard | null | undefined
+): { doc: ReadingDocument; section: ReadingSection } | null {
+  if (!card?.sourceDocId) return null;
+  const doc = db.documents.find((d) => d.id === card.sourceDocId);
+  if (!doc || doc.sections.length === 0) return null;
+
+  if (card.sourceSectionId) {
+    const exact = doc.sections.find((s) => s.id === card.sourceSectionId);
+    if (exact) return { doc, section: exact };
+  }
+
+  const cardTitle = (card.title || '').trim();
+  const byTitle = doc.sections.find(
+    (s) =>
+      cardTitle === `${doc.title} · ${s.heading}` ||
+      cardTitle === s.heading ||
+      cardTitle.endsWith(`· ${s.heading}`)
+  );
+  if (byTitle) return { doc, section: byTitle };
+
+  const trimmedFront = card.front.trim();
+  const byFrontHeading = doc.sections.find(
+    (s) =>
+      trimmedFront.startsWith(`## ${s.heading}\n`) ||
+      trimmedFront.startsWith(`### ${s.heading}\n`) ||
+      trimmedFront.startsWith(`# ${s.heading}\n`)
+  );
+  if (byFrontHeading) return { doc, section: byFrontHeading };
+
+  if (doc.sections.length === 1) {
+    return { doc, section: doc.sections[0] };
+  }
+  return null;
+}
+
+/**
+ * Export a single ReadingDocument's whole-book summary note, per-section Markdown notes,
+ * and multi-color passage highlights/annotations into a clean standalone `.md` file.
+ */
+export function exportDocumentNotesToMarkdown(
+  doc: ReadingDocument,
+  now: Date = new Date()
+): string {
+  const dateStr = toLocalDateKey(now);
+  const sectionNoteCount = doc.sections.filter((s) => Boolean(s.note?.trim())).length;
+  const totalHighlights = doc.sections.reduce(
+    (sum, s) => sum + (s.highlights?.length || 0),
+    0
+  );
+  const hasDocNote = Boolean(doc.docNote?.trim());
+
+  const out: string[] = [
+    `# 《${doc.title}》精读笔记`,
+    '',
+    `> 导出日期：${dateStr} · 全书总结：${hasDocNote ? '已记录' : '无'} · 章节笔记：${sectionNoteCount} 篇 · 划线批注：${totalHighlights} 条`,
+    '',
+  ];
+
+  if (hasDocNote) {
+    out.push('## 全书总结与核心脉络');
+    out.push('');
+    out.push(doc.docNote!.trim());
+    out.push('');
+    out.push('---');
+    out.push('');
+  }
+
+  let wroteAnySection = false;
+  for (const sec of doc.sections) {
+    const secNote = sec.note?.trim() || '';
+    const highlights = sec.highlights || [];
+    if (!secNote && highlights.length === 0) continue;
+
+    wroteAnySection = true;
+    out.push(`## ${sec.heading}`);
+    out.push('');
+
+    if (secNote) {
+      out.push('### 随章推导笔记');
+      out.push('');
+      out.push(secNote);
+      out.push('');
+    }
+
+    if (highlights.length > 0) {
+      out.push('### 重点划线与批注');
+      out.push('');
+      for (const hl of highlights) {
+        const badge = HIGHLIGHT_EXPORT_LABELS[hl.color] || '🟢 摘录';
+        const quotedLines = hl.quote
+          .trim()
+          .split(/\r?\n/)
+          .map((line) => `> ${line}`)
+          .join('\n');
+        out.push(`- **${badge}**`);
+        out.push(
+          quotedLines
+            .split('\n')
+            .map((l) => `  ${l}`)
+            .join('\n')
+        );
+        if (hl.note?.trim()) {
+          const noteIndented = hl.note
+            .trim()
+            .split(/\r?\n/)
+            .map((line, i) => (i === 0 ? `  - **想法**：${line}` : `    ${line}`))
+            .join('\n');
+          out.push(noteIndented);
+        }
+        out.push('');
+      }
+    }
+  }
+
+  if (!hasDocNote && !wroteAnySection) {
+    out.push('> 当前文档暂未记录随章笔记或划线批注。');
+    out.push('');
+  }
+
+  return out.join('\n').trimEnd() + '\n';
 }
 
 export function validateImportedDatabase(raw: unknown): DMplanDatabase | null {

@@ -3274,4 +3274,212 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(rootToggleBtn.getAttribute('aria-expanded')).toBe('true');
     expect(rootChildrenWrap.getAttribute('data-expanded')).toBe('true');
   });
+
+  it('supports 4-color floating passage highlights, Split-View Markdown notebook, .md note export, and spoiler-safe bidirectional sync with StudySessionModal', async () => {
+    const now = new Date('2026-12-06T10:00:00Z');
+    const pack = parseMarkdownToStudyPack({
+      markdown: [
+        '# 马尔可夫精读专刊',
+        '',
+        '## 1.1 状态价值与贝尔曼递推',
+        '',
+        '贝尔曼方程揭示了当前状态价值与后继状态期望价值之间的自洽关系，是动态规划与时序差分算法的共同基石。',
+      ].join('\n'),
+      deckId: 'd_mdp',
+      now,
+    });
+
+    const db = createEmptyDatabase();
+    db.decks.push({
+      id: 'd_mdp',
+      name: '强化学习精读组',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 20,
+      dailyReviewLimit: 120,
+      desiredRetention: 0.9,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+    db.documents.push(pack.document);
+    db.cards.push(...pack.generatedCards);
+
+    let exportedPayload: { defaultName: string; content: string } | null = null;
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.0.7',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => JSON.stringify(db)),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async (opts) => {
+        exportedPayload = { defaultName: opts.defaultName, content: opts.content };
+        return { canceled: false, filePath: `C:\\DMplan\\${opts.defaultName}` };
+      }),
+      importFile: vi.fn(async () => ({ canceled: true, files: [] })),
+    };
+
+    await act(async () => {
+      root.render(<App />);
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    // 1. Enter 精读工作台
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
+    });
+
+    // Simulate selecting "当前状态价值与后继状态期望价值" inside reader-section-pane
+    const sectionPane = container.querySelector<HTMLElement>('[data-testid="reader-section-pane"]')!;
+    const pNode = Array.from(sectionPane.querySelectorAll('p')).find((p) =>
+      p.textContent?.includes('当前状态价值与后继状态期望价值')
+    )!;
+    expect(pNode).toBeTruthy();
+    const textNode = pNode.firstChild as Text;
+    const startIdx = textNode.nodeValue!.indexOf('当前状态价值与后继状态期望价值');
+    const endIdx = startIdx + '当前状态价值与后继状态期望价值'.length;
+
+    const selRange = document.createRange();
+    selRange.setStart(textNode, startIdx);
+    selRange.setEnd(textNode, endIdx);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(selRange);
+
+    await act(async () => {
+      sectionPane.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+
+    // Floating toolbar pops up -> open note composer, pick amber color, write thought & save
+    const floatingBar = document.body.querySelector('[data-testid="passage-selection-toolbar"]')!;
+    expect(floatingBar).toBeTruthy();
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="hl-open-note-btn"]')!.click();
+    });
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="hl-color-btn-amber"]')!.click();
+    });
+    const hlNoteTextarea = document.body.querySelector<HTMLTextAreaElement>(
+      '[data-testid="hl-note-textarea"]'
+    )!;
+    const textareaSetter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value'
+    )?.set;
+    await act(async () => {
+      textareaSetter?.call(hlNoteTextarea, '自洽递推是 DP 与 TD 的共同灵魂');
+      hlNoteTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="hl-save-note-btn"]')!.click();
+    });
+
+    // Verify persistent <mark data-hl-color="amber"> + note dot painted in article!
+    const paintedMark = sectionPane.querySelector<HTMLElement>('mark[data-hl-id]')!;
+    expect(paintedMark).toBeTruthy();
+    expect(paintedMark.getAttribute('data-hl-color')).toBe('amber');
+    expect(sectionPane.querySelector('.dmplan-hl-note-dot')).toBeTruthy();
+
+    // Click painted <mark> -> opens ActiveHighlightPopover -> switch color to 'rose'
+    sel.removeAllRanges();
+    await act(async () => {
+      paintedMark.click();
+    });
+    expect(document.body.querySelector('[data-testid="passage-highlight-popover"]')).toBeTruthy();
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="hl-pop-color-rose"]')!.click();
+    });
+    expect(
+      sectionPane.querySelector<HTMLElement>('mark[data-hl-id]')!.getAttribute('data-hl-color')
+    ).toBe('rose');
+
+    // 2. Toggle Split-View notebook ("分屏记笔记"), write section note & export .md study notes
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-split-note-btn"]')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="reader-studio-grid"]')?.getAttribute('data-split-mode')
+    ).toBe('true');
+
+    const secNoteBox = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="reader-section-note-textarea"]'
+    )!;
+    await act(async () => {
+      textareaSetter?.call(secNoteBox, '核心矩阵形式：$V^\\pi = (I - \\gamma P^\\pi)^{-1} R^\\pi$');
+      secNoteBox.dispatchEvent(new Event('input', { bubbles: true }));
+      secNoteBox.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+    });
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-export-notes-btn"]')!.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(exportedPayload).not.toBeNull();
+    expect(exportedPayload!.defaultName).toContain('马尔可夫精读专刊-精读笔记.md');
+    expect(exportedPayload!.content).toContain('核心矩阵形式');
+    expect(exportedPayload!.content).toContain('🔴 易错');
+    expect(exportedPayload!.content).toContain('自洽递推是 DP 与 TD 的共同灵魂');
+
+    // 3. Enter 长文精读复习专场 -> verify shared highlight + spoiler-safe folded note before reveal, then edit & sync back!
+    const startPassageBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('进入精读复习专场')
+    )!;
+    await act(async () => {
+      startPassageBtn.click();
+    });
+
+    // Before reveal: spoiler guard folds the note, while highlight <mark> is painted in session prose
+    expect(container.querySelector('[data-testid="session-note-spoiler-guard"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="session-note-revealed-body"]')).toBeNull();
+    expect(container.querySelector('mark[data-hl-color="rose"]')).toBeTruthy();
+
+    // Reveal answer -> automatically unfolds synced section note!
+    const revealBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('显示答案与解析')
+    )!;
+    await act(async () => {
+      revealBtn.click();
+    });
+    const revealedNoteBody = container.querySelector(
+      '[data-testid="session-note-revealed-body"]'
+    )!;
+    expect(revealedNoteBody).toBeTruthy();
+    expect(revealedNoteBody.textContent).toContain('核心矩阵形式');
+
+    // Edit note inside StudySessionModal -> verify real-time sync back to ReaderStudio!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="session-edit-note-btn"]')!.click();
+    });
+    const sessionNoteTextarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="session-passage-note-textarea"]'
+    )!;
+    await act(async () => {
+      textareaSetter?.call(
+        sessionNoteTextarea,
+        '核心矩阵形式：$V^\\pi = (I - \\gamma P^\\pi)^{-1} R^\\pi$\n\n复习补充：算子压缩系数为 $\\gamma$。'
+      );
+      sessionNoteTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+      sessionNoteTextarea.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+    });
+
+    // Exit StudySessionModal and check ReaderStudio note textarea reflects the session edit!
+    const exitBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('退出')
+    )!;
+    await act(async () => {
+      exitBtn.click();
+      await new Promise((r) => setTimeout(r, 240));
+    });
+    const updatedReaderNote = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="reader-section-note-textarea"]'
+    )!;
+    expect(updatedReaderNote.value).toContain('复习补充：算子压缩系数为');
+  });
 });

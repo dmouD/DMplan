@@ -1050,6 +1050,119 @@ html.theme-switching *::after {
   padding: 5px 8px;
 }
 
+/* ---------- Persistent 4-color passage highlights & note badges ---------- */
+.dmplan-hl {
+  color: inherit;
+  border-radius: 4px;
+  padding: 1px 2px;
+  margin: 0 -1px;
+  cursor: pointer;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: background-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.dmplan-hl-emerald {
+  background-color: rgba(16, 185, 129, 0.22);
+  border-bottom: 2px solid rgba(16, 185, 129, 0.58);
+}
+.dmplan-hl-emerald:hover {
+  background-color: rgba(16, 185, 129, 0.32);
+}
+
+.dmplan-hl-amber {
+  background-color: rgba(245, 158, 11, 0.24);
+  border-bottom: 2px solid rgba(245, 158, 11, 0.65);
+}
+.dmplan-hl-amber:hover {
+  background-color: rgba(245, 158, 11, 0.35);
+}
+
+.dmplan-hl-sky {
+  background-color: rgba(14, 165, 233, 0.2);
+  border-bottom: 2px solid rgba(14, 165, 233, 0.6);
+}
+.dmplan-hl-sky:hover {
+  background-color: rgba(14, 165, 233, 0.32);
+}
+
+.dmplan-hl-rose {
+  background-color: rgba(244, 63, 94, 0.19);
+  border-bottom: 2px solid rgba(244, 63, 94, 0.58);
+}
+.dmplan-hl-rose:hover {
+  background-color: rgba(244, 63, 94, 0.3);
+}
+
+[data-theme='dark'] .dmplan-hl-emerald {
+  background-color: rgba(16, 185, 129, 0.26);
+}
+[data-theme='dark'] .dmplan-hl-amber {
+  background-color: rgba(245, 158, 11, 0.27);
+}
+[data-theme='dark'] .dmplan-hl-sky {
+  background-color: rgba(14, 165, 233, 0.27);
+}
+[data-theme='dark'] .dmplan-hl-rose {
+  background-color: rgba(244, 63, 94, 0.26);
+}
+
+.dmplan-hl.has-note {
+  border-bottom-style: dashed;
+}
+
+.dmplan-hl-note-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: super;
+  margin-left: 2px;
+  margin-right: 2px;
+  padding: 0 4px;
+  height: 15px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  color: #ffffff;
+  transition: transform 0.15s ease;
+}
+
+.dmplan-hl-note-dot:hover {
+  transform: scale(1.14);
+}
+
+.dmplan-hl-dot-emerald {
+  background-color: #10b981;
+}
+.dmplan-hl-dot-amber {
+  background-color: #f59e0b;
+}
+.dmplan-hl-dot-sky {
+  background-color: #0ea5e9;
+}
+.dmplan-hl-dot-rose {
+  background-color: #f43f5e;
+}
+
+@keyframes hl-locate-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(20, 184, 134, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(20, 184, 134, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(20, 184, 134, 0);
+  }
+}
+
+.dmplan-hl-pulse {
+  animation: hl-locate-pulse 0.65s ease-out 2;
+}
+
 /* ---------- Respect reduced-motion preference ---------- */
 @media (prefers-reduced-motion: reduce) {
   *,

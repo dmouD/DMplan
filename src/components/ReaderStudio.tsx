@@ -7,7 +7,10 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Circle,
+  Columns2,
+  Download,
   FilePlus2,
+  FileText,
   Folder,
   FolderInput,
   FolderOpen,
@@ -15,6 +18,7 @@ import {
   FolderSync,
   Highlighter,
   ListTree,
+  PanelLeftOpen,
   Pencil,
   Play,
   Search,
@@ -24,12 +28,27 @@ import {
 } from 'lucide-react';
 import {
   DMplanDatabase,
+  HighlightColor,
+  PassageHighlight,
   ReaderFolder,
   ReadingDocument,
+  ReadingSection,
   StudySessionMode,
 } from '../types/models';
+import { exportDocumentNotesToMarkdown } from '../core/importer';
 import { renderRichMarkdown } from '../core/markdown';
+import {
+  extractSelectionAnchorFromRoot,
+  scrollAndPulseHighlight,
+  SelectionAnchorPayload,
+} from '../core/domHighlighter';
 import { RichContent } from './RichContent';
+import {
+  ActiveHighlightPopover,
+  HIGHLIGHT_COLOR_META,
+  SelectionFloatingToolbar,
+} from './PassageHighlightOverlay';
+import { PassageNoteEditor } from './PassageNoteEditor';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -56,8 +75,26 @@ interface ReaderStudioProps {
     deckId: string;
     quote: string;
     note: string;
+    color?: HighlightColor;
+    prefix?: string;
+    suffix?: string;
     makeCloze: boolean;
   }) => void;
+  onUpdateHighlight?: (params: {
+    docId: string;
+    sectionId: string;
+    highlightId: string;
+    patch: Partial<Pick<PassageHighlight, 'color' | 'note' | 'createdCardId'>>;
+  }) => void;
+  onDeleteHighlight?: (params: {
+    docId: string;
+    sectionId: string;
+    highlightId: string;
+  }) => void;
+  onUpdateSectionNote?: (docId: string, sectionId: string, note: string) => void;
+  onUpdateDocNote?: (docId: string, docNote: string) => void;
+  onExportDocNotes?: (doc: ReadingDocument) => void;
+  onNotifyError?: (message: string) => void;
   onDeleteDocument: (docId: string) => void;
   onOpenMarkdownImporter: () => void;
   onStartPassageSession: (deckId: string, mode: StudySessionMode) => void;
@@ -96,6 +133,12 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   initialDocId,
   onToggleSectionDone,
   onAddHighlightCard,
+  onUpdateHighlight,
+  onDeleteHighlight,
+  onUpdateSectionNote,
+  onUpdateDocNote,
+  onExportDocNotes,
+  onNotifyError,
   onDeleteDocument,
   onOpenMarkdownImporter,
   onStartPassageSession,
@@ -165,8 +208,44 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   );
   const [viewWholeDoc, setViewWholeDoc] = useState(false);
   const [wholeDocWarm, setWholeDocWarm] = useState(false);
-  const [selectedText, setSelectedText] = useState('');
-  const [highlightNote, setHighlightNote] = useState('');
+
+  // Right drawer tab, Split-View notebook mode, and interactive highlight/note state
+  const [rightTab, setRightTab] = useState<'note' | 'highlights' | 'toc'>('note');
+  const [noteScope, setNoteScope] = useState<'section' | 'doc'>('section');
+  const [splitNoteMode, setSplitNoteMode] = useState(false);
+  const [colorFilter, setColorFilter] = useState<'all' | HighlightColor>('all');
+  const [selectionAnchor, setSelectionAnchor] = useState<SelectionAnchorPayload | null>(null);
+  const [activePopoverHl, setActivePopoverHl] = useState<{
+    highlightId: string;
+    sectionId: string;
+    rect: DOMRect;
+  } | null>(null);
+
+  // Local fallback state when mounted standalone in unit tests without note/highlight callbacks
+  const [localSectionNotes, setLocalSectionNotes] = useState<Record<string, string>>({});
+  const [localDocNotes, setLocalDocNotes] = useState<Record<string, string>>({});
+  const [localHighlightsBySec, setLocalHighlightsBySec] = useState<
+    Record<string, PassageHighlight[]>
+  >({});
+
+  const sectionProseRef = useRef<HTMLDivElement | null>(null);
+  const wholeProseRef = useRef<HTMLDivElement | null>(null);
+
+  // Alt+N keyboard shortcut to toggle Split-View side-by-side notebook
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.altKey && (e.key === 'n' || e.key === 'N')) {
+        e.preventDefault();
+        setSplitNoteMode((v) => {
+          const next = !v;
+          if (next) setRightTab('note');
+          return next;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
 
   // Reset warm state ONLY when switching documents, then pre-warm full-document HTML in idle time
   // so toggling between 分章节专注精读 <-> 全文通览模式 keeps the DOM warm (<1ms, zero remount)!
@@ -438,10 +517,35 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     setLocalDocFolderMap(nextMap);
   };
 
+  const getEffectiveSectionHighlights = (sec: ReadingSection): PassageHighlight[] => {
+    if (!onUpdateHighlight && sec.id in localHighlightsBySec) {
+      return localHighlightsBySec[sec.id];
+    }
+    return sec.highlights || [];
+  };
+
+  const getEffectiveSectionNote = (sec: ReadingSection): string => {
+    if (!onUpdateSectionNote && sec.id in localSectionNotes) {
+      return localSectionNotes[sec.id];
+    }
+    return sec.note || '';
+  };
+
+  const getEffectiveDocNote = (doc: ReadingDocument): string => {
+    if (!onUpdateDocNote && doc.id in localDocNotes) {
+      return localDocNotes[doc.id];
+    }
+    return doc.docNote || '';
+  };
+
   const handleMouseUp = () => {
-    const sel = window.getSelection()?.toString().trim() || '';
-    if (sel.length >= 4 && sel.length <= 400) {
-      setSelectedText(sel);
+    const activeRoot = viewWholeDoc ? wholeProseRef.current : sectionProseRef.current;
+    if (!activeRoot || typeof window === 'undefined') return;
+    const sel = window.getSelection();
+    const anchor = extractSelectionAnchorFromRoot(activeRoot, sel);
+    if (anchor) {
+      setActivePopoverHl(null);
+      setSelectionAnchor(anchor);
     }
   };
 
@@ -482,19 +586,218 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
       ? Math.round((doneCount / activeDoc.sections.length) * 100)
       : 0;
 
-  const addHighlight = (makeCloze: boolean) => {
-    if (!activeSection) return;
+  const sectionHighlights = activeSection
+    ? getEffectiveSectionHighlights(activeSection)
+    : [];
+
+  const allDocHighlightsWithSec = activeDoc.sections.flatMap((sec) =>
+    getEffectiveSectionHighlights(sec).map((hl) => ({
+      ...hl,
+      sectionId: hl.sectionId || sec.id,
+      sectionHeading: sec.heading,
+    }))
+  );
+
+  const visibleAnnotationList = (
+    viewWholeDoc
+      ? allDocHighlightsWithSec
+      : sectionHighlights.map((hl) => ({
+          ...hl,
+          sectionId: activeSection?.id || '',
+          sectionHeading: activeSection?.heading || '',
+        }))
+  ).filter((hl) => colorFilter === 'all' || hl.color === colorFilter);
+
+  const resolveSectionIdForSelection = (anchor: SelectionAnchorPayload): string => {
+    if (!viewWholeDoc && activeSection) return activeSection.id;
+    if (anchor.headingHint) {
+      const matched = activeDoc.sections.find(
+        (s) => s.heading.trim() === anchor.headingHint?.trim()
+      );
+      if (matched) return matched.id;
+    }
+    return activeSection?.id || activeDoc.sections[0]?.id || '';
+  };
+
+  const handleCreateHighlightFromSelection = ({
+    color,
+    note,
+    makeCloze = false,
+  }: {
+    color: HighlightColor;
+    note?: string;
+    makeCloze?: boolean;
+  }) => {
+    if (!selectionAnchor) return;
+    const targetSecId = resolveSectionIdForSelection(selectionAnchor);
+    if (!targetSecId) return;
+
     onAddHighlightCard({
       docId: activeDoc.id,
-      sectionId: activeSection.id,
+      sectionId: targetSecId,
       deckId: activeDoc.deckId,
-      quote: selectedText,
-      note: highlightNote,
+      quote: selectionAnchor.quote,
+      note: note || '',
+      color,
+      prefix: selectionAnchor.prefix,
+      suffix: selectionAnchor.suffix,
       makeCloze,
     });
-    setSelectedText('');
-    setHighlightNote('');
+
+    if (!onUpdateHighlight) {
+      // Standalone test fallback mirror so DOM <mark> updates even without App state parent
+      const targetSec = activeDoc.sections.find((s) => s.id === targetSecId);
+      if (targetSec) {
+        const curList = getEffectiveSectionHighlights(targetSec);
+        const newHl: PassageHighlight = {
+          id: `hl_local_${Date.now().toString(36)}_${curList.length}`,
+          quote: selectionAnchor.quote,
+          note: note || undefined,
+          color,
+          prefix: selectionAnchor.prefix,
+          suffix: selectionAnchor.suffix,
+          sectionId: targetSecId,
+          createdAt: new Date().toISOString(),
+        };
+        setLocalHighlightsBySec((prev) => ({
+          ...prev,
+          [targetSecId]: [...curList, newHl],
+        }));
+      }
+    }
+
+    setSelectionAnchor(null);
+    try {
+      window.getSelection()?.removeAllRanges();
+    } catch {
+      // Ignore in synthetic test environments
+    }
   };
+
+  const handleUpdateHighlightInternal = (
+    sectionId: string,
+    highlightId: string,
+    patch: Partial<Pick<PassageHighlight, 'color' | 'note' | 'createdCardId'>>
+  ) => {
+    if (onUpdateHighlight) {
+      onUpdateHighlight({
+        docId: activeDoc.id,
+        sectionId,
+        highlightId,
+        patch,
+      });
+      return;
+    }
+    const sec = activeDoc.sections.find((s) => s.id === sectionId);
+    if (!sec) return;
+    const curList = getEffectiveSectionHighlights(sec);
+    setLocalHighlightsBySec((prev) => ({
+      ...prev,
+      [sectionId]: curList.map((h) => (h.id === highlightId ? { ...h, ...patch } : h)),
+    }));
+  };
+
+  const handleDeleteHighlightInternal = (sectionId: string, highlightId: string) => {
+    if (onDeleteHighlight) {
+      onDeleteHighlight({
+        docId: activeDoc.id,
+        sectionId,
+        highlightId,
+      });
+      return;
+    }
+    const sec = activeDoc.sections.find((s) => s.id === sectionId);
+    if (!sec) return;
+    const curList = getEffectiveSectionHighlights(sec);
+    setLocalHighlightsBySec((prev) => ({
+      ...prev,
+      [sectionId]: curList.filter((h) => h.id !== highlightId),
+    }));
+  };
+
+  const handleChangeSectionNote = (nextNote: string) => {
+    if (!activeSection) return;
+    if (onUpdateSectionNote) {
+      onUpdateSectionNote(activeDoc.id, activeSection.id, nextNote);
+    } else {
+      setLocalSectionNotes((prev) => ({ ...prev, [activeSection.id]: nextNote }));
+    }
+  };
+
+  const handleChangeDocNote = (nextDocNote: string) => {
+    if (onUpdateDocNote) {
+      onUpdateDocNote(activeDoc.id, nextDocNote);
+    } else {
+      setLocalDocNotes((prev) => ({ ...prev, [activeDoc.id]: nextDocNote }));
+    }
+  };
+
+  const handleExportCurrentDocNotes = () => {
+    const snapshotDoc: ReadingDocument = {
+      ...activeDoc,
+      docNote: getEffectiveDocNote(activeDoc),
+      sections: activeDoc.sections.map((s) => ({
+        ...s,
+        note: getEffectiveSectionNote(s),
+        highlights: getEffectiveSectionHighlights(s),
+      })),
+    };
+    if (onExportDocNotes) {
+      onExportDocNotes(snapshotDoc);
+      return;
+    }
+    // Browser fallback download when mounted standalone
+    const mdText = exportDocumentNotesToMarkdown(snapshotDoc);
+    const blob = new Blob([mdText], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${snapshotDoc.title}-精读笔记.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleOpenHighlightPopover = (highlightId: string, rect: DOMRect) => {
+    for (const sec of activeDoc.sections) {
+      const hit = getEffectiveSectionHighlights(sec).find((h) => h.id === highlightId);
+      if (hit) {
+        setSelectionAnchor(null);
+        setActivePopoverHl({ highlightId, sectionId: sec.id, rect });
+        return;
+      }
+    }
+  };
+
+  const activePopoverHighlightObj: PassageHighlight | null = activePopoverHl
+    ? activeDoc.sections
+        .flatMap((s) => getEffectiveSectionHighlights(s))
+        .find((h) => h.id === activePopoverHl.highlightId) || null
+    : null;
+
+  const jumpToHighlightInArticle = (sectionId: string, highlightId: string) => {
+    if (!viewWholeDoc && activeSection?.id !== sectionId) {
+      setSelectedSectionId(sectionId);
+      window.setTimeout(() => {
+        const root = sectionProseRef.current;
+        if (root) scrollAndPulseHighlight(root, highlightId);
+      }, 60);
+      return;
+    }
+    const root = viewWholeDoc ? wholeProseRef.current : sectionProseRef.current;
+    if (root) {
+      scrollAndPulseHighlight(root, highlightId);
+    }
+  };
+
+  const currentSectionNoteText = activeSection
+    ? getEffectiveSectionNote(activeSection)
+    : '';
+  const currentDocNoteText = getEffectiveDocNote(activeDoc);
+  const hasAnyNoteWritten =
+    Boolean(currentSectionNoteText.trim()) || Boolean(currentDocNoteText.trim());
+  const totalHighlightBadgeCount = viewWholeDoc
+    ? allDocHighlightsWithSec.length
+    : sectionHighlights.length;
 
   const renderBookRow = (doc: ReadingDocument) => {
     const isActiveDoc = doc.id === activeDoc.id;
@@ -647,7 +950,12 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     visibleUnfiledDocs.length === 0;
 
   return (
-    <div className="mx-auto flex w-full max-w-[1320px] flex-col gap-6">
+    <div
+      className={cn(
+        'mx-auto flex w-full flex-col gap-6 transition-[max-width] duration-250',
+        splitNoteMode ? 'max-w-[1480px]' : 'max-w-[1320px]'
+      )}
+    >
       {/* Reader Header */}
       <Card className="flex-row flex-wrap items-center justify-between gap-3.5 px-6 py-5">
         <div className="min-w-0">
@@ -661,6 +969,45 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
         </div>
 
         <div className="flex flex-wrap gap-2">
+          {splitNoteMode && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="reader-exit-split-bookshelf-btn"
+              onClick={() => setSplitNoteMode(false)}
+              title="退出分屏并展开左侧文档书架"
+            >
+              <PanelLeftOpen className="size-4 text-primary" />
+              <span>展开书架</span>
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant={splitNoteMode ? 'soft' : 'outline'}
+            data-testid="reader-split-note-btn"
+            onClick={() =>
+              setSplitNoteMode((v) => {
+                const next = !v;
+                if (next) setRightTab('note');
+                return next;
+              })
+            }
+            title="切换左右对开宽幅 Markdown 笔记模式 (Alt+N)"
+          >
+            <Columns2 className="size-4" />
+            <span>{splitNoteMode ? '退出分屏笔记' : '分屏记笔记'}</span>
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            data-testid="reader-export-notes-btn"
+            onClick={handleExportCurrentDocNotes}
+            title="将本书全书总结、随章笔记与多色划线批注导出为独立 .md 文件"
+          >
+            <Download className="size-4" />
+            <span>导出笔记</span>
+          </Button>
           <Button
             type="button"
             variant="outline"
@@ -686,10 +1033,19 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
         </div>
       </Card>
 
-      {/* Three-Pane Studio Layout */}
-      <div className="grid items-start gap-[18px] lg:grid-cols-[252px_minmax(0,1fr)] min-[1440px]:grid-cols-[260px_minmax(0,1fr)_256px]">
-        {/* Left: Collapsible Folder Bookshelf & Chapter List */}
-        <Card className="gap-3 p-3.5 lg:sticky lg:top-4">
+      {/* Studio Layout: 3-Pane Standard vs 2-Pane Wide Split-View Notebook */}
+      <div
+        data-testid="reader-studio-grid"
+        data-split-mode={splitNoteMode ? 'true' : 'false'}
+        className={cn(
+          'grid items-start gap-[18px]',
+          splitNoteMode
+            ? 'lg:grid-cols-[minmax(0,1.12fr)_minmax(380px,0.92fr)]'
+            : 'lg:grid-cols-[252px_minmax(0,1fr)] min-[1440px]:grid-cols-[260px_minmax(0,1fr)_300px]'
+        )}
+      >
+        {/* Left: Collapsible Folder Bookshelf & Chapter List (hidden in Split-View for wide side-by-side writing) */}
+        <Card className={cn('gap-3 p-3.5 lg:sticky lg:top-4', splitNoteMode && 'hidden')}>
           <div className="flex flex-col gap-2">
             {/* Bookshelf Header & Quick Actions */}
             <div className={cn(sectionLabelClass, 'pb-0.5')}>
@@ -1035,6 +1391,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
             <div className="flex max-h-[260px] flex-col gap-0.5 overflow-y-auto pr-0.5">
               {activeDoc.sections.map((sec) => {
                 const isCurrent = !viewWholeDoc && activeSection?.id === sec.id;
+                const secHasNotesOrHl =
+                  Boolean(getEffectiveSectionNote(sec).trim()) ||
+                  getEffectiveSectionHighlights(sec).length > 0;
                 return (
                   <button
                     key={sec.id}
@@ -1051,7 +1410,13 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                     ) : (
                       <Circle className="size-[15px] text-muted-foreground" />
                     )}
-                    <span className="truncate">{sec.heading}</span>
+                    <span className="flex-1 truncate">{sec.heading}</span>
+                    {secHasNotesOrHl && (
+                      <span
+                        title="本节含个人笔记或划线批注"
+                        className="size-1.5 shrink-0 rounded-full bg-primary"
+                      />
+                    )}
                   </button>
                 );
               })}
@@ -1061,9 +1426,27 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
         {/* Center: Spacious README Typography Paper (pre-warmed dual layer for 0ms mode toggle) */}
         <article
-          className="min-h-[540px] min-w-0 rounded-2xl border bg-card px-6 py-8 text-card-foreground shadow-card sm:px-[46px] sm:py-[38px]"
+          className="min-h-[540px] min-w-0 rounded-2xl border bg-card px-6 py-8 text-card-foreground shadow-card sm:px-[42px] sm:py-[36px]"
           onMouseUp={handleMouseUp}
         >
+          {splitNoteMode && !viewWholeDoc && activeDoc.sections.length > 1 && (
+            <div className="mb-5 flex items-center justify-between gap-2 rounded-xl border bg-subtle/60 px-3 py-2 text-xs">
+              <span className="font-semibold text-muted-foreground">当前分屏精读小节：</span>
+              <select
+                aria-label="切换当前精读小节"
+                value={activeSection?.id || ''}
+                onChange={(e) => setSelectedSectionId(e.target.value)}
+                className="max-w-[68%] cursor-pointer truncate rounded-md border bg-card px-2 py-1 text-xs font-semibold text-foreground outline-none"
+              >
+                {activeDoc.sections.map((s, idx) => (
+                  <option key={s.id} value={s.id}>
+                    {idx + 1}. {s.heading}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div
             data-testid="reader-section-pane"
             hidden={viewWholeDoc}
@@ -1073,6 +1456,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
               markdown={sectionMarkdown}
               renderedHtml={sectionRendered.html}
               revealAllCloze={true}
+              highlights={sectionHighlights}
+              onClickHighlight={handleOpenHighlightPopover}
+              proseRef={sectionProseRef}
             />
           </div>
 
@@ -1086,6 +1472,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                 markdown={activeDoc.markdown}
                 renderedHtml={wholeDocRendered.html}
                 revealAllCloze={true}
+                highlights={allDocHighlightsWithSec}
+                onClickHighlight={handleOpenHighlightPopover}
+                proseRef={wholeProseRef}
               />
             </div>
           )}
@@ -1093,7 +1482,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           {!viewWholeDoc && activeSection && (
             <div className="mt-8 flex flex-wrap items-center justify-between gap-3 border-t pt-[18px]">
               <span className="text-[13px] text-muted-foreground">
-                提示：用鼠标在正文中划选任意关键定义或公式，即可在右侧一键生成挖空闪卡。
+                提示：划选正文任意词句即浮出 4 色荧光笔、想法批注与挖空制卡条；点击已染色句子可修改或删除。
               </span>
               <Button
                 type="button"
@@ -1109,99 +1498,329 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           )}
         </article>
 
-        {/* Right: Highlight-to-Flashcard Extractor & Outline */}
+        {/* Right: Three-in-One Study Notebook, Multi-Color Highlights & Outline Drawer */}
         <Card
           role="complementary"
-          className="gap-3.5 p-4 lg:col-span-full min-[1440px]:sticky min-[1440px]:top-4 min-[1440px]:col-span-1"
+          data-testid="reader-right-drawer"
+          className={cn(
+            'gap-3 p-4',
+            splitNoteMode
+              ? 'lg:sticky lg:top-4'
+              : 'lg:col-span-full min-[1440px]:sticky min-[1440px]:top-4 min-[1440px]:col-span-1'
+          )}
         >
-          <div className="flex items-center gap-2 text-sm font-bold">
-            <Highlighter className="size-4 text-primary" />
-            <span>划词摘录与制卡助手</span>
+          {/* 3-in-1 Drawer Tabs */}
+          <div className="flex items-center justify-between gap-1.5">
+            <div className="grid flex-1 grid-cols-3 gap-1 rounded-xl bg-muted/80 p-1 text-xs">
+              <button
+                type="button"
+                data-testid="reader-tab-note"
+                onClick={() => setRightTab('note')}
+                className={cn(
+                  'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 py-1.5 font-semibold transition-all',
+                  rightTab === 'note'
+                    ? 'bg-card text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <FileText className="size-3.5 text-primary" />
+                <span>笔记</span>
+                {hasAnyNoteWritten && (
+                  <span className="size-1.5 rounded-full bg-primary" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                data-testid="reader-tab-highlights"
+                onClick={() => setRightTab('highlights')}
+                className={cn(
+                  'inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg px-2 py-1.5 font-semibold transition-all tabular-nums',
+                  rightTab === 'highlights'
+                    ? 'bg-card text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <Highlighter className="size-3.5 text-primary" />
+                <span>批注</span>
+                {totalHighlightBadgeCount > 0 && (
+                  <span className="rounded-full bg-primary/14 px-1.5 text-[10.5px] text-primary">
+                    {totalHighlightBadgeCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                data-testid="reader-tab-toc"
+                onClick={() => setRightTab('toc')}
+                className={cn(
+                  'inline-flex cursor-pointer items-center justify-center gap-1 rounded-lg px-2 py-1.5 font-semibold transition-all',
+                  rightTab === 'toc'
+                    ? 'bg-card text-foreground shadow-xs'
+                    : 'text-muted-foreground hover:text-foreground'
+                )}
+              >
+                <ListTree className="size-3.5 text-primary" />
+                <span>大纲</span>
+              </button>
+            </div>
           </div>
 
-          {selectedText ? (
-            <div className="animate-pop-in flex flex-col gap-2.5 rounded-lg border border-primary/35 bg-primary/10 p-3">
-              <div className="text-[12.5px] leading-normal text-foreground">
-                “{selectedText}”
-              </div>
-              <Input
-                className="input-field bg-card"
-                placeholder="补充个人思考或助记提示（可选）"
-                value={highlightNote}
-                onChange={(e) => setHighlightNote(e.target.value)}
-              />
-              <div className="flex gap-1.5">
-                <Button
+          {/* Tab 1: Free-Form Section / Whole-Book Markdown Notebook */}
+          {rightTab === 'note' && (
+            <div className="flex flex-col gap-2.5 animate-fade-in">
+              <div className="flex items-center justify-between gap-2">
+                <div className="inline-flex rounded-lg border bg-subtle p-0.5 text-xs">
+                  <button
+                    type="button"
+                    data-testid="reader-note-scope-section"
+                    onClick={() => setNoteScope('section')}
+                    className={cn(
+                      'cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors',
+                      noteScope === 'section'
+                        ? 'bg-card font-semibold text-foreground shadow-2xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    本节随章笔记
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="reader-note-scope-doc"
+                    onClick={() => setNoteScope('doc')}
+                    className={cn(
+                      'cursor-pointer rounded-md px-2.5 py-1 font-medium transition-colors',
+                      noteScope === 'doc'
+                        ? 'bg-card font-semibold text-foreground shadow-2xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    全书全局总结
+                  </button>
+                </div>
+
+                <button
                   type="button"
-                  size="sm"
-                  className="flex-1 text-xs"
-                  onClick={() => addHighlight(true)}
+                  onClick={() => setSplitNoteMode((v) => !v)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-1 text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-muted hover:text-primary"
+                  title="切换宽幅对开分屏模式 (Alt+N)"
                 >
-                  <Sparkles className="size-[13px]" />
-                  <span>生成挖空卡</span>
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="text-xs"
-                  onClick={() => addHighlight(false)}
-                >
-                  仅存批注
-                </Button>
+                  <Columns2 className="size-3.5" />
+                  <span>{splitNoteMode ? '收窄侧栏' : '放大分屏'}</span>
+                </button>
               </div>
-            </div>
-          ) : (
-            <div className="rounded-lg border border-dashed bg-subtle p-3 text-[12.5px] leading-relaxed text-muted-foreground">
-              在中间正文区用鼠标选中任意重点段落或核心定理，即可在此一键转化为 FSRS 间隔重复挖空卡。
+
+              <div className="truncate px-0.5 text-[11.5px] text-muted-foreground">
+                {noteScope === 'section' && activeSection
+                  ? `对应章节：${activeSection.heading}`
+                  : `对应全书：《${activeDoc.title}》全局脉络`}
+              </div>
+
+              {noteScope === 'section' && activeSection ? (
+                <PassageNoteEditor
+                  targetKey={`sec::${activeDoc.id}::${activeSection.id}`}
+                  value={currentSectionNoteText}
+                  onChange={handleChangeSectionNote}
+                  minRows={splitNoteMode ? 16 : 9}
+                  allowSplitPreview={splitNoteMode}
+                  onNotifyError={onNotifyError}
+                  testIdPrefix="reader-section-note"
+                  placeholder={`记录「${activeSection.heading}」的核心公式推导、个人理解或截图（支持 Markdown、$KaTeX$、SVG 与 Ctrl+V 截图粘贴）...`}
+                />
+              ) : (
+                <PassageNoteEditor
+                  targetKey={`doc::${activeDoc.id}`}
+                  value={currentDocNoteText}
+                  onChange={handleChangeDocNote}
+                  minRows={splitNoteMode ? 16 : 9}
+                  allowSplitPreview={splitNoteMode}
+                  onNotifyError={onNotifyError}
+                  testIdPrefix="reader-doc-note"
+                  placeholder={`记录《${activeDoc.title}》的跨章节知识框架、对比表格或复盘心得...`}
+                />
+              )}
             </div>
           )}
 
-          {/* Existing Section Highlights */}
-          {activeSection && activeSection.highlights.length > 0 && (
-            <div className="flex flex-col gap-2">
-              <div className={cn(sectionLabelClass, 'px-0 pb-0')}>
-                本节重点批注 ({activeSection.highlights.length})
-              </div>
-              {activeSection.highlights.map((hl) => (
+          {/* Tab 2: Multi-Color Passage Highlights & Inline Thoughts Stream */}
+          {rightTab === 'highlights' && (
+            <div className="flex flex-col gap-2.5 animate-fade-in">
+              {totalHighlightBadgeCount > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setColorFilter('all')}
+                      className={cn(
+                        'cursor-pointer rounded-md px-2 py-0.5 text-[11.5px] font-semibold transition-colors',
+                        colorFilter === 'all'
+                          ? 'bg-primary/14 text-primary'
+                          : 'text-muted-foreground hover:bg-muted'
+                      )}
+                    >
+                      全部
+                    </button>
+                    {HIGHLIGHT_COLOR_META.map((c) => (
+                      <button
+                        key={c.id}
+                        type="button"
+                        title={`仅看${c.label}`}
+                        onClick={() =>
+                          setColorFilter((cur) => (cur === c.id ? 'all' : c.id))
+                        }
+                        className={cn(
+                          'size-4 cursor-pointer rounded-full transition-transform hover:scale-115',
+                          c.swatchClass,
+                          colorFilter === c.id &&
+                            'scale-115 ring-2 ring-offset-1 ring-offset-card'
+                        )}
+                      />
+                    ))}
+                  </div>
+                  <span className="text-[11px] text-muted-foreground">
+                    点击卡片定位原文
+                  </span>
+                </div>
+              )}
+
+              {visibleAnnotationList.length === 0 ? (
+                <div className="rounded-xl border border-dashed bg-subtle p-4 text-center text-[12.5px] leading-relaxed text-muted-foreground">
+                  在左侧正文中用鼠标划选任意重点句子，上方会自动弹出 4 色荧光笔与想法工具条。
+                </div>
+              ) : (
                 <div
-                  key={hl.id}
-                  className="list-row-enter rounded-md border-l-[3px] border-primary bg-subtle px-[11px] py-[9px] text-[12.5px]"
+                  data-testid="reader-highlights-stream"
+                  className="flex max-h-[520px] flex-col gap-2 overflow-y-auto pr-0.5"
                 >
-                  <div>{hl.quote}</div>
-                  {hl.note && (
-                    <div className="mt-1 text-muted-foreground">注：{hl.note}</div>
-                  )}
+                  {visibleAnnotationList.map((hl) => {
+                    const borderColor =
+                      hl.color === 'amber'
+                        ? 'border-l-amber-500'
+                        : hl.color === 'sky'
+                        ? 'border-l-sky-500'
+                        : hl.color === 'rose'
+                        ? 'border-l-rose-500'
+                        : 'border-l-emerald-500';
+
+                    return (
+                      <div
+                        key={hl.id}
+                        data-testid={`reader-hl-card-${hl.id}`}
+                        onClick={() => jumpToHighlightInArticle(hl.sectionId, hl.id)}
+                        className={cn(
+                          'group/hl cursor-pointer rounded-lg border border-l-[3.5px] bg-subtle/80 px-3 py-2.5 text-[12.5px] transition-colors hover:bg-subtle',
+                          borderColor
+                        )}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="line-clamp-3 leading-snug text-foreground/95">
+                            “{hl.quote}”
+                          </div>
+                          <button
+                            type="button"
+                            aria-label="删除此条划线"
+                            data-testid={`reader-hl-delete-${hl.id}`}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleDeleteHighlightInternal(hl.sectionId, hl.id);
+                            }}
+                            className="hidden size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground group-hover/hl:inline-flex hover:bg-again-soft hover:text-again"
+                          >
+                            <Trash2 className="size-3" />
+                          </button>
+                        </div>
+
+                        {hl.note && (
+                          <div className="mt-1.5 rounded-md bg-card/85 px-2 py-1.5 text-xs text-muted-foreground">
+                            <RichContent
+                              markdown={hl.note}
+                              revealAllCloze={true}
+                              className="text-xs"
+                            />
+                          </div>
+                        )}
+
+                        {viewWholeDoc && hl.sectionHeading && (
+                          <div className="mt-1 truncate text-[10.5px] text-muted-foreground/80">
+                            章节：{hl.sectionHeading}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
-              ))}
+              )}
             </div>
           )}
 
-          {/* Outline */}
-          {activeToc.length > 0 && (
-            <>
-              <Separator />
-              <div>
-                <div className={cn(sectionLabelClass, 'justify-start px-0')}>
-                  <ListTree className="size-3" />
-                  本文大纲导航
+          {/* Tab 3: Document Outline Navigation */}
+          {rightTab === 'toc' && (
+            <div className="flex flex-col gap-1.5 animate-fade-in">
+              {activeToc.length === 0 ? (
+                <div className="rounded-xl border border-dashed bg-subtle p-4 text-center text-xs text-muted-foreground">
+                  当前内容未包含 H1–H3 章节标题
                 </div>
-                <div className="max-h-[260px] overflow-y-auto pr-0.5">
+              ) : (
+                <div className="max-h-[420px] overflow-y-auto pr-0.5">
                   {activeToc.map((t) => (
-                    <div
+                    <button
                       key={t.id}
-                      className="py-[3px] text-[12.5px] text-muted-foreground"
-                      style={{ paddingLeft: (t.level - 1) * 10 }}
+                      type="button"
+                      onClick={() => {
+                        const root = viewWholeDoc
+                          ? wholeProseRef.current
+                          : sectionProseRef.current;
+                        const headingEl = root?.querySelector<HTMLElement>(
+                          `#${CSS.escape ? CSS.escape(t.id) : t.id}`
+                        );
+                        headingEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                      }}
+                      className="block w-full cursor-pointer truncate rounded-md px-2 py-1 text-left text-[12.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      style={{ paddingLeft: 8 + (t.level - 1) * 12 }}
                     >
                       · {t.text}
-                    </div>
+                    </button>
                   ))}
                 </div>
-              </div>
-            </>
+              )}
+            </div>
           )}
         </Card>
       </div>
+
+      {/* Floating Selection Toolbar & Click-on-Highlight Edit Popover */}
+      <SelectionFloatingToolbar
+        selection={selectionAnchor}
+        onCreateHighlight={handleCreateHighlightFromSelection}
+        onDismiss={() => setSelectionAnchor(null)}
+      />
+
+      <ActiveHighlightPopover
+        highlight={activePopoverHighlightObj}
+        anchorRect={activePopoverHl?.rect ?? null}
+        onUpdateHighlight={(hlId, patch) => {
+          if (!activePopoverHl) return;
+          handleUpdateHighlightInternal(activePopoverHl.sectionId, hlId, patch);
+        }}
+        onDeleteHighlight={(hlId) => {
+          if (!activePopoverHl) return;
+          handleDeleteHighlightInternal(activePopoverHl.sectionId, hlId);
+        }}
+        onConvertToCloze={(hl) => {
+          if (!activePopoverHl) return;
+          onAddHighlightCard({
+            docId: activeDoc.id,
+            sectionId: activePopoverHl.sectionId,
+            deckId: activeDoc.deckId,
+            quote: hl.quote,
+            note: hl.note || '',
+            color: hl.color,
+            makeCloze: true,
+          });
+        }}
+        onClose={() => setActivePopoverHl(null)}
+      />
     </div>
   );
 };

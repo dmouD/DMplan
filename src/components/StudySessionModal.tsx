@@ -6,6 +6,10 @@ import {
   CheckCircle2,
   Columns2,
   Eye,
+  EyeOff,
+  FileText,
+  Highlighter,
+  PenLine,
   Repeat,
   RotateCcw,
   Sparkles,
@@ -14,11 +18,19 @@ import {
 } from 'lucide-react';
 import {
   DMplanDatabase,
+  HighlightColor,
+  PassageHighlight,
   Rating,
   StudyCard,
   StudySessionMode,
 } from '../types/models';
 import { previewAllRatings } from '../core/fsrs';
+import { resolveLinkedSectionForCard } from '../core/importer';
+import {
+  extractSelectionAnchorFromRoot,
+  scrollAndPulseHighlight,
+  SelectionAnchorPayload,
+} from '../core/domHighlighter';
 import {
   computeMemoryPersistence,
   estimatePersonalMemoryFactor,
@@ -31,6 +43,11 @@ import {
 import { renderRichMarkdown } from '../core/markdown';
 import { PomodoroController } from '../core/usePomodoro';
 import { RichContent } from './RichContent';
+import {
+  ActiveHighlightPopover,
+  SelectionFloatingToolbar,
+} from './PassageHighlightOverlay';
+import { PassageNoteEditor } from './PassageNoteEditor';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -96,6 +113,29 @@ interface StudySessionModalProps {
     selectedText: string;
     sourceTitle: string;
   }) => void;
+  onAddPassageHighlight?: (params: {
+    card: StudyCard;
+    quote: string;
+    color: HighlightColor;
+    note?: string;
+    prefix?: string;
+    suffix?: string;
+    makeCloze?: boolean;
+  }) => void;
+  onUpdatePassageHighlight?: (params: {
+    card: StudyCard;
+    highlightId: string;
+    patch: Partial<Pick<PassageHighlight, 'color' | 'note'>>;
+  }) => void;
+  onDeletePassageHighlight?: (params: {
+    card: StudyCard;
+    highlightId: string;
+  }) => void;
+  onUpdatePassageNote?: (params: {
+    card: StudyCard;
+    note: string;
+  }) => void;
+  onNotifyError?: (message: string) => void;
   onRecordFocusMinutes: (minutes: number) => void;
   onClose: () => void;
 }
@@ -111,6 +151,11 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   onToggleStar,
   onMasterCard,
   onQuickExtractCard,
+  onAddPassageHighlight,
+  onUpdatePassageHighlight,
+  onDeletePassageHighlight,
+  onUpdatePassageNote,
+  onNotifyError,
   onRecordFocusMinutes,
   onClose,
 }) => {
@@ -135,6 +180,21 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   const [checkedChecks, setCheckedChecks] = useState<Set<number>>(new Set());
   const [forceReaderLayout, setForceReaderLayout] = useState<boolean | null>(null);
   const [selectedQuote, setSelectedQuote] = useState('');
+  const [selectionAnchor, setSelectionAnchor] = useState<SelectionAnchorPayload | null>(null);
+  const [activePopoverHl, setActivePopoverHl] = useState<{
+    highlightId: string;
+    rect: DOMRect;
+  } | null>(null);
+  const [hideHighlights, setHideHighlights] = useState(false);
+  const [peekNoteBeforeReveal, setPeekNoteBeforeReveal] = useState(false);
+  const [editingSessionNote, setEditingSessionNote] = useState(false);
+  const [localFallbackNotes, setLocalFallbackNotes] = useState<Record<string, string>>({});
+  const [localFallbackHighlights, setLocalFallbackHighlights] = useState<
+    Record<string, PassageHighlight[]>
+  >({});
+  const frontProseRef = useRef<HTMLDivElement | null>(null);
+  const hasOpenOverlayRef = useRef(false);
+  hasOpenOverlayRef.current = Boolean(selectionAnchor || activePopoverHl);
 
   const [cardStartedAt, setCardStartedAt] = useState<number>(() => Date.now());
   const [sessionSeconds, setSessionSeconds] = useState(0);
@@ -180,7 +240,43 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   }, [index]);
 
   const currentItem = queue[index] || null;
-  const currentCard = currentItem?.card || null;
+  const rawQueueCard = currentItem?.card || null;
+  const currentCard = useMemo(() => {
+    if (!rawQueueCard) return null;
+    return db.cards.find((c) => c.id === rawQueueCard.id) || rawQueueCard;
+  }, [db.cards, rawQueueCard]);
+
+  const linkedSectionInfo = useMemo(
+    () => resolveLinkedSectionForCard(db, currentCard),
+    [db, currentCard]
+  );
+
+  const sharedHighlights: PassageHighlight[] = useMemo(() => {
+    if (!currentCard) return [];
+    if (!onAddPassageHighlight && currentCard.id in localFallbackHighlights) {
+      return localFallbackHighlights[currentCard.id];
+    }
+    if (linkedSectionInfo) {
+      return linkedSectionInfo.section.highlights || [];
+    }
+    return currentCard.highlights || [];
+  }, [
+    currentCard,
+    linkedSectionInfo,
+    onAddPassageHighlight,
+    localFallbackHighlights,
+  ]);
+
+  const sharedPassageNote: string = useMemo(() => {
+    if (!currentCard) return '';
+    if (!onUpdatePassageNote && currentCard.id in localFallbackNotes) {
+      return localFallbackNotes[currentCard.id];
+    }
+    if (linkedSectionInfo) {
+      return linkedSectionInfo.section.note || '';
+    }
+    return currentCard.passageNote || '';
+  }, [currentCard, linkedSectionInfo, onUpdatePassageNote, localFallbackNotes]);
   const useSspMmc = (db.settings.schedulerAlgorithm || 'ssp-mmc') === 'ssp-mmc';
   const personalFactor = useMemo(
     () => estimatePersonalMemoryFactor(db.reviewLogs),
@@ -206,6 +302,10 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     setSelectedChoiceIds(new Set());
     setCheckedChecks(new Set());
     setSelectedQuote('');
+    setSelectionAnchor(null);
+    setActivePopoverHl(null);
+    setPeekNoteBeforeReveal(false);
+    setEditingSessionNote(false);
     setCardStartedAt(Date.now());
   }, []);
 
@@ -364,6 +464,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
 
       if (e.key === 'Escape') {
+        if (hasOpenOverlayRef.current) return;
         e.preventDefault();
         closeWithAnimation(true);
         return;
@@ -409,6 +510,18 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   };
 
   const handleTextMouseUp = () => {
+    if (isLongPassage && frontProseRef.current && typeof window !== 'undefined') {
+      const anchor = extractSelectionAnchorFromRoot(
+        frontProseRef.current,
+        window.getSelection()
+      );
+      if (anchor) {
+        setActivePopoverHl(null);
+        setSelectionAnchor(anchor);
+        setSelectedQuote('');
+        return;
+      }
+    }
     const sel = window.getSelection()?.toString().trim() || '';
     if (sel.length >= 4 && sel.length <= 360) {
       setSelectedQuote(sel);
@@ -584,6 +697,17 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         revealAllCloze={revealed}
         revealedClozeKeys={revealedClozeKeys}
         onToggleClozeKey={toggleClozeKey}
+        highlights={isLongPassage ? sharedHighlights : undefined}
+        hideHighlights={hideHighlights}
+        onClickHighlight={
+          isLongPassage
+            ? (hlId, rect) => {
+                setSelectionAnchor(null);
+                setActivePopoverHl({ highlightId: hlId, rect });
+              }
+            : undefined
+        }
+        proseRef={frontProseRef}
       />
 
       {/* Image Occlusion Interactive Stage */}
@@ -705,8 +829,8 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         </div>
       )}
 
-      {/* Selection-to-Flashcard Quick Action Bar */}
-      {selectedQuote && (
+      {/* Selection-to-Flashcard Quick Action Bar (for compact non-passage cards) */}
+      {!isLongPassage && selectedQuote && (
         <div className="mt-4 flex animate-pop-in items-center justify-between gap-3 rounded-xl border border-primary/35 bg-primary/10 px-3.5 py-2.5">
           <span className="min-w-0 truncate text-[12.5px] text-brand-ink">
             已划选：「{selectedQuote}」
@@ -727,6 +851,122 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             <Sparkles className="size-3.5" />
             <span>一键提炼为独立挖空闪卡</span>
           </Button>
+        </div>
+      )}
+
+      {/* Spoiler-Safe Bidirectional Passage Study Note Panel */}
+      {isLongPassage && (
+        <div
+          data-testid="session-passage-note-panel"
+          className="mt-6 flex flex-col gap-2.5"
+        >
+          {!revealed && !peekNoteBeforeReveal && !editingSessionNote ? (
+            sharedPassageNote.trim() ? (
+              <div
+                data-testid="session-note-spoiler-guard"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-primary/35 bg-primary/[0.05] px-4 py-2.5 text-xs"
+              >
+                <span className="flex items-center gap-1.5 font-medium text-foreground/85">
+                  <FileText className="size-3.5 text-primary" />
+                  <span>本节已记录随章推导笔记（未揭晓前默认折叠防剧透）</span>
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    data-testid="session-peek-note-btn"
+                    onClick={() => setPeekNoteBeforeReveal(true)}
+                  >
+                    <Eye className="size-3" />
+                    <span>提前展开查看</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="xs"
+                    data-testid="session-edit-note-btn"
+                    onClick={() => setEditingSessionNote(true)}
+                  >
+                    <PenLine className="size-3" />
+                    <span>追记笔记</span>
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex justify-end">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  data-testid="session-open-note-editor-btn"
+                  onClick={() => setEditingSessionNote(true)}
+                  className="text-muted-foreground hover:text-primary"
+                >
+                  <PenLine className="size-3.5" />
+                  <span>随手记录本节复习笔记（同步至精读工作台）</span>
+                </Button>
+              </div>
+            )
+          ) : (
+            <div
+              data-testid="session-note-revealed-body"
+              className="rounded-xl border bg-subtle/55 p-4"
+            >
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-1.5 text-[13px] font-bold text-foreground">
+                  <FileText className="size-4 text-primary" />
+                  <span>
+                    我的随章精读笔记
+                    {linkedSectionInfo && (
+                      <span className="ml-1.5 text-[11.5px] font-normal text-muted-foreground">
+                        （与《{linkedSectionInfo.doc.title}》实时双向同步）
+                      </span>
+                    )}
+                  </span>
+                </span>
+                <Button
+                  type="button"
+                  variant={editingSessionNote ? 'soft' : 'outline'}
+                  size="xs"
+                  data-testid="session-edit-note-btn"
+                  onClick={() => setEditingSessionNote((v) => !v)}
+                >
+                  <PenLine className="size-3" />
+                  <span>{editingSessionNote ? '收起编辑器' : '编辑 / 追记笔记'}</span>
+                </Button>
+              </div>
+
+              {editingSessionNote ? (
+                <PassageNoteEditor
+                  targetKey={`session::${currentCard.id}`}
+                  value={sharedPassageNote}
+                  onChange={(nextNote) => {
+                    if (onUpdatePassageNote) {
+                      onUpdatePassageNote({ card: currentCard, note: nextNote });
+                    } else {
+                      setLocalFallbackNotes((prev) => ({
+                        ...prev,
+                        [currentCard.id]: nextNote,
+                      }));
+                    }
+                  }}
+                  minRows={7}
+                  allowSplitPreview={true}
+                  onNotifyError={onNotifyError}
+                  testIdPrefix="session-passage-note"
+                />
+              ) : sharedPassageNote.trim() ? (
+                <div className="rounded-lg bg-card px-3.5 py-3">
+                  <RichContent markdown={sharedPassageNote} revealAllCloze={true} />
+                </div>
+              ) : (
+                <div className="text-xs text-muted-foreground">
+                  本节暂未记录随章笔记，点击右上角「编辑 / 追记笔记」即可补充本次复习体会。
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -919,6 +1159,59 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
                   </div>
                 </>
               )}
+
+              {sharedHighlights.length > 0 && (
+                <>
+                  <Separator />
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="flex items-center gap-1 text-xs font-bold text-foreground">
+                      <Highlighter className="size-3.5 text-primary" />
+                      <span>本节划线批注 ({sharedHighlights.length})</span>
+                    </span>
+                    <button
+                      type="button"
+                      data-testid="session-toggle-hide-hl-btn"
+                      onClick={() => setHideHighlights((v) => !v)}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
+                      title={hideHighlights ? '恢复显示正文荧光划线' : '临时隐藏荧光划线做无提示自测'}
+                    >
+                      {hideHighlights ? (
+                        <>
+                          <Eye className="size-3" />
+                          <span>显划线</span>
+                        </>
+                      ) : (
+                        <>
+                          <EyeOff className="size-3" />
+                          <span>隐划线</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <div className="flex max-h-[240px] flex-col gap-1.5 overflow-y-auto pr-0.5">
+                    {sharedHighlights.map((hl) => (
+                      <button
+                        key={hl.id}
+                        type="button"
+                        onClick={() => {
+                          setHideHighlights(false);
+                          if (frontProseRef.current) {
+                            scrollAndPulseHighlight(frontProseRef.current, hl.id);
+                          }
+                        }}
+                        className="cursor-pointer rounded-md border-l-2 border-primary bg-subtle px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-muted"
+                      >
+                        <div className="line-clamp-2 text-foreground/90">“{hl.quote}”</div>
+                        {hl.note && (
+                          <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">
+                            注：{hl.note}
+                          </div>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
             </Card>
           </div>
         ) : (
@@ -979,6 +1272,96 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
           </div>
         )}
       </footer>
+
+      {/* Shared Selection Floating Toolbar & Click-on-Highlight Popover in Long-Passage Review */}
+      {isLongPassage && (
+        <>
+          <SelectionFloatingToolbar
+            selection={selectionAnchor}
+            onCreateHighlight={({ color, note, makeCloze }) => {
+              if (!selectionAnchor) return;
+              if (onAddPassageHighlight) {
+                onAddPassageHighlight({
+                  card: currentCard,
+                  quote: selectionAnchor.quote,
+                  color,
+                  note,
+                  prefix: selectionAnchor.prefix,
+                  suffix: selectionAnchor.suffix,
+                  makeCloze,
+                });
+              } else {
+                const newHl: PassageHighlight = {
+                  id: `hl_sess_${Date.now().toString(36)}`,
+                  quote: selectionAnchor.quote,
+                  note,
+                  color,
+                  prefix: selectionAnchor.prefix,
+                  suffix: selectionAnchor.suffix,
+                };
+                setLocalFallbackHighlights((prev) => ({
+                  ...prev,
+                  [currentCard.id]: [...sharedHighlights, newHl],
+                }));
+                if (makeCloze) {
+                  onQuickExtractCard({
+                    deckId: currentCard.deckId,
+                    selectedText: selectionAnchor.quote,
+                    sourceTitle: currentCard.title || deckTitle,
+                  });
+                }
+              }
+              setSelectionAnchor(null);
+              try {
+                window.getSelection()?.removeAllRanges();
+              } catch {
+                // Ignore in synthetic test environments
+              }
+            }}
+            onDismiss={() => setSelectionAnchor(null)}
+          />
+
+          <ActiveHighlightPopover
+            highlight={
+              activePopoverHl
+                ? sharedHighlights.find((h) => h.id === activePopoverHl.highlightId) ||
+                  null
+                : null
+            }
+            anchorRect={activePopoverHl?.rect ?? null}
+            onUpdateHighlight={(hlId, patch) => {
+              if (onUpdatePassageHighlight) {
+                onUpdatePassageHighlight({ card: currentCard, highlightId: hlId, patch });
+              } else {
+                setLocalFallbackHighlights((prev) => ({
+                  ...prev,
+                  [currentCard.id]: sharedHighlights.map((h) =>
+                    h.id === hlId ? { ...h, ...patch } : h
+                  ),
+                }));
+              }
+            }}
+            onDeleteHighlight={(hlId) => {
+              if (onDeletePassageHighlight) {
+                onDeletePassageHighlight({ card: currentCard, highlightId: hlId });
+              } else {
+                setLocalFallbackHighlights((prev) => ({
+                  ...prev,
+                  [currentCard.id]: sharedHighlights.filter((h) => h.id !== hlId),
+                }));
+              }
+            }}
+            onConvertToCloze={(hl) => {
+              onQuickExtractCard({
+                deckId: currentCard.deckId,
+                selectedText: hl.quote,
+                sourceTitle: currentCard.title || deckTitle,
+              });
+            }}
+            onClose={() => setActivePopoverHl(null)}
+          />
+        </>
+      )}
     </div>
   );
 };
