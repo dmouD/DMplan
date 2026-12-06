@@ -34,6 +34,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Card,
+  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -129,7 +130,24 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
     [db.decks, focusDeckId]
   );
 
-  const sortedTasks = useMemo(() => sortTasksByPriority(db.tasks), [db.tasks]);
+  const taskSummaryByDate = useMemo(() => {
+    const map: Record<string, { total: number; pending: number }> = {};
+    for (const t of db.tasks) {
+      const entry = (map[t.dueDate] ??= { total: 0, pending: 0 });
+      entry.total += 1;
+      if (!t.completed) entry.pending += 1;
+    }
+    return map;
+  }, [db.tasks]);
+
+  const sortedTasks = useMemo(
+    () => sortTasksByPriority(db.tasks.filter((t) => t.dueDate === dueDate)),
+    [db.tasks, dueDate]
+  );
+  const completedDayTaskCount = useMemo(
+    () => sortedTasks.filter((t) => t.completed).length,
+    [sortedTasks]
+  );
   const { containerRef: plannerTasksRef, getRowAnimClass: getPlannerRowAnimClass } =
     useTaskListFlip(sortedTasks);
 
@@ -173,6 +191,23 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
         <Card className="gap-5">
           <CardHeader>
             <CardTitle className="text-[17px] font-bold">阶段学习与复习日程规划</CardTitle>
+            <CardAction className="flex items-center gap-1.5">
+              {dueDate !== todayKey && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  data-testid="planner-back-today-btn"
+                  onClick={() => setDueDate(todayKey)}
+                  className="h-6 px-2 text-xs text-primary hover:text-primary"
+                >
+                  回到今天
+                </Button>
+              )}
+              <Badge variant="soft" className="tabular-nums">
+                {dueDate === todayKey ? '今日' : dueDate} · {completedDayTaskCount}/{sortedTasks.length}
+              </Badge>
+            </CardAction>
           </CardHeader>
 
           <CardContent className="flex flex-col gap-5">
@@ -191,6 +226,7 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                   value={dueDate}
                   onChange={setDueDate}
                   todayKey={todayKey}
+                  taskSummaryByDate={taskSummaryByDate}
                 />
                 <TaskPriorityPicker value={priority} onChange={setPriority} />
               </div>
@@ -214,13 +250,17 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
               </div>
             </form>
 
-            {db.tasks.length === 0 ? (
+            {sortedTasks.length === 0 ? (
               <Empty className="border p-6 md:p-8">
                 <EmptyHeader>
                   <EmptyMedia variant="icon">
                     <ClipboardList />
                   </EmptyMedia>
-                  <EmptyDescription>暂无学习计划，在上方添加第一条吧</EmptyDescription>
+                  <EmptyDescription>
+                    {dueDate === todayKey
+                      ? '今日暂无学习计划，在上方添加第一条吧'
+                      : `${dueDate} 当天暂无学习计划，可在上方直接添加`}
+                  </EmptyDescription>
                 </EmptyHeader>
               </Empty>
             ) : (

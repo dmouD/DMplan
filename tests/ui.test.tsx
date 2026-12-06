@@ -15,7 +15,8 @@ import { AgentOrganizePanel } from '../src/components/AgentOrganizePanel';
 import { canReparentDeck } from '../src/core/analytics';
 import { parseMarkdownToStudyPack, planHierarchicalImport } from '../src/core/importer';
 import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
-import { createInitialFSRSState } from '../src/core/fsrs';
+import { createInitialFSRSState, toLocalDateKey } from '../src/core/fsrs';
+import { sortTasksByPriority } from '../src/components/TaskPriority';
 import type { DMplanDesktopAPI, StudyCard } from '../src/types/models';
 
 // Enable React 19 act environment
@@ -616,14 +617,26 @@ describe('DMplan End-to-End UI Integration', () => {
   });
 
   it('visually distinguishes 高/中/常规 task priorities, sorts unfinished tasks by priority, and creates tasks with the picked priority', async () => {
+    const todayKey = toLocalDateKey(new Date());
+    const otherDayKey = '2099-01-01';
     const db = createEmptyDatabase();
     const base = { estimatedMinutes: 25, createdAt: '2026-12-04T00:00:00Z' };
+
+    // Verify pure sort helper still breaks ties by dueDate across dates
+    expect(
+      sortTasksByPriority([
+        { ...base, id: 's_late', title: '晚', dueDate: '2026-12-06', priority: 'high', completed: false },
+        { ...base, id: 's_early', title: '早', dueDate: '2026-12-02', priority: 'high', completed: false },
+      ]).map((t) => t.id)
+    ).toEqual(['s_early', 's_late']);
+
     db.tasks = [
-      { ...base, id: 't_low', title: '常规任务', dueDate: '2026-12-04', priority: 'low', completed: false },
-      { ...base, id: 't_done_high', title: '已完成高优', dueDate: '2026-12-01', priority: 'high', completed: true },
-      { ...base, id: 't_mid', title: '中优任务', dueDate: '2026-12-04', priority: 'medium', completed: false },
-      { ...base, id: 't_high_late', title: '高优晚截止', dueDate: '2026-12-06', priority: 'high', completed: false },
-      { ...base, id: 't_high_early', title: '高优早截止', dueDate: '2026-12-02', priority: 'high', completed: false },
+      { ...base, id: 't_low', title: '常规任务', dueDate: todayKey, priority: 'low', completed: false },
+      { ...base, id: 't_done_high', title: '已完成高优', dueDate: todayKey, priority: 'high', completed: true },
+      { ...base, id: 't_mid', title: '中优任务', dueDate: todayKey, priority: 'medium', completed: false },
+      { ...base, id: 't_high_1', title: '高优早截止', dueDate: todayKey, priority: 'high', completed: false },
+      { ...base, id: 't_high_2', title: '高优晚截止', dueDate: todayKey, priority: 'high', completed: false },
+      { ...base, id: 't_other_day', title: '跨日隐藏任务', dueDate: otherDayKey, priority: 'high', completed: false },
     ];
     const onAddTask = vi.fn();
 
@@ -640,6 +653,7 @@ describe('DMplan End-to-End UI Integration', () => {
     });
 
     const rows = Array.from(container.querySelectorAll<HTMLElement>('[data-testid="planner-task-row"]'));
+    expect(container.textContent).not.toContain('跨日隐藏任务');
     expect(rows.map((r) => r.textContent?.match(/(常规任务|已完成高优|中优任务|高优晚截止|高优早截止)/)?.[0])).toEqual([
       '高优早截止',
       '高优晚截止',
@@ -2520,13 +2534,18 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(sectionBody.className).toContain('grid-rows-[1fr]');
   });
 
-  it('animates task completion strikethrough & renders complete floating month calendar in PlannerFocusView', async () => {
+  it('filters plan list strictly to the active calendar day, animates completion strikethrough, and switches days cleanly', async () => {
+    const now = new Date();
+    const todayKey = toLocalDateKey(now);
+    const tomorrowDate = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+    const tomorrowKey = toLocalDateKey(tomorrowDate);
+
     const initialDb = createEmptyDatabase();
     initialDb.tasks = [
       {
         id: 't_anim_1',
-        title: '明天有事需要处理',
-        dueDate: '2026-12-05',
+        title: '当天高优任务',
+        dueDate: todayKey,
         priority: 'high',
         completed: false,
         estimatedMinutes: 25,
@@ -2534,8 +2553,8 @@ describe('DMplan End-to-End UI Integration', () => {
       },
       {
         id: 't_anim_2',
-        title: '精读操作系统第1章',
-        dueDate: '2026-12-06',
+        title: '明日待办任务',
+        dueDate: tomorrowKey,
         priority: 'medium',
         completed: false,
         estimatedMinutes: 30,
@@ -2575,42 +2594,11 @@ describe('DMplan End-to-End UI Integration', () => {
       root.render(<Harness />);
     });
 
-    // 1. Verify full month calendar popover opens with all 7 weekdays & 42 day cells and updates date
-    const dateTrigger = container.querySelector<HTMLButtonElement>(
-      '[data-testid="planner-due-date-trigger"]'
-    )!;
-    expect(dateTrigger).toBeTruthy();
-    await act(async () => {
-      dateTrigger.click();
-    });
+    // 1. Initially on todayKey: shows ONLY today's task, NOT tomorrow's task!
+    expect(container.textContent).toContain('当天高优任务');
+    expect(container.textContent).not.toContain('明日待办任务');
 
-    const popover = document.body.querySelector<HTMLElement>(
-      '[data-testid="planner-calendar-popover"]'
-    )!;
-    expect(popover).toBeTruthy();
-    expect(popover.querySelectorAll('[data-testid="calendar-days-grid"] button').length).toBe(42);
-    expect(popover.textContent).toContain('一');
-    expect(popover.textContent).toContain('日');
-
-    const nextMonthBtn = popover.querySelector<HTMLButtonElement>(
-      '[data-testid="calendar-next-month"]'
-    )!;
-    await act(async () => {
-      nextMonthBtn.click();
-    });
-    const fifteenthBtn = Array.from(
-      popover.querySelectorAll<HTMLButtonElement>('[data-testid="calendar-days-grid"] button')
-    ).find((b) => b.textContent === '15')!;
-    const pickedDateKey = fifteenthBtn.getAttribute('data-date-key')!;
-    await act(async () => {
-      fifteenthBtn.click();
-    });
-    expect(document.body.querySelector('[data-testid="planner-calendar-popover"]')).toBeNull();
-    expect(
-      container.querySelector('[data-testid="planner-due-date-value"]')?.textContent
-    ).toBe(pickedDateKey);
-
-    // 2. Verify animated strikethrough sweep line & check-pop on task completion
+    // 2. Verify animated strikethrough sweep line & check-pop on today's task completion
     const firstRow = container.querySelector<HTMLElement>('[data-task-flip-id="t_anim_1"]')!;
     const strikeBefore = firstRow.querySelector<HTMLElement>(
       '[data-testid="task-strikethrough-line"]'
@@ -2629,6 +2617,52 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(
       toggledRow.querySelector('[data-testid="task-check-icon"]')!.className
     ).toContain('task-check-pop');
+
+    // 3. Switch calendar to "明天" -> hides today's task and shows ONLY tomorrow's task!
+    const dateTrigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="planner-due-date-trigger"]'
+    )!;
+    await act(async () => {
+      dateTrigger.click();
+    });
+
+    const popover = document.body.querySelector<HTMLElement>(
+      '[data-testid="planner-calendar-popover"]'
+    )!;
+    expect(popover).toBeTruthy();
+    expect(popover.querySelectorAll('[data-testid="calendar-days-grid"] button').length).toBe(42);
+
+    await act(async () => {
+      popover.querySelector<HTMLButtonElement>('[data-testid="calendar-quick-明天"]')!.click();
+    });
+    expect(document.body.querySelector('[data-testid="planner-calendar-popover"]')).toBeNull();
+    expect(container.textContent).not.toContain('当天高优任务');
+    expect(container.textContent).toContain('明日待办任务');
+
+    // 4. Switch to next month's 15th (empty day) -> shows day-specific empty state, then click "回到今天"
+    await act(async () => {
+      dateTrigger.click();
+    });
+    const popover2 = document.body.querySelector<HTMLElement>(
+      '[data-testid="planner-calendar-popover"]'
+    )!;
+    await act(async () => {
+      popover2.querySelector<HTMLButtonElement>('[data-testid="calendar-next-month"]')!.click();
+    });
+    const fifteenthBtn = Array.from(
+      popover2.querySelectorAll<HTMLButtonElement>('[data-testid="calendar-days-grid"] button')
+    ).find((b) => b.textContent === '15')!;
+    const pickedDateKey = fifteenthBtn.getAttribute('data-date-key')!;
+    await act(async () => {
+      fifteenthBtn.click();
+    });
+    expect(container.textContent).toContain(`${pickedDateKey} 当天暂无学习计划`);
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="planner-back-today-btn"]')!.click();
+    });
+    expect(container.textContent).toContain('当天高优任务');
+    expect(container.textContent).not.toContain('明日待办任务');
   });
 
   it('keeps Tutorial STEP 01 layout frame stable, reveals STEP 02 answer on Space without scrolling, and starts STEP 03 at phase ①', async () => {

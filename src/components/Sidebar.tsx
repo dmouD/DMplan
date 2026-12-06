@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { DMplanDatabase } from '../types/models';
 import { buildDeckTree, computeDeckStats, DeckNode, StreakSummary } from '../core/analytics';
+import { toLocalDateKey } from '../core/fsrs';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
@@ -80,6 +81,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
   }, [db.decks, db.cards, db.reviewLogs]);
   const totalActionable = globalStats.dueCount + globalStats.newAvailableCount;
+  const todayKey = toLocalDateKey(new Date());
 
   // Sliding active-tab indicator measured from the real DOM position
   const navRef = useRef<HTMLElement | null>(null);
@@ -190,7 +192,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'planner',
       label: '计划与专注',
       icon: <CalendarCheck2 className="size-[17px]" />,
-      badge: db.tasks.filter((t) => !t.completed).length || undefined,
+      badge:
+        db.tasks.filter((t) => t.dueDate === todayKey && !t.completed).length ||
+        undefined,
     },
     ...(!db.settings.hideTutorialInSidebar
       ? [

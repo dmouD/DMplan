@@ -7,6 +7,7 @@ interface PlannerDatePickerProps {
   value: string;
   onChange: (nextDate: string) => void;
   todayKey: string;
+  taskSummaryByDate?: Record<string, { total: number; pending: number }>;
   className?: string;
 }
 
@@ -84,6 +85,7 @@ export const PlannerDatePicker: React.FC<PlannerDatePickerProps> = ({
   value,
   onChange,
   todayKey,
+  taskSummaryByDate,
   className,
 }) => {
   const parsedValue = useMemo(() => parseDateKey(value || todayKey), [value, todayKey]);
@@ -278,6 +280,8 @@ export const PlannerDatePicker: React.FC<PlannerDatePickerProps> = ({
               {cells.map((cell) => {
                 const isSelected = cell.key === value;
                 const isToday = cell.key === todayKey;
+                const summary = taskSummaryByDate?.[cell.key];
+                const hasTasks = Boolean(summary && summary.total > 0);
                 return (
                   <button
                     key={cell.key}
@@ -285,7 +289,7 @@ export const PlannerDatePicker: React.FC<PlannerDatePickerProps> = ({
                     data-date-key={cell.key}
                     onClick={() => handleSelectDate(cell.key)}
                     className={cn(
-                      'inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg text-xs font-semibold tabular-nums transition-all duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                      'relative inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg text-xs font-semibold tabular-nums transition-all duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring',
                       isSelected
                         ? 'bg-primary font-extrabold text-primary-foreground shadow-xs'
                         : isToday
@@ -295,7 +299,20 @@ export const PlannerDatePicker: React.FC<PlannerDatePickerProps> = ({
                         : 'text-muted-foreground/45 hover:bg-muted/60 hover:text-muted-foreground'
                     )}
                   >
-                    {cell.day}
+                    <span>{cell.day}</span>
+                    {hasTasks && (
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'pointer-events-none absolute bottom-1 size-1 rounded-full',
+                          isSelected
+                            ? 'bg-primary-foreground'
+                            : summary!.pending > 0
+                            ? 'bg-hard'
+                            : 'bg-good'
+                        )}
+                      />
+                    )}
                   </button>
                 );
               })}

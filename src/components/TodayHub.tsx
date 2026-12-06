@@ -156,7 +156,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
   }, [db.decks, db.cards, db.reviewLogs]);
   const todayKey = toLocalDateKey(new Date());
   const todayTasks = useMemo(
-    () => sortTasksByPriority(db.tasks.filter((t) => t.dueDate <= todayKey)),
+    () => sortTasksByPriority(db.tasks.filter((t) => t.dueDate === todayKey)),
     [db.tasks, todayKey]
   );
   const { containerRef: todayTasksRef, getRowAnimClass: getTodayRowAnimClass } =
