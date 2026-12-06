@@ -133,6 +133,10 @@ interface ReaderStudioProps {
     docId: string,
     patch: Partial<ReadingDocument>
   ) => void;
+  onUpdateFolderMeta?: (
+    folderId: string,
+    patch: Partial<Pick<ReaderFolder, 'coverImageUri' | 'spineColor'>>
+  ) => void;
 }
 
 const sectionLabelClass =
@@ -202,6 +206,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   onToggle3DBookshelf,
   onCommitBookshelfImport,
   onUpdateDocumentMeta,
+  onUpdateFolderMeta,
 }) => {
   const [selectedDocId, setSelectedDocId] = useState<string>(
     initialDocId || db.documents[0]?.id || ''
@@ -775,6 +780,8 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           onOpenBookImportModal={openBookImportModal}
           onSwitchToClassicShelf={() => handleSet3DBookshelf(false)}
           onCreateFolder={(name) => createFolderInternal(name) || ''}
+          onUpdateFolderMeta={onUpdateFolderMeta}
+          onDeleteFolder={handleDeleteFolderInternal}
           onMoveDocumentToFolder={moveDocToFolder}
           onUpdateDocumentMeta={updateDocMetaInternal}
           onDeleteDocument={onDeleteDocument}

@@ -100,23 +100,25 @@ export interface ReadingSection {
   noteUpdatedAt?: string;
 }
 
-export interface ReaderFolder {
-  id: string;
-  name: string;
-  createdAt: string;
-}
-
 export type BookFormat = 'md' | 'mdx' | 'pdf' | 'epub';
 
 export type SpineThemeKey =
+  | 'emerald'
+  | 'teal'
   | 'navy'
-  | 'burgundy'
-  | 'forest'
-  | 'ochre'
+  | 'ocean'
   | 'slate'
-  | 'terracotta'
-  | 'plum'
-  | 'teal';
+  | 'indigo'
+  | 'forest'
+  | 'amber';
+
+export interface ReaderFolder {
+  id: string;
+  name: string;
+  coverImageUri?: string;
+  spineColor?: SpineThemeKey | string;
+  createdAt: string;
+}
 
 export interface ReadingDocument {
   id: string;

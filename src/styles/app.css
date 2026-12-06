@@ -1189,24 +1189,25 @@ html.theme-switching *::after {
 
 /* =========================================================
    INTERACTIVE 3D HARDCOVER BOOKSHELF & TWO-PAGE SPREAD
+   (DMplan Mint-Emerald & Cool Ice-Slate Palette)
    ========================================================= */
 .dmplan-shelf-stage {
   background:
-    radial-gradient(ellipse at 50% 36%, rgba(255, 255, 255, 0.78) 0%, rgba(245, 241, 232, 0.92) 72%, rgba(236, 230, 218, 0.96) 100%);
+    radial-gradient(ellipse at 50% 22%, #ffffff 0%, #f4faf7 56%, #eaf4f0 100%);
 }
 
 [data-theme='dark'] .dmplan-shelf-stage {
   background:
-    radial-gradient(ellipse at 50% 34%, rgba(30, 41, 59, 0.88) 0%, rgba(15, 23, 36, 0.96) 76%, rgba(10, 15, 26, 0.99) 100%);
+    radial-gradient(ellipse at 50% 22%, rgba(28, 45, 64, 0.94) 0%, rgba(18, 26, 38, 0.98) 65%, #0d131c 100%);
 }
 
 .dmplan-book-spine {
   position: relative;
   box-shadow:
-    inset 3px 0 5px rgba(255, 255, 255, 0.17),
-    inset 7px 0 1px rgba(0, 0, 0, 0.18),
-    inset -5px 0 9px rgba(0, 0, 0, 0.38),
-    0 12px 22px -8px rgba(15, 23, 42, 0.34);
+    inset 3px 0 5px rgba(255, 255, 255, 0.19),
+    inset 7px 0 1px rgba(0, 0, 0, 0.16),
+    inset -5px 0 9px rgba(0, 0, 0, 0.34),
+    0 12px 22px -8px rgba(15, 23, 42, 0.24);
   transition:
     transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 0.34s cubic-bezier(0.22, 1, 0.36, 1),
@@ -1229,12 +1230,12 @@ html.theme-switching *::after {
 
 .dmplan-book-spine:hover {
   transform: translateY(-10px);
-  filter: brightness(1.06);
+  filter: brightness(1.07);
   box-shadow:
-    inset 3px 0 6px rgba(255, 255, 255, 0.22),
-    inset 7px 0 1px rgba(0, 0, 0, 0.18),
-    inset -5px 0 9px rgba(0, 0, 0, 0.36),
-    0 20px 28px -10px rgba(15, 23, 42, 0.42);
+    inset 3px 0 6px rgba(255, 255, 255, 0.24),
+    inset 7px 0 1px rgba(0, 0, 0, 0.16),
+    inset -5px 0 9px rgba(0, 0, 0, 0.32),
+    0 20px 28px -10px rgba(15, 23, 42, 0.32);
 }
 
 .dmplan-spine-vertical-title {
@@ -1245,21 +1246,21 @@ html.theme-switching *::after {
 
 .dmplan-center-3d-book {
   transform-style: preserve-3d;
-  transform: perspective(1400px) rotateY(-6deg);
+  transform: perspective(1400px) rotateY(-7deg);
   transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.45s cubic-bezier(0.22, 1, 0.36, 1);
   box-shadow:
-    -8px 18px 34px -10px rgba(15, 23, 42, 0.28),
-    0 4px 12px rgba(15, 23, 42, 0.1);
+    -8px 18px 34px -10px rgba(15, 23, 42, 0.2),
+    0 4px 12px rgba(18, 173, 127, 0.08);
 }
 
 .dmplan-center-3d-book:hover {
   transform: perspective(1400px) rotateY(-2deg) translateY(-4px);
   box-shadow:
-    -10px 24px 42px -10px rgba(15, 23, 42, 0.34),
-    0 6px 16px rgba(15, 23, 42, 0.12);
+    -10px 24px 42px -10px rgba(15, 23, 42, 0.26),
+    0 6px 18px rgba(18, 173, 127, 0.14);
 }
 
-/* Hardcover page-block fore-edge thickness on the right side */
+/* Crisp cool-white page-block fore-edge thickness on the right side */
 .dmplan-center-3d-book::after {
   content: '';
   position: absolute;
@@ -1270,11 +1271,11 @@ html.theme-switching *::after {
   border-radius: 0 3px 3px 0;
   background: repeating-linear-gradient(
     90deg,
-    #efe9dd 0px,
-    #e2dacb 2px,
-    #f6f2e9 4px
+    #f8fafc 0px,
+    #e2e8f0 2px,
+    #ffffff 4px
   );
-  box-shadow: inset -1px 0 3px rgba(0, 0, 0, 0.18);
+  box-shadow: inset -1px 0 3px rgba(15, 23, 42, 0.14);
 }
 
 /* Spine groove crease on the left side of the front cover */
@@ -1289,8 +1290,8 @@ html.theme-switching *::after {
   pointer-events: none;
   background: linear-gradient(
     90deg,
-    rgba(0, 0, 0, 0.12),
-    rgba(255, 255, 255, 0.45)
+    rgba(15, 23, 42, 0.09),
+    rgba(255, 255, 255, 0.6)
   );
 }
 
@@ -1301,7 +1302,7 @@ html.theme-switching *::after {
   }
   to {
     opacity: 1;
-    transform: perspective(1400px) rotateY(-6deg) scale(1);
+    transform: perspective(1400px) rotateY(-7deg) scale(1);
   }
 }
 
@@ -1309,23 +1310,78 @@ html.theme-switching *::after {
   animation: shelf-cover-enter 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@keyframes shelf-spread-unfold {
-  from {
+/* 3D Hardcover Book Opening Animation (front cover swings open around left spine) */
+@keyframes book-cover-flip-open {
+  0% {
     opacity: 0;
-    transform: perspective(1500px) rotateX(4deg) scaleX(0.76) scaleY(0.95);
+    transform: perspective(1600px) rotateY(-54deg) scaleX(0.84) scaleY(0.95);
   }
-  to {
+  65% {
     opacity: 1;
-    transform: perspective(1500px) rotateX(0deg) scaleX(1) scaleY(1);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1600px) rotateY(0deg) scaleX(1) scaleY(1);
+  }
+}
+
+@keyframes book-front-leaf-swing {
+  0% {
+    opacity: 0.92;
+    transform: perspective(1600px) rotateY(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: perspective(1600px) rotateY(-155deg);
   }
 }
 
 .dmplan-book-spread {
-  transform-origin: center center;
-  animation: shelf-spread-unfold 0.44s cubic-bezier(0.22, 1, 0.36, 1) both;
+  transform-style: preserve-3d;
+  transform-origin: left center;
+  animation: book-cover-flip-open 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
   box-shadow:
-    0 26px 58px -16px rgba(15, 23, 42, 0.32),
-    0 4px 14px rgba(15, 23, 42, 0.08);
+    0 24px 52px -16px rgba(15, 23, 42, 0.22),
+    0 4px 16px rgba(18, 173, 127, 0.08);
+}
+
+.dmplan-cover-swing-overlay {
+  transform-origin: left center;
+  pointer-events: none;
+  animation: book-front-leaf-swing 0.46s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Inner Page Turn Animations (TOC pagination & TOC <-> Chapter Detail transitions) */
+@keyframes book-sheet-turn-next {
+  0% {
+    opacity: 0.25;
+    transform: perspective(1500px) rotateY(-22deg) translateX(16px);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1500px) rotateY(0deg) translateX(0);
+  }
+}
+
+@keyframes book-sheet-turn-prev {
+  0% {
+    opacity: 0.25;
+    transform: perspective(1500px) rotateY(22deg) translateX(-16px);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1500px) rotateY(0deg) translateX(0);
+  }
+}
+
+.dmplan-sheet-turn-next {
+  transform-origin: center center;
+  animation: book-sheet-turn-next 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dmplan-sheet-turn-prev {
+  transform-origin: center center;
+  animation: book-sheet-turn-prev 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 /* ---------- Respect reduced-motion preference ---------- */

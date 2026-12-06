@@ -1241,7 +1241,12 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto px-8 pt-6 pb-14" ref={scrollBodyRef}>
+        <main
+          className={`flex-1 overflow-y-auto px-8 pt-6 ${
+            activeTab === 'reader' && db.settings.enable3DBookshelf ? 'pb-5' : 'pb-14'
+          }`}
+          ref={scrollBodyRef}
+        >
           <div key={activeTab} className="page-transition">
           {activeTab === 'today' && (
             <TodayHub
@@ -1707,6 +1712,18 @@ export const App: React.FC = () => {
                           d.id === docId
                             ? { ...d, ...patch, updatedAt: nowIso }
                             : d
+                        ),
+                      }
+                    : prev
+                );
+              }}
+              onUpdateFolderMeta={(folderId, patch) => {
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        readerFolders: (prev.readerFolders || []).map((f) =>
+                          f.id === folderId ? { ...f, ...patch } : f
                         ),
                       }
                     : prev

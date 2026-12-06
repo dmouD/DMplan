@@ -3553,6 +3553,37 @@ describe('DMplan End-to-End UI Integration', () => {
 
   it('supports importing MDX/PDF/EPUB onto the bookshelf, dual-mode PDF canvas/reflow reading, and toggling the interactive 3D Bookshelf in Settings & header', async () => {
     const seed = createSeedDatabase(new Date('2026-12-06T10:00:00Z'));
+    // Add a multi-chapter top-level folder ("计算机组成原理") with 12 chapters (unsorted on disk to verify natural chapter sorting & 2-page TOC pagination)
+    seed.readerFolders = [
+      {
+        id: 'rf_coa',
+        name: '计算机组成原理',
+        createdAt: '2026-12-06T09:00:00Z',
+      },
+    ];
+    for (const chNum of [11, 2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 12]) {
+      seed.documents.push({
+        id: `doc_coa_${chNum}`,
+        title: `第${chNum}章 计算机组成核心专题 ${chNum}`,
+        deckId: seed.decks[0]?.id || 'deck_default',
+        folderId: 'rf_coa',
+        format: 'md',
+        markdown: `# 第${chNum}章 计算机组成核心专题 ${chNum}\n\n## ${chNum}.1 体系结构导论\n\n第 ${chNum} 章核心原理详解。`,
+        sections: [
+          {
+            id: `sec_coa_${chNum}_1`,
+            heading: `${chNum}.1 体系结构导论`,
+            level: 2,
+            content: `第 ${chNum} 章核心原理详解。`,
+            completed: chNum <= 3,
+            highlights: [],
+          },
+        ],
+        lastSectionId: `sec_coa_${chNum}_1`,
+        createdAt: '2026-12-06T09:00:00Z',
+        updatedAt: '2026-12-06T09:00:00Z',
+      });
+    }
     window.localStorage.setItem('dmplan_database_v1', JSON.stringify(seed));
 
     await act(async () => {
@@ -3691,12 +3722,78 @@ describe('DMplan End-to-End UI Integration', () => {
       container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
     });
 
-    // Full-stage 3D Spine Gallery is now active!
-    const gallery = container.querySelector('[data-testid="bookshelf-3d-gallery"]')!;
+    // Full-stage 3D Spine Gallery is now active (Level 1: 'shelf')!
+    const gallery = container.querySelector<HTMLElement>('[data-testid="bookshelf-3d-gallery"]')!;
     expect(gallery).toBeTruthy();
+    expect(gallery.getAttribute('data-view-stage')).toBe('shelf');
     expect(container.querySelector('[data-testid="shelf-3d-center-cover"]')).toBeTruthy();
 
-    // Click an EPUB spine -> unfold Two-Page Spread (OPEN / 翻阅) -> Enter Dual-Column Reading!
+    // Verify wheel event calls preventDefault() so outer page NEVER pulls down while browsing spines!
+    const wheelEv = new WheelEvent('wheel', {
+      deltaY: 120,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      gallery.dispatchEvent(wheelEv);
+    });
+    expect(wheelEv.defaultPrevented).toBe(true);
+
+    // Focus top-level folder book "计算机组成原理" -> flip open cover into Level 2 ('book-toc') two-page TOC!
+    const coaSpine = container.querySelector<HTMLButtonElement>(
+      '[data-testid="shelf-3d-spine-rf_coa"]'
+    );
+    if (coaSpine) {
+      await act(async () => {
+        coaSpine.click();
+      });
+    }
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-open-spread-btn"]')!.click();
+    });
+    expect(gallery.getAttribute('data-view-stage')).toBe('book-toc');
+    const tocSpread = container.querySelector('[data-testid="shelf-3d-book-toc-spread"]')!;
+    expect(tocSpread).toBeTruthy();
+    expect(tocSpread.textContent).toContain('《计算机组成原理》全书目录');
+    // Page 1/2 contains naturally sorted 第1章..第10章
+    expect(tocSpread.textContent).toContain('第1章 计算机组成核心专题 1');
+    expect(tocSpread.textContent).toContain('第10章 计算机组成核心专题 10');
+    expect(
+      container.querySelector('[data-testid="shelf-toc-page-indicator"]')!.textContent
+    ).toContain('1 / 2 页');
+
+    // Flip to Page 2/2 of TOC -> verify 第11章 & 第12章 appear -> click 第11章 to enter Level 3 ('chapter-detail')!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-toc-next-page-btn"]')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="shelf-toc-page-indicator"]')!.textContent
+    ).toContain('2 / 2 页');
+    expect(
+      container.querySelector('[data-testid="shelf-toc-chapter-doc_coa_11"]')
+    ).toBeTruthy();
+
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="shelf-toc-chapter-doc_coa_11"]')!.click();
+    });
+    expect(gallery.getAttribute('data-view-stage')).toBe('chapter-detail');
+    expect(
+      container.querySelector('[data-testid="shelf-3d-open-spread"]')!.textContent
+    ).toContain('第11章 计算机组成核心专题 11');
+
+    // Click outside chapter window on 3D shelf backdrop -> steps back from Level 3 ('chapter-detail') to Level 2 ('book-toc')!
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="shelf-3d-backdrop-area"]')!.click();
+    });
+    expect(gallery.getAttribute('data-view-stage')).toBe('book-toc');
+
+    // Click outside TOC window on 3D shelf backdrop again -> closes book back to Level 1 ('shelf')!
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="shelf-3d-backdrop-area"]')!.click();
+    });
+    expect(gallery.getAttribute('data-view-stage')).toBe('shelf');
+
+    // Also verify standalone unfiled EPUB book ("傲慢与偏见") opens & enters Dual-Column Reading!
     const epubDoc = savedAfterImport.documents.find((d: { format?: string }) => d.format === 'epub')!;
     const epubSpine = container.querySelector<HTMLButtonElement>(
       `[data-testid="shelf-3d-spine-${epubDoc.id}"]`
@@ -3731,7 +3828,10 @@ describe('DMplan End-to-End UI Integration', () => {
     // One-click switch back to Classic Shelf syncs setting back to false
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-switch-classic-btn"]')!.click();
-      await new Promise((r) => setTimeout(r, 220));
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event('beforeunload'));
+      await new Promise((r) => setTimeout(r, 50));
     });
     expect(container.querySelector('[data-testid="bookshelf-3d-gallery"]')).toBeNull();
     expect(

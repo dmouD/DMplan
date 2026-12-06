@@ -27,110 +27,117 @@ export interface SpineThemePalette {
 }
 
 export const BOOK_SPINE_THEMES: Record<SpineThemeKey, SpineThemePalette> = {
-  navy: {
-    key: 'navy',
-    label: '深海靛蓝',
-    spineBg: 'linear-gradient(90deg, #16263d 0%, #223859 18%, #1c304d 82%, #101d30 100%)',
-    spineEdgeDark: '#0d1726',
-    spineHighlight: 'rgba(255,255,255,0.16)',
-    spineText: '#f4efe6',
-    spineMuted: 'rgba(244,239,230,0.68)',
-    coverPaperBg: '#f6f2ea',
-    coverFrameBorder: '#223859',
-    coverAccent: '#223859',
-    badgeBg: '#223859',
-  },
-  burgundy: {
-    key: 'burgundy',
-    label: '勃艮第酒红',
-    spineBg: 'linear-gradient(90deg, #431920 0%, #632630 18%, #552029 82%, #331117 100%)',
-    spineEdgeDark: '#2a0d12',
-    spineHighlight: 'rgba(255,240,235,0.16)',
-    spineText: '#f7efe8',
-    spineMuted: 'rgba(247,239,232,0.68)',
-    coverPaperBg: '#f7f1eb',
-    coverFrameBorder: '#632630',
-    coverAccent: '#7c2d3a',
-    badgeBg: '#632630',
-  },
-  forest: {
-    key: 'forest',
-    label: '松针墨绿',
-    spineBg: 'linear-gradient(90deg, #183028 0%, #24473b 18%, #1e3d32 82%, #11231d 100%)',
-    spineEdgeDark: '#0e1d18',
-    spineHighlight: 'rgba(236,253,245,0.16)',
-    spineText: '#f2f4ec',
-    spineMuted: 'rgba(242,244,236,0.68)',
-    coverPaperBg: '#f3f5ee',
-    coverFrameBorder: '#24473b',
-    coverAccent: '#1f513f',
-    badgeBg: '#24473b',
-  },
-  ochre: {
-    key: 'ochre',
-    label: '琥珀暖棕',
-    spineBg: 'linear-gradient(90deg, #4e3418 0%, #6e4a23 18%, #5e3f1d 82%, #3b2610 100%)',
-    spineEdgeDark: '#301f0d',
-    spineHighlight: 'rgba(255,248,235,0.17)',
-    spineText: '#fbf3e6',
-    spineMuted: 'rgba(251,243,230,0.68)',
-    coverPaperBg: '#f8f3e8',
-    coverFrameBorder: '#6e4a23',
-    coverAccent: '#855828',
-    badgeBg: '#6e4a23',
-  },
-  slate: {
-    key: 'slate',
-    label: '黛青岩灰',
-    spineBg: 'linear-gradient(90deg, #242c35 0%, #36414e 18%, #2e3844 82%, #1b2229 100%)',
-    spineEdgeDark: '#161c22',
-    spineHighlight: 'rgba(255,255,255,0.15)',
-    spineText: '#f3f1ec',
-    spineMuted: 'rgba(243,241,236,0.66)',
-    coverPaperBg: '#f4f3ef',
-    coverFrameBorder: '#36414e',
-    coverAccent: '#36414e',
-    badgeBg: '#36414e',
-  },
-  terracotta: {
-    key: 'terracotta',
-    label: '赤陶砖红',
-    spineBg: 'linear-gradient(90deg, #5c2718 0%, #823924 18%, #70301e 82%, #471d11 100%)',
-    spineEdgeDark: '#3a170d',
-    spineHighlight: 'rgba(255,243,234,0.17)',
-    spineText: '#faf1e8',
-    spineMuted: 'rgba(250,241,232,0.68)',
-    coverPaperBg: '#f8f1ea',
-    coverFrameBorder: '#823924',
-    coverAccent: '#9a4229',
-    badgeBg: '#823924',
-  },
-  plum: {
-    key: 'plum',
-    label: '紫檀暮色',
-    spineBg: 'linear-gradient(90deg, #32213a 0%, #493155 18%, #3e2949 82%, #24172b 100%)',
-    spineEdgeDark: '#1d1223',
-    spineHighlight: 'rgba(250,240,255,0.15)',
-    spineText: '#f5eff8',
-    spineMuted: 'rgba(245,239,248,0.68)',
-    coverPaperBg: '#f6f2f7',
-    coverFrameBorder: '#493155',
-    coverAccent: '#583b66',
-    badgeBg: '#493155',
+  emerald: {
+    key: 'emerald',
+    label: '薄荷翠绿',
+    spineBg: 'linear-gradient(90deg, #0b5d46 0%, #118464 18%, #0e7256 82%, #084735 100%)',
+    spineEdgeDark: '#06392b',
+    spineHighlight: 'rgba(236,253,245,0.2)',
+    spineText: '#f0fdf8',
+    spineMuted: 'rgba(240,253,248,0.72)',
+    coverPaperBg: '#ffffff',
+    coverFrameBorder: '#12ad7f',
+    coverAccent: '#0f9f73',
+    badgeBg: '#12ad7f',
   },
   teal: {
     key: 'teal',
     label: '孔雀松石',
-    spineBg: 'linear-gradient(90deg, #133840 0%, #1c515c 18%, #17454f 82%, #0d2930 100%)',
-    spineEdgeDark: '#0a2026',
-    spineHighlight: 'rgba(236,254,255,0.16)',
-    spineText: '#eff7f6',
-    spineMuted: 'rgba(239,247,246,0.68)',
-    coverPaperBg: '#f1f6f5',
-    coverFrameBorder: '#1c515c',
-    coverAccent: '#1c515c',
-    badgeBg: '#1c515c',
+    spineBg: 'linear-gradient(90deg, #0f4c5c 0%, #16697a 18%, #125a69 82%, #0a3844 100%)',
+    spineEdgeDark: '#082c36',
+    spineHighlight: 'rgba(236,254,255,0.18)',
+    spineText: '#f0fdfa',
+    spineMuted: 'rgba(240,253,250,0.7)',
+    coverPaperBg: '#ffffff',
+    coverFrameBorder: '#16697a',
+    coverAccent: '#0e7490',
+    badgeBg: '#0e7490',
   },
+  navy: {
+    key: 'navy',
+    label: '深海靛蓝',
+    spineBg: 'linear-gradient(90deg, #162b49 0%, #21406b 18%, #1c365b 82%, #102038 100%)',
+    spineEdgeDark: '#0c182b',
+    spineHighlight: 'rgba(239,246,255,0.18)',
+    spineText: '#f1f5f9',
+    spineMuted: 'rgba(241,245,249,0.7)',
+    coverPaperBg: '#ffffff',
+    coverFrameBorder: '#21406b',
+    coverAccent: '#1d4ed8',
+    badgeBg: '#21406b',
+  },
+  ocean: {
+    key: 'ocean',
+    label: '晴空蔚蓝',
+    spineBg: 'linear-gradient(90deg, #124670 0%, #1b649e 18%, #165587 82%, #0d3556 100%)',
+    spineEdgeDark: '#0a2942',
+    spineHighlight: 'rgba(224,242,254,0.2)',
+    spineText: '#f0f9ff',
+    spineMuted: 'rgba(240,249,255,0.72)',
+    coverPaperBg: '#ffffff',
+    coverFrameBorder: '#0284c7',
+    coverAccent: '#0284c7',
+    badgeBg: '#0284c7',
+  },
+  slate: {
+    key: 'slate',
+    label: '青黛岩灰',
+    spineBg: 'linear-gradient(90deg, #243242 0%, #33465c 18%, #2b3b4e 82%, #192430 100%)',
+    spineEdgeDark: '#131b24',
+    spineHighlight: 'rgba(248,250,252,0.16)',
+    spineText: '#f8fafc',
+    spineMuted: 'rgba(248,250,252,0.68)',
+    coverPaperBg: '#ffffff',
+    coverFrameBorder: '#33465c',
+    coverAccent: '#334155',
+    badgeBg: '#33465c',
+  },
+  indigo: {
+    key: 'indigo',
+    label: '星云靛紫',
+    spineBg: 'linear-gradient(90deg, #2b2658 0%, #3f377f 18%, #352f6d 82%, #1f1b42 100%)',
+    spineEdgeDark: '#171433',
+    spineHighlight: 'rgba(238,242,255,0.18)',
+    spineText: '#f5f3ff',
+    spineMuted: 'rgba(245,243,255,0.7)',
+    coverPaperBg: '#ffffff',
+    coverFrameBorder: '#4f46e5',
+    coverAccent: '#4f46e5',
+    badgeBg: '#4338ca',
+  },
+  forest: {
+    key: 'forest',
+    label: '松林森绿',
+    spineBg: 'linear-gradient(90deg, #173b30 0%, #225747 18%, #1d4a3c 82%, #102b23 100%)',
+    spineEdgeDark: '#0c201a',
+    spineHighlight: 'rgba(236,253,245,0.17)',
+    spineText: '#f0fdf4',
+    spineMuted: 'rgba(240,253,244,0.7)',
+    coverPaperBg: '#ffffff',
+    coverFrameBorder: '#225747',
+    coverAccent: '#15803d',
+    badgeBg: '#225747',
+  },
+  amber: {
+    key: 'amber',
+    label: '琥珀暖金',
+    spineBg: 'linear-gradient(90deg, #6d4414 0%, #965f1d 18%, #805018 82%, #52320e 100%)',
+    spineEdgeDark: '#40270a',
+    spineHighlight: 'rgba(254,243,199,0.2)',
+    spineText: '#fffbeb',
+    spineMuted: 'rgba(255,251,235,0.72)',
+    coverPaperBg: '#ffffff',
+    coverFrameBorder: '#b45309',
+    coverAccent: '#b45309',
+    badgeBg: '#b45309',
+  },
+};
+
+const LEGACY_SPINE_MAP: Record<string, SpineThemeKey> = {
+  burgundy: 'indigo',
+  ochre: 'amber',
+  terracotta: 'ocean',
+  plum: 'indigo',
 };
 
 export const SPINE_THEME_KEYS = Object.keys(BOOK_SPINE_THEMES) as SpineThemeKey[];
@@ -201,12 +208,17 @@ export function pickDeterministicSpineKey(seed: string): SpineThemeKey {
 }
 
 export function resolveBookSpineTheme(
-  doc: Pick<ReadingDocument, 'id' | 'title' | 'spineColor'>
+  item: { id: string; title?: string; name?: string; spineColor?: string }
 ): SpineThemePalette {
-  if (doc.spineColor && doc.spineColor in BOOK_SPINE_THEMES) {
-    return BOOK_SPINE_THEMES[doc.spineColor as SpineThemeKey];
+  const rawKey = item.spineColor || '';
+  if (rawKey && rawKey in BOOK_SPINE_THEMES) {
+    return BOOK_SPINE_THEMES[rawKey as SpineThemeKey];
   }
-  return BOOK_SPINE_THEMES[pickDeterministicSpineKey(`${doc.id}::${doc.title}`)];
+  if (rawKey && rawKey in LEGACY_SPINE_MAP) {
+    return BOOK_SPINE_THEMES[LEGACY_SPINE_MAP[rawKey]];
+  }
+  const label = item.title || item.name || '';
+  return BOOK_SPINE_THEMES[pickDeterministicSpineKey(`${item.id}::${label}`)];
 }
 
 export function extractPdfPageMarker(sectionContent: string): number | null {
