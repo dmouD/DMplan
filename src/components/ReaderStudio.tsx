@@ -117,7 +117,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   }, [initialDocId, db.documents]);
 
   // Local fallback state when mounted standalone in tests without folder persistence callbacks
-  const [localFolders, setLocalFolders] = useState<ReaderFolder[]>([]);
+  const [localFolders, setLocalFolders] = useState<ReaderFolder[]>(
+    () => db.readerFolders || []
+  );
   const [localDocFolderMap, setLocalDocFolderMap] = useState<Record<string, string | null>>({});
 
   const folders: ReaderFolder[] = onCreateFolder
@@ -134,9 +136,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     return folders.some((f) => f.id === rawId) ? rawId : null;
   };
 
-  // Bookshelf search & folder collapse/expand state
+  // Bookshelf search & folder expand/collapse state (default: collapsed on first entry)
   const [searchQuery, setSearchQuery] = useState('');
-  const [collapsedFolderIds, setCollapsedFolderIds] = useState<Set<string>>(
+  const [expandedFolderIds, setExpandedFolderIds] = useState<Set<string>>(
     () => new Set()
   );
   const [creatingFolder, setCreatingFolder] = useState(false);
@@ -288,10 +290,10 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   }, [db.documents, folders, isSearching, normalizedQuery, localDocFolderMap]);
 
   const allFoldersCollapsed =
-    folders.length > 0 && folders.every((f) => collapsedFolderIds.has(f.id));
+    folders.length > 0 && !folders.some((f) => expandedFolderIds.has(f.id));
 
-  const toggleFolderCollapsed = (folderId: string) => {
-    setCollapsedFolderIds((prev) => {
+  const toggleFolderExpanded = (folderId: string) => {
+    setExpandedFolderIds((prev) => {
       const next = new Set(prev);
       if (next.has(folderId)) next.delete(folderId);
       else next.add(folderId);
@@ -301,9 +303,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
   const toggleAllFolders = () => {
     if (allFoldersCollapsed) {
-      setCollapsedFolderIds(new Set());
+      setExpandedFolderIds(new Set(folders.map((f) => f.id)));
     } else {
-      setCollapsedFolderIds(new Set(folders.map((f) => f.id)));
+      setExpandedFolderIds(new Set());
     }
   };
 
@@ -314,9 +316,10 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
       (f) => f.name.trim().toLowerCase() === trimmed.toLowerCase()
     );
     if (existing) {
-      setCollapsedFolderIds((prev) => {
+      setExpandedFolderIds((prev) => {
+        if (prev.has(existing.id)) return prev;
         const next = new Set(prev);
-        next.delete(existing.id);
+        next.add(existing.id);
         return next;
       });
       return existing.id;
@@ -324,9 +327,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     if (onCreateFolder) {
       const createdId = onCreateFolder(trimmed);
       if (typeof createdId === 'string' && createdId) {
-        setCollapsedFolderIds((prev) => {
+        setExpandedFolderIds((prev) => {
           const next = new Set(prev);
-          next.delete(createdId);
+          next.add(createdId);
           return next;
         });
         return createdId;
@@ -338,6 +341,11 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
       ...prev,
       { id, name: trimmed, createdAt: new Date().toISOString() },
     ]);
+    setExpandedFolderIds((prev) => {
+      const next = new Set(prev);
+      next.add(id);
+      return next;
+    });
     return id;
   };
 
@@ -376,7 +384,8 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
         return next;
       });
     }
-    setCollapsedFolderIds((prev) => {
+    setExpandedFolderIds((prev) => {
+      if (!prev.has(folderId)) return prev;
       const next = new Set(prev);
       next.delete(folderId);
       return next;
@@ -390,10 +399,10 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
       setLocalDocFolderMap((prev) => ({ ...prev, [docId]: folderId }));
     }
     if (folderId) {
-      setCollapsedFolderIds((prev) => {
-        if (!prev.has(folderId)) return prev;
+      setExpandedFolderIds((prev) => {
+        if (prev.has(folderId)) return prev;
         const next = new Set(prev);
-        next.delete(folderId);
+        next.add(folderId);
         return next;
       });
     }
@@ -803,10 +812,10 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
               {/* Folder Accordions */}
               {visibleFolderEntries.map(({ folder, docs, folderMatched }) => {
-                // Auto-expand matching folders during search; otherwise respect manual state
+                // Auto-expand matching folders during search; otherwise collapsed by default unless expanded
                 const isExpanded = isSearching
                   ? true
-                  : !collapsedFolderIds.has(folder.id);
+                  : expandedFolderIds.has(folder.id);
                 const isEditingThis = editingFolderId === folder.id;
                 const isDropOver = dragOverTarget === folder.id;
                 const containsActiveDoc = docs.some((d) => d.id === activeDoc.id);
@@ -884,7 +893,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                             type="button"
                             aria-expanded={isExpanded}
                             data-testid={`reader-folder-toggle-${folder.id}`}
-                            onClick={() => toggleFolderCollapsed(folder.id)}
+                            onClick={() => toggleFolderExpanded(folder.id)}
                             className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none"
                           >
                             <ChevronRight

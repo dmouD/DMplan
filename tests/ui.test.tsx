@@ -2815,6 +2815,7 @@ describe('DMplan End-to-End UI Integration', () => {
         id: 'doc_rl1',
         title: '贝尔曼最优方程推导讲义',
         deckId: 'd_rl',
+        folderId: 'preset_rl_folder',
         markdown: '# 贝尔曼最优方程推导讲义\n\n## 压缩映射定理\n\n算子满足 γ 收缩性质。',
         sections: [
           {
@@ -2831,6 +2832,13 @@ describe('DMplan End-to-End UI Integration', () => {
         updatedAt: nowIso,
       },
     ];
+    initialDb.readerFolders = [
+      {
+        id: 'preset_rl_folder',
+        name: '强化学习讲义集',
+        createdAt: nowIso,
+      },
+    ];
 
     await act(async () => {
       root.render(
@@ -2844,6 +2852,17 @@ describe('DMplan End-to-End UI Integration', () => {
         />
       );
     });
+
+    // 0. Pre-existing folders start collapsed by default on first entry into ReaderStudio!
+    const presetToggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="reader-folder-toggle-preset_rl_folder"]'
+    )!;
+    const presetBody = container.querySelector<HTMLElement>(
+      '[data-testid="reader-folder-body-preset_rl_folder"]'
+    )!;
+    expect(presetToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(presetBody.getAttribute('data-expanded')).toBe('false');
+    expect(presetBody.className).toContain('grid-rows-[0fr]');
 
     // 1. Create folder "操作系统专卷" and move doc_os1 + doc_os2 into it
     await act(async () => {
