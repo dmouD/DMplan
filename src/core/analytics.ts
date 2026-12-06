@@ -26,6 +26,14 @@ export interface DeckDailyStats {
   averageRetention: number; // 0..100
 }
 
+export interface AllDeckStatsSnapshot {
+  deckTree: DeckNode[];
+  globalStats: DeckDailyStats;
+  statsByDeckId: Map<string, DeckDailyStats>;
+  activeTotalByDeckId: Map<string, number>;
+  directTotalByDeckId: Map<string, number>;
+}
+
 export function buildDeckTree(decks: Deck[]): DeckNode[] {
   const map = new Map<string, DeckNode>();
   for (const d of decks) {
@@ -179,6 +187,212 @@ export function computeDeckStats(
     studiedTodayNew: newCardsSeenToday,
     studiedTodayReview: reviewsToday,
     averageRetention: avgRetention,
+  };
+}
+
+interface RawDeckAcc {
+  directAllCount: number;
+  activeTotal: number;
+  unseenCount: number;
+  dueRawCount: number;
+  learningCount: number;
+  masteredCount: number;
+  passageCount: number;
+  activeLearnedCount: number;
+  retentionSum: number;
+  seenNewCardIds: Set<string> | null;
+  reviewsToday: number;
+}
+
+function createRawDeckAcc(): RawDeckAcc {
+  return {
+    directAllCount: 0,
+    activeTotal: 0,
+    unseenCount: 0,
+    dueRawCount: 0,
+    learningCount: 0,
+    masteredCount: 0,
+    passageCount: 0,
+    activeLearnedCount: 0,
+    retentionSum: 0,
+    seenNewCardIds: null,
+    reviewsToday: 0,
+  };
+}
+
+function mergeRawDeckAcc(target: RawDeckAcc, child: RawDeckAcc): void {
+  target.activeTotal += child.activeTotal;
+  target.unseenCount += child.unseenCount;
+  target.dueRawCount += child.dueRawCount;
+  target.learningCount += child.learningCount;
+  target.masteredCount += child.masteredCount;
+  target.passageCount += child.passageCount;
+  target.activeLearnedCount += child.activeLearnedCount;
+  target.retentionSum += child.retentionSum;
+  target.reviewsToday += child.reviewsToday;
+  if (child.seenNewCardIds && child.seenNewCardIds.size > 0) {
+    if (!target.seenNewCardIds) {
+      target.seenNewCardIds = new Set(child.seenNewCardIds);
+    } else {
+      for (const id of child.seenNewCardIds) target.seenNewCardIds.add(id);
+    }
+  }
+}
+
+function finalizeDeckStatsFromAcc(
+  deckId: string,
+  acc: RawDeckAcc,
+  dailyNewLimit: number,
+  dailyReviewLimit: number
+): DeckDailyStats {
+  const newCardsSeenToday = acc.seenNewCardIds ? acc.seenNewCardIds.size : 0;
+  const remainingNewQuota = Math.max(0, dailyNewLimit - newCardsSeenToday);
+  const remainingReviewQuota = Math.max(0, dailyReviewLimit - acc.reviewsToday);
+  const avgRetention =
+    acc.activeLearnedCount > 0
+      ? Math.round((acc.retentionSum / acc.activeLearnedCount) * 100)
+      : 100;
+
+  return {
+    deckId,
+    totalCards: acc.activeTotal,
+    dueCount: Math.min(acc.dueRawCount, remainingReviewQuota),
+    newAvailableCount: Math.min(acc.unseenCount, remainingNewQuota),
+    learningCount: acc.learningCount,
+    masteredCount: acc.masteredCount,
+    passageCount: acc.passageCount,
+    studiedTodayNew: newCardsSeenToday,
+    studiedTodayReview: acc.reviewsToday,
+    averageRetention: avgRetention,
+  };
+}
+
+/**
+ * Single-pass O(D + N + L) bottom-up aggregation for all decks and global summary.
+ * Eliminates O(D^2 + D * N) redundant scans when thousands of cards and deep deck trees exist.
+ */
+export function computeAllDeckStatsMap(
+  db: Pick<DMplanDatabase, 'decks' | 'cards' | 'reviewLogs'>,
+  now: Date = new Date()
+): AllDeckStatsSnapshot {
+  const deckTree = buildDeckTree(db.decks);
+  const nowMs = now.getTime();
+  const todayKey = toLocalDateKey(now);
+
+  const directAccByDeck = new Map<string, RawDeckAcc>();
+  for (const d of db.decks) {
+    directAccByDeck.set(d.id, createRawDeckAcc());
+  }
+
+  for (const c of db.cards) {
+    const acc = directAccByDeck.get(c.deckId);
+    if (!acc) continue;
+    acc.directAllCount += 1;
+    if (c.fsrs.suspended) continue;
+
+    acc.activeTotal += 1;
+    const isMastered = Boolean(c.fsrs.mastered);
+    if (c.fsrs.state === 'new') {
+      if (!isMastered) acc.unseenCount += 1;
+    } else {
+      if (!isMastered && Date.parse(c.fsrs.due) <= nowMs) {
+        acc.dueRawCount += 1;
+      }
+      if (
+        !isMastered &&
+        (c.fsrs.state === 'learning' || c.fsrs.state === 'relearning')
+      ) {
+        acc.learningCount += 1;
+      }
+      if (c.fsrs.stability > 0) {
+        const elapsed = c.fsrs.lastReview
+          ? Math.max(0, (nowMs - Date.parse(c.fsrs.lastReview)) / 86_400_000)
+          : 0;
+        acc.retentionSum += computeRetrievability(elapsed, c.fsrs.stability);
+        acc.activeLearnedCount += 1;
+      }
+    }
+
+    if (isMastered || c.fsrs.stability >= 21) {
+      acc.masteredCount += 1;
+    }
+    if (c.cardType === 'passage') {
+      acc.passageCount += 1;
+    }
+  }
+
+  for (const l of db.reviewLogs) {
+    if (l.dateKey !== todayKey) continue;
+    const acc = directAccByDeck.get(l.deckId);
+    if (!acc) continue;
+    if (l.stateBefore === 'new') {
+      if (!acc.seenNewCardIds) acc.seenNewCardIds = new Set();
+      acc.seenNewCardIds.add(l.cardId);
+    } else {
+      acc.reviewsToday += 1;
+    }
+  }
+
+  const statsByDeckId = new Map<string, DeckDailyStats>();
+  const activeTotalByDeckId = new Map<string, number>();
+  const directTotalByDeckId = new Map<string, number>();
+
+  for (const [id, acc] of directAccByDeck) {
+    directTotalByDeckId.set(id, acc.directAllCount);
+  }
+
+  const rollupNode = (node: DeckNode): RawDeckAcc => {
+    const base = directAccByDeck.get(node.id) ?? createRawDeckAcc();
+    const combined: RawDeckAcc = {
+      ...base,
+      seenNewCardIds: base.seenNewCardIds ? new Set(base.seenNewCardIds) : null,
+    };
+    for (const child of node.children) {
+      const childAcc = rollupNode(child);
+      mergeRawDeckAcc(combined, childAcc);
+    }
+    activeTotalByDeckId.set(node.id, combined.activeTotal);
+    statsByDeckId.set(
+      node.id,
+      finalizeDeckStatsFromAcc(
+        node.id,
+        combined,
+        node.dailyNewLimit,
+        node.dailyReviewLimit
+      )
+    );
+    return combined;
+  };
+
+  const globalAcc = createRawDeckAcc();
+  for (const root of deckTree) {
+    const rootAcc = rollupNode(root);
+    mergeRawDeckAcc(globalAcc, rootAcc);
+  }
+
+  const topDecks = db.decks.filter((d) => !d.parentId);
+  const globalNewLimit =
+    topDecks.length > 0
+      ? topDecks.reduce((sum, d) => sum + d.dailyNewLimit, 0)
+      : 30;
+  const globalReviewLimit =
+    topDecks.length > 0
+      ? topDecks.reduce((sum, d) => sum + d.dailyReviewLimit, 0)
+      : 200;
+
+  const globalStats = finalizeDeckStatsFromAcc(
+    'all',
+    globalAcc,
+    globalNewLimit,
+    globalReviewLimit
+  );
+
+  return {
+    deckTree,
+    globalStats,
+    statsByDeckId,
+    activeTotalByDeckId,
+    directTotalByDeckId,
   };
 }
 

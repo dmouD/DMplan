@@ -3097,4 +3097,131 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(mediaImg).toBeTruthy();
     expect(mediaImg.getAttribute('src')).toContain('data:image/svg+xml');
   });
+
+  it('progressively mounts 1,400+ cards in DecksView without DOM bloat while preserving full batch-select and tree fold', async () => {
+    const nowIso = '2026-12-06T09:00:00Z';
+    const bigDb = createEmptyDatabase();
+    bigDb.decks = [
+      {
+        id: 'd_root',
+        name: '计算机统考408',
+        parentId: null,
+        description: '海量卡片性能回归测试',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 30,
+        dailyReviewLimit: 200,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_sub_1',
+        name: '数据结构第1章',
+        parentId: 'd_root',
+        description: '',
+        icon: 'Layers',
+        accentColor: '#3B82F6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_sub_2',
+        name: '操作系统第1章',
+        parentId: 'd_root',
+        description: '',
+        icon: 'Layers',
+        accentColor: '#8B5CF6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    for (let i = 0; i < 1400; i++) {
+      bigDb.cards.push({
+        id: `bulk_${i}`,
+        deckId: i % 2 === 0 ? 'd_sub_1' : 'd_sub_2',
+        cardType: 'basic',
+        title: `高频考点卡片 #${i + 1}`,
+        front: `问题 ${i + 1}`,
+        back: `答案 ${i + 1}`,
+        tags: ['408'],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        fsrs: {
+          state: 'new',
+          stability: 0,
+          difficulty: 0,
+          elapsedDays: 0,
+          scheduledDays: 0,
+          reps: 0,
+          lapses: 0,
+          due: nowIso,
+          lastReview: null,
+          mastered: false,
+          suspended: false,
+        },
+      });
+    }
+
+    localStorage.setItem('dmplan_database_v1', JSON.stringify(bigDb));
+    await act(async () => {
+      root.render(<App />);
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // Navigate to 知识牌组 (1,400 cards in 全部牌组汇总)
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="decks"]')!.click();
+    });
+
+    // Only the initial progressive window (48 rows) is mounted, NOT 1,400 DOM rows!
+    const initialRows = container.querySelectorAll('.deck-card-row');
+    expect(initialRows.length).toBe(48);
+    const loadMoreBar = container.querySelector('[data-testid="deck-cards-load-more"]')!;
+    expect(loadMoreBar).toBeTruthy();
+    expect(loadMoreBar.textContent).toContain('48 / 1400');
+
+    // Only the first 12 rows carry keyframe entrance animation
+    const animatedRows = container.querySelectorAll('.deck-card-row.list-row-enter');
+    expect(animatedRows.length).toBe(12);
+
+    // Load one more batch (+72 -> 120 rows)
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="deck-cards-load-batch-btn"]')!
+        .click();
+    });
+    expect(container.querySelectorAll('.deck-card-row').length).toBe(120);
+
+    // Batch select-all still selects all 1,400 filtered cards, not just the 120 visible rows!
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="toggle-batch-move-btn"]')!
+        .click();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="batch-select-all-btn"]')!
+        .click();
+    });
+    expect(
+      container.querySelector('[data-testid="batch-move-bar"]')?.textContent
+    ).toContain('已勾选 1400 张');
+
+    // One-click tree collapse folds child sub-chapters cleanly
+    expect(container.querySelector('[data-testid="deck-tree-node-d_sub_1"]')).toBeTruthy();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="deck-tree-collapse-all-btn"]')!
+        .click();
+    });
+    expect(container.querySelector('[data-testid="deck-tree-node-d_sub_1"]')).toBeNull();
+  });
 });
