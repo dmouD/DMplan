@@ -111,7 +111,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const allSubtreesCollapsed =
     expandableDeckIds.length > 0 &&
-    expandableDeckIds.every((id) => collapsedDeckIds.has(id));
+    deckTree.every((r) => r.children.length === 0 || collapsedDeckIds.has(r.id));
 
   const toggleDeckSubtree = (e: React.MouseEvent, deckId: string) => {
     e.stopPropagation();

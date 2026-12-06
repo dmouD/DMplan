@@ -130,6 +130,40 @@ html.theme-switching *::after {
   contain-intrinsic-size: auto 76px;
 }
 
+.deck-tree-accordion {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.deck-tree-accordion[data-expanded='true'] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.deck-tree-accordion-inner {
+  min-height: 0;
+  overflow: hidden;
+  transform: translateY(-4px);
+  transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.deck-tree-accordion[data-expanded='true'] > .deck-tree-accordion-inner {
+  transform: translateY(0);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .deck-tree-accordion,
+  .deck-tree-accordion-inner {
+    transition: none;
+  }
+}
+
 /* ---------- Plan task completion & strikethrough choreography ---------- */
 .task-check-pop {
   animation: task-check-pop 0.38s cubic-bezier(0.34, 1.36, 0.64, 1);

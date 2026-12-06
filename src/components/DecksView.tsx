@@ -344,8 +344,8 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const [contextMenu, setContextMenu] = useState<DeckContextMenuState | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
 
-  // Tree collapse & drag-and-drop reparenting / card-drop state
-  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+  // Tree expand/collapse & drag-and-drop reparenting / card-drop state (default: collapsed on entry)
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
   const [dropTargetId, setDropTargetId] = useState<'__root__' | string | null>(null);
   const dragPayloadRef = useRef<DragPayload | null>(null);
@@ -447,9 +447,11 @@ export const DecksView: React.FC<DecksViewProps> = ({
     };
   }, [deckTree]);
 
-  const allTreeCollapsed =
-    expandableTreeIds.length > 0 &&
-    expandableTreeIds.every((id) => collapsedIds.has(id));
+  const hasAnyVisibleExpanded = useMemo(
+    () => deckTree.some((r) => r.children.length > 0 && expandedIds.has(r.id)),
+    [deckTree, expandedIds]
+  );
+  const allTreeCollapsed = expandableTreeIds.length > 0 && !hasAnyVisibleExpanded;
 
   // Direct sub-chapters of the currently selected deck (O(1) map lookup)
   const directSubDecks = useMemo<DeckNode[]>(() => {
@@ -694,10 +696,15 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const commitReparentDeck = (deckId: string, nextParentId: string | null) => {
     if (!canReparentDeck(db.decks, deckId, nextParentId)) return;
     if (nextParentId) {
-      setCollapsedIds((prev) => {
-        if (!prev.has(nextParentId)) return prev;
+      setExpandedIds((prev) => {
         const next = new Set(prev);
-        next.delete(nextParentId);
+        let curId: string | null = nextParentId;
+        const seen = new Set<string>();
+        while (curId && !seen.has(curId)) {
+          seen.add(curId);
+          next.add(curId);
+          curId = deckById.get(curId)?.parentId ?? null;
+        }
         return next;
       });
     }
@@ -808,9 +815,9 @@ export const DecksView: React.FC<DecksViewProps> = ({
     }
   };
 
-  const toggleCollapseDeck = (e: React.MouseEvent, deckId: string) => {
+  const toggleExpandDeck = (e: React.MouseEvent, deckId: string) => {
     e.stopPropagation();
-    setCollapsedIds((prev) => {
+    setExpandedIds((prev) => {
       const next = new Set(prev);
       if (next.has(deckId)) {
         next.delete(deckId);
@@ -935,16 +942,16 @@ export const DecksView: React.FC<DecksViewProps> = ({
 
   const toggleAllTreeSubtrees = () => {
     if (allTreeCollapsed) {
-      setCollapsedIds(new Set());
+      setExpandedIds(new Set(expandableTreeIds));
     } else {
-      setCollapsedIds(new Set(expandableTreeIds));
+      setExpandedIds(new Set());
     }
   };
 
   const renderDeckTreeNodes = (nodes: DeckNode[]): React.ReactNode =>
     nodes.map((node) => {
       const hasChildren = node.children.length > 0;
-      const isCollapsed = collapsedIds.has(node.id);
+      const isExpanded = expandedIds.has(node.id);
       const isSelected = selectedDeckId === node.id;
       const isDropTarget = dropTargetId === node.id;
       const isDraggingSelf =
@@ -953,7 +960,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
         !isDraggingSelf && Boolean(dragBlockedDeckIds?.has(node.id));
 
       return (
-        <React.Fragment key={node.id}>
+        <div key={node.id} className="flex flex-col">
           <div
             draggable
             data-testid={`deck-tree-node-${node.id}`}
@@ -1000,15 +1007,17 @@ export const DecksView: React.FC<DecksViewProps> = ({
                 <button
                   type="button"
                   data-testid={`deck-tree-collapse-${node.id}`}
-                  aria-label={isCollapsed ? `展开 ${node.name}` : `折叠 ${node.name}`}
-                  onClick={(e) => toggleCollapseDeck(e, node.id)}
-                  className="grid size-4 shrink-0 place-items-center rounded text-muted-foreground transition-colors hover:bg-background/80 hover:text-foreground"
+                  aria-expanded={isExpanded}
+                  aria-label={isExpanded ? `折叠 ${node.name}` : `展开 ${node.name}`}
+                  onClick={(e) => toggleExpandDeck(e, node.id)}
+                  className="grid size-4 shrink-0 cursor-pointer place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
-                  {isCollapsed ? (
-                    <ChevronRight className="size-3.5" />
-                  ) : (
-                    <ChevronDown className="size-3.5" />
-                  )}
+                  <ChevronDown
+                    className={cn(
+                      'size-3.5 transition-transform duration-[240ms] ease-smooth',
+                      !isExpanded && '-rotate-90'
+                    )}
+                  />
                 </button>
               )}
 
@@ -1057,8 +1066,19 @@ export const DecksView: React.FC<DecksViewProps> = ({
             </div>
           </div>
 
-          {hasChildren && !isCollapsed && renderDeckTreeNodes(node.children)}
-        </React.Fragment>
+          {hasChildren && (
+            <div
+              data-testid={`deck-tree-children-${node.id}`}
+              data-expanded={isExpanded ? 'true' : 'false'}
+              aria-hidden={!isExpanded}
+              className="deck-tree-accordion"
+            >
+              <div className="deck-tree-accordion-inner flex flex-col gap-0.5 pt-0.5">
+                {renderDeckTreeNodes(node.children)}
+              </div>
+            </div>
+          )}
+        </div>
       );
     });
 

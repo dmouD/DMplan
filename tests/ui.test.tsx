@@ -3215,13 +3215,44 @@ describe('DMplan End-to-End UI Integration', () => {
       container.querySelector('[data-testid="batch-move-bar"]')?.textContent
     ).toContain('已勾选 1400 张');
 
-    // One-click tree collapse folds child sub-chapters cleanly
-    expect(container.querySelector('[data-testid="deck-tree-node-d_sub_1"]')).toBeTruthy();
+    // By default upon entering 知识牌组, parent deck subtrees start collapsed with smooth accordion markup
+    const rootToggleBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="deck-tree-collapse-d_root"]'
+    )!;
+    const rootChildrenWrap = container.querySelector<HTMLElement>(
+      '[data-testid="deck-tree-children-d_root"]'
+    )!;
+    const collapseAllBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="deck-tree-collapse-all-btn"]'
+    )!;
+
+    expect(rootToggleBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(rootChildrenWrap.getAttribute('data-expanded')).toBe('false');
+    expect(rootChildrenWrap.getAttribute('aria-hidden')).toBe('true');
+    expect(rootChildrenWrap.className).toContain('deck-tree-accordion');
+    expect(collapseAllBtn.textContent).toContain('展开');
+
+    // Expand single parent deck -> smoothly flips data-expanded='true' and header switches to '收起'
     await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="deck-tree-collapse-all-btn"]')!
-        .click();
+      rootToggleBtn.click();
     });
-    expect(container.querySelector('[data-testid="deck-tree-node-d_sub_1"]')).toBeNull();
+    expect(rootToggleBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(rootChildrenWrap.getAttribute('data-expanded')).toBe('true');
+    expect(collapseAllBtn.textContent).toContain('收起');
+
+    // Collapse via header button -> smoothly folds back to 'false' and header returns to '展开'
+    await act(async () => {
+      collapseAllBtn.click();
+    });
+    expect(rootToggleBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(rootChildrenWrap.getAttribute('data-expanded')).toBe('false');
+    expect(collapseAllBtn.textContent).toContain('展开');
+
+    // Expand all via header button -> unfolds all subtrees
+    await act(async () => {
+      collapseAllBtn.click();
+    });
+    expect(rootToggleBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(rootChildrenWrap.getAttribute('data-expanded')).toBe('true');
   });
 });
