@@ -55,6 +55,7 @@ import {
   PlannedBatchImportResult,
   validateImportedDatabase,
 } from './core/importer';
+import { exportAllMediaBundle, importMediaBundle } from './core/mediaStorage';
 import {
   cancelAppUpdateDownload,
   checkAppUpdate,
@@ -1823,19 +1824,38 @@ export const App: React.FC = () => {
                 );
               }}
               onExportFullBackup={() => {
-                const stamp = toLocalDateKey(new Date());
-                handleExportText(
-                  `dmplan-backup-${stamp}.dmplan.json`,
-                  JSON.stringify(db, null, 2),
-                  'json'
-                );
+                void (async () => {
+                  const stamp = toLocalDateKey(new Date());
+                  const mediaAssets = await exportAllMediaBundle();
+                  const payload =
+                    Object.keys(mediaAssets).length > 0
+                      ? { ...db, mediaAssets }
+                      : db;
+                  await handleExportText(
+                    `dmplan-backup-${stamp}.dmplan.json`,
+                    JSON.stringify(payload, null, 2),
+                    'json'
+                  );
+                })();
               }}
               onImportFullBackup={(jsonText) => {
                 try {
-                  const parsed = validateImportedDatabase(JSON.parse(jsonText));
+                  const rawObj = JSON.parse(jsonText) as Record<string, unknown>;
+                  const parsed = validateImportedDatabase(rawObj);
                   if (!parsed) {
                     showToast('备份文件结构无效，请检查文件格式');
                     return;
+                  }
+                  if (
+                    rawObj &&
+                    typeof rawObj === 'object' &&
+                    rawObj.mediaAssets &&
+                    typeof rawObj.mediaAssets === 'object' &&
+                    !Array.isArray(rawObj.mediaAssets)
+                  ) {
+                    void importMediaBundle(
+                      rawObj.mediaAssets as Record<string, string>
+                    );
                   }
                   setDb(parsed);
                   setTheme(parsed.settings.theme);

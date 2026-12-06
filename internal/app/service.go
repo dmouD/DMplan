@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -74,6 +76,28 @@ type ImportedFile struct {
 type ImportFileResult struct {
 	Canceled bool           `json:"canceled"`
 	Files    []ImportedFile `json:"files"`
+}
+
+// SaveMediaRequest carries base64-encoded image/SVG bytes to persist in userData/media/.
+type SaveMediaRequest struct {
+	FileName   string `json:"fileName,omitempty"`
+	MimeType   string `json:"mimeType,omitempty"`
+	DataBase64 string `json:"dataBase64"`
+}
+
+// SaveMediaResult returns the content-addressed media ID and `dmplan-media://` URI.
+type SaveMediaResult struct {
+	MediaID  string `json:"mediaId"`
+	URI      string `json:"uri"`
+	MimeType string `json:"mimeType"`
+}
+
+// LoadMediaResult returns base64-encoded media bytes for a given mediaId.
+type LoadMediaResult struct {
+	Found      bool   `json:"found"`
+	MediaID    string `json:"mediaId"`
+	MimeType   string `json:"mimeType,omitempty"`
+	DataBase64 string `json:"dataBase64,omitempty"`
 }
 
 // UpdateCheckResult describes the latest GitHub release compared against the running version.
@@ -321,16 +345,83 @@ func (a *DMplanAPI) ImportFile(ctx context.Context, opts *ImportFileOptions) (Im
 		if readErr != nil {
 			return ImportFileResult{Canceled: true, Files: []ImportedFile{}}, readErr
 		}
+		content := string(data)
+		extLower := strings.ToLower(filepath.Ext(fp))
+		if extLower == ".md" || extLower == ".markdown" {
+			content = ingestMarkdownLocalImages(filepath.Dir(fp), content, a.store)
+		}
 		files = append(files, ImportedFile{
 			Name:    filepath.Base(fp),
 			Path:    fp,
-			Content: string(data),
+			Content: content,
 		})
 	}
 	return ImportFileResult{
 		Canceled: false,
 		Files:    files,
 	}, nil
+}
+
+// SaveMedia decodes base64 image/SVG bytes and stores them deduplicated in userData/media/.
+func (a *DMplanAPI) SaveMedia(req SaveMediaRequest) (SaveMediaResult, error) {
+	b64 := strings.TrimSpace(req.DataBase64)
+	inferredMime := strings.TrimSpace(req.MimeType)
+	if comma := strings.IndexByte(b64, ','); comma >= 0 && strings.HasPrefix(strings.ToLower(b64[:comma]), "data:") {
+		header := b64[5:comma]
+		if semi := strings.IndexByte(header, ';'); semi >= 0 {
+			if inferredMime == "" {
+				inferredMime = header[:semi]
+			}
+		} else if inferredMime == "" {
+			inferredMime = header
+		}
+		b64 = b64[comma+1:]
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return SaveMediaResult{}, fmt.Errorf("decode media base64: %w", err)
+	}
+
+	extOrMime := inferredMime
+	if _, _, ok := store.NormalizeMediaExt(extOrMime); !ok && req.FileName != "" {
+		extOrMime = filepath.Ext(req.FileName)
+	}
+	mediaID, mimeType, err := a.store.SaveMedia(extOrMime, raw)
+	if err != nil {
+		return SaveMediaResult{}, err
+	}
+	return SaveMediaResult{
+		MediaID:  mediaID,
+		URI:      "dmplan-media://" + mediaID,
+		MimeType: mimeType,
+	}, nil
+}
+
+// LoadMedia loads a persisted media file by mediaId from userData/media/.
+func (a *DMplanAPI) LoadMedia(mediaID string) (LoadMediaResult, error) {
+	raw, mimeType, found, err := a.store.LoadMedia(mediaID)
+	if err != nil {
+		return LoadMediaResult{}, err
+	}
+	if !found {
+		return LoadMediaResult{Found: false, MediaID: mediaID}, nil
+	}
+	return LoadMediaResult{
+		Found:      true,
+		MediaID:    strings.ToLower(strings.TrimSpace(mediaID)),
+		MimeType:   mimeType,
+		DataBase64: base64.StdEncoding.EncodeToString(raw),
+	}, nil
+}
+
+// ExportAllMedia exports all persisted media files as `data:<mime>;base64,...` entries for full backup portability.
+func (a *DMplanAPI) ExportAllMedia() (map[string]string, error) {
+	return a.store.ExportAllMediaBase64()
+}
+
+// ImportMediaBatch imports a map of mediaId -> dataUrl/base64 entries into userData/media/.
+func (a *DMplanAPI) ImportMediaBatch(bundle map[string]string) (int, error) {
+	return a.store.ImportMediaBase64(bundle)
 }
 
 type githubReleasePayload struct {
@@ -575,4 +666,128 @@ func mapArch(goarch string) string {
 	default:
 		return goarch
 	}
+}
+
+var (
+	mdImagePattern   = regexp.MustCompile(`!\[([^\]]*)\]\(([^)\n]+)\)`)
+	htmlImgSrcQuoted = regexp.MustCompile(`(<img\b[^>]*?\bsrc\s*=\s*)(["'])([^"']+)(["'])`)
+)
+
+// ingestMarkdownLocalImages scans Markdown lines outside code fences for relative local image links
+// (e.g. `![](./assets/arch.svg)` or `<img src="images/fig1.png">`), copies valid local image files
+// into `store.MediaDir()` deduplicated by SHA-256, and rewrites links to `dmplan-media://<mediaID>`.
+func ingestMarkdownLocalImages(mdDir string, markdown string, st *store.Store) string {
+	if mdDir == "" || st == nil || markdown == "" {
+		return markdown
+	}
+
+	resolveLocalToURI := func(rawTarget string) (string, bool) {
+		trimmed := strings.TrimSpace(rawTarget)
+		if trimmed == "" {
+			return "", false
+		}
+		lower := strings.ToLower(trimmed)
+		for _, prefix := range []string{"http://", "https://", "data:", "blob:", "dmplan-media://", "mailto:", "#", "//"} {
+			if strings.HasPrefix(lower, prefix) {
+				return "", false
+			}
+		}
+
+		// Strip query/hash suffix if present in relative image reference (e.g. fig.svg#dark)
+		cleanRel := trimmed
+		if qIdx := strings.IndexAny(cleanRel, "?#"); qIdx >= 0 {
+			cleanRel = cleanRel[:qIdx]
+		}
+		if decoded, err := url.PathUnescape(cleanRel); err == nil && decoded != "" {
+			cleanRel = decoded
+		}
+		if filepath.IsAbs(cleanRel) {
+			return "", false
+		}
+
+		candidate := filepath.Join(mdDir, filepath.FromSlash(cleanRel))
+		ext := filepath.Ext(candidate)
+		if _, _, ok := store.NormalizeMediaExt(ext); !ok {
+			return "", false
+		}
+		info, err := os.Stat(candidate)
+		if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 20*1024*1024 {
+			return "", false
+		}
+		imgBytes, err := os.ReadFile(candidate)
+		if err != nil {
+			return "", false
+		}
+		mediaID, _, err := st.SaveMedia(ext, imgBytes)
+		if err != nil {
+			return "", false
+		}
+		return "dmplan-media://" + mediaID, true
+	}
+
+	lines := strings.Split(markdown, "\n")
+	inFence := false
+	for i, line := range lines {
+		trimmedLine := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmedLine, "```") {
+			inFence = !inFence
+			continue
+		}
+		if inFence {
+			continue
+		}
+
+		updated := mdImagePattern.ReplaceAllStringFunc(line, func(match string) string {
+			sub := mdImagePattern.FindStringSubmatch(match)
+			if len(sub) != 3 {
+				return match
+			}
+			alt := sub[1]
+			inner := strings.TrimSpace(sub[2])
+			var targetPart, titleSuffix string
+			if strings.HasPrefix(inner, "<") {
+				if closeIdx := strings.IndexByte(inner, '>'); closeIdx > 1 {
+					targetPart = inner[1:closeIdx]
+					titleSuffix = inner[closeIdx+1:]
+				} else {
+					return match
+				}
+			} else {
+				// Separate optional Markdown image title: url "title" or url 'title'
+				if sp := strings.IndexAny(inner, " \t"); sp > 0 {
+					rest := strings.TrimSpace(inner[sp:])
+					if strings.HasPrefix(rest, "\"") || strings.HasPrefix(rest, "'") {
+						targetPart = inner[:sp]
+						titleSuffix = inner[sp:]
+					} else {
+						targetPart = inner
+					}
+				} else {
+					targetPart = inner
+				}
+			}
+
+			uri, ok := resolveLocalToURI(targetPart)
+			if !ok {
+				return match
+			}
+			return "![" + alt + "](" + uri + titleSuffix + ")"
+		})
+
+		updated = htmlImgSrcQuoted.ReplaceAllStringFunc(updated, func(match string) string {
+			sub := htmlImgSrcQuoted.FindStringSubmatch(match)
+			if len(sub) != 5 {
+				return match
+			}
+			uri, ok := resolveLocalToURI(sub[3])
+			if !ok {
+				return match
+			}
+			return sub[1] + sub[2] + uri + sub[4]
+		})
+
+		lines[i] = updated
+	}
+
+	return strings.Join(lines, "\n")
 }

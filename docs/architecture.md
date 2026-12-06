@@ -54,16 +54,16 @@
 +------------------------------------------------------------------------------+
 | 前端工作台 (React 19 + Vite, 运行于 WebView / 浏览器 / jsdom)                |
 |                                                                              |
-|  [17 个视图/组件 src/components/*.tsx] <---> [src/App.tsx 中央 db 状态 & 路由]  |
+|  [18 个视图/组件 src/components/*.tsx] <---> [src/App.tsx 中央 db 状态 & 路由]  |
 |             |                                     |           ^              |
 |             v                                     | 180ms防抖 | 初始化/事件   |
 |  [src/core/ 领域引擎]                              v           |              |
-|   - sspMmc.ts / fsrs.ts (调度)             [src/core/storage.ts 双模适配器]   |
+|   - sspMmc.ts / fsrs.ts (调度)             [src/core/storage.ts & mediaStorage]|
 |   - markdown.ts / importer.ts (解析渲染)     |                        |       |
 |   - analytics.ts / seedData.ts / usePomodoro | (浏览器回退)           | (MyGo)|
 +----------------------------------------------|------------------------|------+
                                                v                        v
-                                     localStorage / Blob      [src/mygo.ts]
+                                     localStorage / IndexedDB   [src/mygo.ts]
                                      & GitHub REST fetch      (mygo generate)
                                                                         |
 ====================================== MyGo IPC (Bind + Event) =========|======
@@ -71,10 +71,12 @@
 +------------------------------------------------------------------------------+
 | Go 桌面宿主 (CGO_ENABLED=0, main.go)                                          |
 |                                                                              |
-|  [internal/app/service.go: DMplanAPI (13 个 RPC 方法)]                        |
+|  [internal/app/service.go: DMplanAPI (17 个 RPC 方法)]                        |
 |    |-- LoadDatabase / SaveDatabase / OpenDataFolder                          |
+|    |-- SaveMedia / LoadMedia / ExportAllMedia / ImportMediaBatch             |
 |    |      --> [internal/store/store.go]                                      |
 |    |           |-- dmplan-store.json (.tmp 原子写 + .bak 滚动备份)             |
+|    |           |-- media/<sha256-128bit>.<ext> (内容寻址本地图片/SVG 仓库)     |
 |    |           +-- backups/dmplan-YYYY-MM-DD.json (UTC 日快照)               |
 |    |-- ExportFile / ImportFile --> mygo.Dialog 原生文件对话框                 |
 |    |-- OpenExternalURL ----------> 白名单 scheme 校验 + mygo.Shell.OpenExternal|
@@ -121,12 +123,12 @@ studyplan_app/
 │       └── main.go                     # Ed25519 更新清单验签/重签与 -drop-deltas 独立 CLI 工具
 ├── internal/
 │   ├── app/
-│   │   ├── service.go                  # DMplanAPI 类型化 IPC 服务（13 个方法）与 GitHub Release API 回退
+│   │   ├── service.go                  # DMplanAPI 类型化 IPC 服务（17 个方法）与 GitHub Release API 回退
 │   │   ├── service_test.go             # DMplanAPI 单元测试
 │   │   ├── updater.go                  # 自动更新控制器、CN 镜像回退、60s Watchdog、UpdateStateEvent 事件广播
 │   │   └── updater_test.go             # 更新器路由规范化、回退、下载/取消/重启单元测试
 │   └── store/
-│       ├── store.go                    # 线程安全本地 JSON 对象存储（.tmp 原子写、.bak 回退、UTC 日快照）
+│       ├── store.go                    # 线程安全本地 JSON 对象存储与 media/ 内容寻址图片/SVG 仓库
 │       └── store_test.go               # Store 读写、损坏恢复、Windows 文件锁回退与并发测试
 ├── public/
 │   └── dmplan-icon.svg                 # 前端静态 SVG 图标（构建时复制到 dist/dmplan-icon.svg）
@@ -165,7 +167,8 @@ studyplan_app/
 │   │   ├── analytics.ts                # 牌组树（含环检测）、每日统计、5 模式队列、连续打卡、24 周热力图、预测
 │   │   ├── fsrs.ts                     # FSRS v4.5/v5 调度引擎、遗忘曲线、假期顺延与日期键工具
 │   │   ├── importer.ts                 # Markdown 拆节抽卡、CSV/TSV 导入导出、牌组导出与备份校验
-│   │   ├── markdown.ts                 # 8 阶段富文本渲染管道（代码/公式保护、KaTeX、挖空、Callout、TOC、DOMPurify）
+│   │   ├── markdown.ts                 # 离线富文本渲染管道（代码/公式/SVG 保护、KaTeX、挖空、Callout、TOC、DOMPurify、LRU 缓存）
+│   │   ├── mediaStorage.ts             # 双模本地媒体仓库（桌面端 media/ + 浏览器端 IndexedDB）、SVG 安全净化与 dmplan-media:// 解析
 │   │   ├── seedData.ts                 # createEmptyDatabase() 与含 SVG 遮罩图的演示牌组 createSeedDatabase()
 │   │   ├── sspMmc.ts                   # DHP 记忆动力学 + SSP-MMC 贝尔曼最优控制 + 当日巩固 + 个人体质因子 + 削峰
 │   │   ├── storage.ts                  # MyGo / localStorage 双模存储、版本迁移、安全只读降级、更新器封装
@@ -260,10 +263,11 @@ studyplan_app/
   3. 若当前 `dmplan-store.json` 有效，则先原子写入更新 `dmplan-store.json.bak`；
   4. 调用 `renameWithFallback` 将 `.tmp` 重命名覆盖主文件——若遇 Windows 杀毒软件或文件句柄瞬时占用导致 `os.Rename` 失败，自动回退为 `copyFile` + 删除 `.tmp`；
   5. 检查 `backups/dmplan-YYYY-MM-DD.json`（按 UTC 日期命名），若当日尚无有效快照（首次保存或旧快照已损坏），则原子写入每日快照，同日后续保存不会重复覆写已有效的快照。
+- **内容寻址本地媒体仓库（`media/`）**：通过 `SaveMedia` / `LoadMedia` / `ExportAllMediaBase64` / `ImportMediaBase64` 将 `.svg`、`.png`、`.jpg`、`.gif`、`.webp`、`.bmp`、`.avif`（单文件 `<= 20 MB`）按 `<sha256-128bit>.<ext>` 去重存储在 `media/` 子目录，避免大体积栅格图塞入 `dmplan-store.json` 阻塞 `180ms` 自动保存。
 
 ### 3.3 类型化 IPC 服务（[`internal/app/service.go`](../internal/app/service.go)）
 
-`DMplanAPI` 是后端唯一绑定至前端的 Go 服务结构体（通过 `mygo.Bind(api)` 暴露），共包含 **13 个导出 RPC 方法**，按职责分为 5 组：
+`DMplanAPI` 是后端唯一绑定至前端的 Go 服务结构体（通过 `mygo.Bind(api)` 暴露），共包含 **17 个导出 RPC 方法**，按职责分为 6 组：
 
 | 分组 | RPC 方法 | 职责与实现要点 |
 | :--- | :--- | :--- |
@@ -271,8 +275,12 @@ studyplan_app/
 | **数据库与目录** | `LoadDatabase()` | 调用 `store.Load()` 返回 JSON 字符串指针或 `nil` |
 | | `SaveDatabase(jsonString)` | 调用 `store.Save(jsonString)` 返回 `SaveResult{ok, path}` |
 | | `OpenDataFolder()` | 确保 `BaseDir()` 存在后通过 `mygo.Shell.OpenPath` 在系统文件管理器中打开 |
+| **本地媒体仓库** | `SaveMedia(ctx, req)` | 将 Base64 图片/SVG 原子去重写入 `media/<sha256-128bit>.<ext>` 并返回 `mediaId` |
+| | `LoadMedia(ctx, mediaID)` | 校验 `mediaId` 白名单后读取本地媒体字节与 MIME |
+| | `ExportAllMedia(ctx)` | 导出全部 `media/` 资产映射以随 `.dmplan.json` 全量备份迁移 |
+| | `ImportMediaBatch(ctx, assets)` | 从全量备份批量恢复本地媒体资产 |
 | **原生文件对话框** | `ExportFile(ctx, opts)` | 弹出系统保存对话框（支持 `.json`/`.md`/`.csv`/`.tsv` 过滤），写入 UTF-8 文本 |
-| | `ImportFile(ctx, opts)` | 弹出系统多选打开对话框（默认过滤 `.md`, `.markdown`, `.json`, `.csv`, `.tsv`, `.txt`），批量读取文件名、路径与 UTF-8 内容 |
+| | `ImportFile(ctx, opts)` | 弹出系统多选打开对话框（默认过滤 `.md`, `.markdown`, `.json`, `.csv`, `.tsv`, `.txt`），批量读取内容并自动扫描 `.md` 相对路径本地图片入库改写为 `dmplan-media://<mediaId>` |
 | **应用内自动更新** | `CheckForUpdates(ctx)` | 委托 `updaterController.Check`，并传入 `checkGitHubReleaseAPI` 作为注解补全/降级后端 |
 | | `ConfigureUpdater(opts)` | 动态更新 `mirrorFallbackEnabled` 与 `customMirrorPrefix` |
 | | `GetUpdateState()` | 返回当前 `UpdateState` 快照 |
@@ -310,7 +318,7 @@ studyplan_app/
 ### 4.1 入口挂载与代码生成绑定（[`src/main.tsx`](../src/main.tsx)、[`src/mygo.ts`](../src/mygo.ts)）
 
 - [`src/main.tsx`](../src/main.tsx)：导入 `katex/dist/katex.min.css` 与 `./styles/globals.css`，在渲染 `<App />` 之前立即调用 `initMyGoBridge()`，确保首帧挂载时 `window.dmplanAPI` 已就绪。
-- [`src/mygo.ts`](../src/mygo.ts)：由 `pnpm run generate`（底层调用 `mygo generate`）根据 Go 侧 `DMplanAPI` 与 `UpdateStateEvent` 自动生成（文件首行标注 `DO NOT EDIT`）。内部通过 `mygo-runtime` 的 `bind(...)` 导出 `DMplanAPI` 的 13 个 camelCase 方法，通过 `event<UpdateState>("update-state")` 导出 `events.updateState` 订阅对象。
+- [`src/mygo.ts`](../src/mygo.ts)：由 `pnpm run generate`（底层调用 `mygo generate`）根据 Go 侧 `DMplanAPI` 与 `UpdateStateEvent` 自动生成（文件首行标注 `DO NOT EDIT`）。内部通过 `mygo-runtime` 的 `bind(...)` 导出 `DMplanAPI` 的 17 个 camelCase 方法，通过 `event<UpdateState>("update-state")` 导出 `events.updateState` 订阅对象。
 
 ### 4.2 双模存储、迁移与更新客户端封装（[`src/core/storage.ts`](../src/core/storage.ts)）
 
@@ -333,7 +341,8 @@ DMplanDatabase (schemaVersion = 1)
  ├── cards: StudyCard[]            # 归属 deckId（可选关联 sourceDocId），支持 5 种 cardType：
  │    │                              'basic' | 'cloze' | 'choice' | 'occlusion' | 'passage'
  │    └── fsrs: FSRSCardState      # 统一记忆状态（state, stability, halflife, optimalRetention, difficulty, due, reps, lapses, mastered, suspended）
- ├── documents: ReadingDocument[]  # 精读文档（markdown 原文 + sections: ReadingSection[] + lastSectionId）
+ ├── documents: ReadingDocument[]  # 精读文档（markdown 原文 + sections: ReadingSection[] + lastSectionId + folderId）
+ ├── readerFolders?: ReaderFolder[] # 精读工作台书架文件夹（name, color, collapsed, createdAt）
  ├── reviewLogs: ReviewLogEntry[]  # 复习日志（rating 1..4、前后稳定性、dateKey、isSameDayConsolidation）
  ├── tasks: PlanTask[]             # 学习任务（dueDate, priority, estimatedMinutes, linkedDeckId/linkedDocId）
  ├── focusSessions: FocusSession[] # 专注记录（pomodoro | immersive | reading）
@@ -352,7 +361,8 @@ DMplanDatabase (schemaVersion = 1)
 | :--- | :--- |
 | [`src/core/sspMmc.ts`](../src/core/sspMmc.ts) | **主抗遗忘调度引擎（DHP + SSP-MMC）**：<br>1. **DHP 记忆动力学**：18 个难度档位（与 FSRS `difficulty` 1..10 双射），指数遗忘函数 $p = 2^{-\Delta t / h}$，目标长期半衰期 `TARGET_LONG_TERM_HALFLIFE = 360` 天，并输出 0–100% 记忆持久度（`computeMemoryPersistence`）。<br>2. **SSP-MMC 贝尔曼最优控制**：基于 44 档对数离散半衰期网格迭代求得最优遗忘临界点 $r^*(d, h)$ 与对应间隔（`getSspMmcPolicyTable` / `lookupSspOptimalSchedule`）。<br>3. **个人记忆体质与削峰均衡**：`estimatePersonalMemoryFactor` 根据近 120 条跨日复习日志动态估计 $\eta \in [0.82, 1.28]$；`balanceIntervalAcrossDays` 在 `baseDays >= 5` 时于 `[baseDays - 1, baseDays, baseDays + 1]`（$\pm 1$ 天）窗口内避开未来高负载日。<br>4. **首评定长期，重现固当日**：当天首次评分更新长期半衰期与跨天 `due`；当日再次遭遇（`模糊`/`忘记`）进入短时巩固队列（`isSameDayConsolidation`）而不虚高跨天间隔。评分映射遵循 `1=忘记, 2=模糊, 3=认识, 4=熟知`。 |
 | [`src/core/fsrs.ts`](../src/core/fsrs.ts) | **备选开源 FSRS v4.5/v5 引擎**：采用幂律遗忘曲线 $R(t, S) = (1 + \frac{19}{81}\cdot\frac{t}{S})^{-0.5}$（`DEFAULT_W` 19 维默认权重），提供 `scheduleFSRS`、`previewAllRatings`、到期判断 `isCardDue`、假期顺延 `postponeCardDue` 及本地日期键 `toLocalDateKey`。 |
-| [`src/core/markdown.ts`](../src/core/markdown.ts) | **8 阶段离线富文本渲染管道（`renderRichMarkdown`）**：<br>1. 保护围栏代码块与行内代码；<br>2. 保护行间公式（`$$...$$` / `\[...\]`）；<br>3. 保护行内公式（`$...$` / `\(...\)`）并用 `KaTeX` 离线渲染（支持公式内部直接书写 `{{cN::答案::提示}}`）；<br>4. 基于平衡括号状态机（`replaceClozeTokens`）解析 `{{cN::answer::hint}}` 生成交互式挖空占位或揭示态；<br>5. 转换 GitHub 风格提示块（`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`）；<br>6. 通过 `marked`（GFM + `breaks`）渲染并收集 H1–H3 `TocItem` 目录；<br>7. 按“挖空 → 数学 → 代码”逆序还原占位符（防止公式内下划线被 Markdown 误解析）；<br>8. 调用 `DOMPurify` 白名单净化 HTML、MathML 与 SVG。另导出 `extractClozeItems`。 |
+| [`src/core/markdown.ts`](../src/core/markdown.ts) | **离线富文本与矢量图渲染管道（`renderRichMarkdown`）**：<br>1. 优先识别 ```` ```svg ```` / ```` ```xml-svg ```` 矢量图围栏与多行原生 `<svg>...</svg>`，经 `DOMPurify`（`svg` + `svgFilters` 专用配置）净化后存入 `svgVault`，再保护普通围栏代码块与行内代码；<br>2. 保护行间公式（`$$...$$` / `\[...\]`）；<br>3. 保护行内公式（`$...$` / `\(...\)`）并用 `KaTeX` 离线渲染（支持公式内部直接书写 `{{cN::答案::提示}}`）；<br>4. 基于平衡括号状态机（`replaceClozeTokens`）解析 `{{cN::answer::hint}}` 生成交互式挖空占位或揭示态；<br>5. 转换 GitHub 风格提示块（`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`）并保护 `data:image/svg+xml` 与 `dmplan-media://<id>` 图片引用；<br>6. 通过 `marked`（GFM + `breaks`）渲染并收集 H1–H3 `TocItem` 目录；<br>7. 按“挖空 → 数学 → 代码”逆序还原占位符；<br>8. 调用 `DOMPurify` 白名单净化 HTML/MathML 后还原已净化的 SVG/媒体图框并写入 LRU 渲染缓存。另导出 `extractClozeItems`。 |
+| [`src/core/mediaStorage.ts`](../src/core/mediaStorage.ts) | **双模本地媒体存储与 SVG 净化（`storeMediaBlob` / `resolveMediaUrl`）**：桌面端对接 `DMplanAPI.saveMedia/loadMedia`（落盘 `media/<sha256-128bit>.<ext>`），浏览器/预览模式自动回退至 `IndexedDB`（`jsdom` 回退内存 Map）；将 `dmplan-media://<id>` 解析为符合离线 CSP `img-src 'self' data: blob:` 的 `blob:` 或净化后的 `data:image/svg+xml` URL，并提供全量备份媒体打包与多选伴随图片自动改写。 |
 | [`src/core/importer.ts`](../src/core/importer.ts) | **结构化导入与导出**：<br>- `parseMarkdownToStudyPack`：按 `#..###` 标题拆分为 `ReadingDocument` 与 `ReadingSection[]`，自动三路抽卡——含 `{{...}}` 段落生成 `cloze` 卡、不含显式挖空且长度 `>= 45` 字符的章节生成 `passage` 精读卡（附自检要点）、`- **术语**：解释` 结构提取概念 `cloze` 卡；<br>- `parseDelimitedCards`：兼容 CSV/TSV（支持引号转义、`<br/>` 换行还原与表头跳过）；<br>- `exportDeckToMarkdown` / `exportDeckToTSV` 与备份校验 `validateImportedDatabase`。 |
 | [`src/core/analytics.ts`](../src/core/analytics.ts) | **树形统计、队列编排与看板计算**：<br>- `buildDeckTree`（含 `createsCycle` 环检测防死循环）与 `getDescendantDeckIds`；<br>- `computeDeckStats`（聚合同级与子牌组今日额度与平均保持率）；<br>- `buildStudyQueue` 支持 5 种模式（`smart` 按 3:1 交错到期复习与当日新卡、`review-only`、`new-only`、`passage`、`cram`）；<br>- `computeStreakSummary`、`computeHeatmapGrid`（24 周）、`computeReviewForecast`（14 天）、`computeMaturityBreakdown`、`buildForgettingCurveSeries`。 |
 | [`src/core/seedData.ts`](../src/core/seedData.ts) | `createEmptyDatabase()` 返回纯净空白初始库（默认首次启动状态）；`createSeedDatabase()` 生成含 4 个牌组、11 张覆盖全部 5 题型的示例卡片（含内联 SVG 马尔可夫决策过程图像遮罩卡）与 21 天复习历史的可选演示库。 |
@@ -379,17 +389,18 @@ DMplanDatabase (schemaVersion = 1)
 | [`TodayHub.tsx`](../src/components/TodayHub.tsx) | 今日学习中心：KPI 动态数字、学习模式选择器（`smart`/`review-only`/`passage`/`cram`）、完成度 SVG 圆环、各牌组快速开始卡片与按优先级排序着色的今日任务清单 |
 | [`DecksView.tsx`](../src/components/DecksView.tsx) | 牌组树管理器、多维度搜索/题型/状态筛选、卡片详情预览、新建/子牌组配置对话框（每日新卡/复习上限与目标保持率）、标熟/暂停/标星切换及 `.md`/`.tsv` 导出 |
 | [`StudySessionModal.tsx`](../src/components/StudySessionModal.tsx) | 全屏沉浸式复习弹窗：自动区分常规闪卡居中布局（`860px`）与 `passage` 双栏学术阅读+粘性 TOC 布局（`1180px`/`1340px`）；支持交互式挖空、图片遮罩点击/全显、选择题即时判分、划词抽卡、`忘记`/`模糊` 当日重现队列插入、`Ctrl+Z` 撤销、快捷键（`Space`/`1-4`）及沉浸专注计时 |
-| [`ReaderStudio.tsx`](../src/components/ReaderStudio.tsx) | 三栏式 README / 长文渐进精读工作台：左侧文档与章节列表（支持标记读完进度），中间富文本阅读区，右侧实时目录（TOC）与文本划词一键生成挖空闪卡 |
-| [`CardEditorStudio.tsx`](../src/components/CardEditorStudio.tsx) | 制卡与导入工作室（滑动指示器三子页）：`create`（支持 5 种题型编辑器、排版工具栏、图片遮罩拖拽绘制与右侧实时预览）、`import`（Markdown/TSV 粘贴或系统文件选择导入并实时预览拆解结果）、`agent`（挂载 `AgentOrganizePanel`） |
+| [`ReaderStudio.tsx`](../src/components/ReaderStudio.tsx) | 三栏式 README / 长文渐进精读工作台：左侧支持书架文件夹分组收纳、流畅折叠动画、文件夹/书名双向搜索及一键按学科归档；中间双层预热无卡顿切换“分章节专注精读 / 全文通览模式”；右侧实时目录（TOC）与文本划词一键生成挖空闪卡 |
+| [`CardEditorStudio.tsx`](../src/components/CardEditorStudio.tsx) | 制卡与导入工作室（滑动指示器三子页）：`create`（支持 5 种题型编辑器、SVG 矢量图模板、题干/解析配图按钮与剪贴板截图粘贴/拖拽入库、图片遮罩绘制与右侧实时预览）、`import`（Markdown/TSV 粘贴或含伴随图片的本地多文件导入预览）、`agent`（挂载 `AgentOrganizePanel`） |
 | [`AgentOrganizePanel.tsx`](../src/components/AgentOrganizePanel.tsx) | AI 一键制卡面板：通过 Vite `?raw` 编译期嵌入单文件自包含版 [`docs/skills/dmplan-card-maker/SKILL.md`](./skills/dmplan-card-maker/SKILL.md)（内含完整导入语法规范、公式/挖空规则、TSV 规范与标准范本）及 [`examples/sample-study-pack.md`](./skills/dmplan-card-maker/examples/sample-study-pack.md)；支持一键拉起 4 个网页 AI（ChatGPT / Claude / Grok / DeepSeek）与 8 款本地 Coding Agent（Codex / Claude Desktop / Claude Code / Cursor / Devin / GitHub Copilot / OpenCode / Qoder）深链，或导出/预览离线 `SKILL.md` |
 | [`StatsView.tsx`](../src/components/StatsView.tsx) | 记忆科学统计看板：4 项核心 KPI、24 周学习热力图、DHP/FSRS 记忆曲线与最优保持率区间对比图（含经验复习散点）、14 天待复习负荷预测柱图及 5 阶持久度分层 |
-| [`PlannerFocusView.tsx`](../src/components/PlannerFocusView.tsx) | 学习任务 CRUD（`高 / 中 / 常规` 三档优先级分段选择、按「未完成 → 优先级 → 截止日期」排序展示）、同步根级 `usePomodoro` 计时器（含全屏强制专注锁遮罩与紧急放弃确认弹窗）、假期顺延（一键推迟到期卡片）与近期专注记录 |
+| [`PlannerDatePicker.tsx`](../src/components/PlannerDatePicker.tsx) | 视口自适应悬浮 6×7 月历日期选择器（含今天/明天/后天快捷胶囊与当日待办/已完成状态圆点） |
+| [`PlannerFocusView.tsx`](../src/components/PlannerFocusView.tsx) | 当日学习任务清单（严格按所选日期过滤、勾选弹性打勾+划线划过+FLIP 顺滑重排）、同步根级 `usePomodoro` 计时器（含全屏强制专注锁遮罩与紧急放弃确认弹窗）、假期顺延与近期专注记录 |
 | [`TaskPriority.tsx`](../src/components/TaskPriority.tsx) | 任务优先级共享模块：`PRIORITY_META`（高优先级=玫红 `again`、中优先级=琥珀 `hard`、常规=中性灰）、`sortTasksByPriority` 稳定排序、`TaskPriorityBadge` 彩色徽章、`TaskPriorityStripe` 左侧色条与 `TaskPriorityPicker` 分段选择器，供 `PlannerFocusView` 与 `TodayHub` 复用 |
 | [`CheckInCalendarView.tsx`](../src/components/CheckInCalendarView.tsx) | 周一为首的月度打卡日历，汇总 `reviewLogs` 与 `focusSessions`，点击任意日期可查看当日复习与专注明细 |
 | [`TutorialView.tsx`](../src/components/TutorialView.tsx) | 6 步交互式图形新手教程：以交互图例演示“牌组-卡片树”、5 大题型线框图、挖空与 KaTeX、四档评分与曲线、长文划词与打卡，并支持完成后自动收起侧边栏教程入口 |
 | [`AboutStarfieldView.tsx`](../src/components/AboutStarfieldView.tsx) | 全屏 60fps 深空银河关于页：静态天空层（银河漫射光、暖色银心、数千颗尘埃星、暗尘带与星云，固定种子按尺寸预渲染一次）经 CSS `transform` 缓慢旋转；动态层以预烘焙精灵绘制按 O→M 光谱着色的闪烁恒星（亮星带衍射十字芒）、鼠标视差与邻近星座连线、带火花拖尾的流星；尊重 `prefers-reduced-motion`，支持 `Esc` 返回上一工作区标签并提供仓库与 Releases 外链跳转 |
 | [`SettingsDataView.tsx`](../src/components/SettingsDataView.tsx) | 主题/字号/精读宽度/调度算法（SSP-MMC vs FSRS）/自动番茄钟/快捷键/教程入口开关；打开 OS 数据目录、导出/导入 `.dmplan.json` 备份、加载演示数据或清空；应用内自动更新状态、进度条、镜像开关与自定义 `https://` 加速前缀配置 |
-| [`RichContent.tsx`](../src/components/RichContent.tsx) | 围绕 `renderRichMarkdown` 的记忆化组件，代理点击 `[data-cloze-key]` 切换单个挖空答案显示（注：`RichContentProps` 保留了可选 `onTocReady` 字段，实际 TOC 提取由调用方直接调用 `renderRichMarkdown` 完成） |
+| [`RichContent.tsx`](../src/components/RichContent.tsx) | 围绕 `renderRichMarkdown` 的记忆化组件，代理点击 `[data-cloze-key]` 切换挖空答案、异步水合 `img[data-dmplan-media]` 本地图库资源，并支持点击任意 SVG/配图弹出全屏高清放大镜（Lightbox） |
 | [`AnimatedNumber.tsx`](../src/components/AnimatedNumber.tsx) | 基于 `requestAnimationFrame` 三次缓出动画的数字递增展示组件 |
 
 ### 6.3 UI 基础原语、样式系统与安全策略
@@ -422,5 +433,5 @@ DMplanDatabase (schemaVersion = 1)
 | :--- | :--- | :--- |
 | **1. TypeScript 静态类型检查** | 全量 `src/` 与 `tests/` 严格类型校验 | `pnpm run typecheck` |
 | **2. 前端 Vitest 单元与 UI 集成测试** | [`tests/core.test.ts`](../tests/core.test.ts)（FSRS、Markdown/KaTeX/Cloze、导入导出、分析、SSP-MMC、存储/IPC 与边界测试）<br>[`tests/ui.test.tsx`](../tests/ui.test.tsx)（`jsdom` 下完整工作台端到端用户流程与状态一致性） | `pnpm test -- --run` |
-| **3. Go 后端与宿主单元测试** | [`main_test.go`](../main_test.go)（导航协议拦截）<br>[`internal/store/store_test.go`](../internal/store/store_test.go)（原子写入、`.bak` 恢复、Windows 锁回退、日快照）<br>[`internal/app/service_test.go`](../internal/app/service_test.go)（13 个 IPC 方法、对话框、GitHub API、外链白名单）<br>[`internal/app/updater_test.go`](../internal/app/updater_test.go)（镜像前缀、HTML 拒绝、看门狗、下载/取消/重启状态机） | Windows PowerShell:<br>`$env:CGO_ENABLED="0"; go test -count=1 ./...`<br>Linux Bash:<br>`CGO_ENABLED=0 go test -count=1 ./...` |
+| **3. Go 后端与宿主单元测试** | [`main_test.go`](../main_test.go)（导航协议拦截）<br>[`internal/store/store_test.go`](../internal/store/store_test.go)（原子写入、`.bak` 恢复、Windows 锁回退、日快照）<br>[`internal/app/service_test.go`](../internal/app/service_test.go)（17 个 IPC 方法、本地媒体去重与相对图片自动入库、对话框、GitHub API、外链白名单）<br>[`internal/app/updater_test.go`](../internal/app/updater_test.go)（镜像前缀、HTML 拒绝、看门狗、下载/取消/重启状态机） | Windows PowerShell:<br>`$env:CGO_ENABLED="0"; go test -count=1 ./...`<br>Linux Bash:<br>`CGO_ENABLED=0 go test -count=1 ./...` |
 | **4. Node E2E 交付物与规范套件** | [`tests/e2e/run-e2e.mjs`](../tests/e2e/run-e2e.mjs) + [`self-test.mjs`](../tests/e2e/self-test.mjs) + [`lib/helpers.mjs`](../tests/e2e/lib/helpers.mjs) + `tiers/tier1..4.mjs`（校验仓库规范、二进制格式、CSP、22 个核心 keyframes、KaTeX 字体与文档链接/路径/指令一致性） | 自检夹具：`node tests/e2e/run-e2e.mjs --self-test`<br>列出用例：`node tests/e2e/run-e2e.mjs --list`<br>完整交付验证：`node tests/e2e/run-e2e.mjs --tier all` |

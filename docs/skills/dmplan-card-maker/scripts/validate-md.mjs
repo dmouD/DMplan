@@ -200,6 +200,23 @@ for (const sec of sections) {
   const hasCloze = /\{\{.+?\}\}/.test(sec.content);
   const defMatches = Array.from(sec.content.matchAll(defRegex));
 
+  // Validate ```svg diagram blocks (viewBox presence, closing </svg>, no accidental cloze/script inside SVG)
+  const svgFences = Array.from(sec.content.matchAll(/```[ \t]*(?:svg|xml-svg)[ \t]*\r?\n([\s\S]*?)```/gi));
+  for (const sf of svgFences) {
+    const svgBody = sf[1];
+    if (!/<svg[\s>][\s\S]*<\/svg>/i.test(svgBody)) {
+      errors.push(`章节「${sec.heading}」中的 \`\`\`svg 图块缺少完整的 <svg>...</svg> 根节点。`);
+    } else if (!/\bviewBox\s*=/i.test(svgBody)) {
+      warnings.push(`章节「${sec.heading}」中的 \`\`\`svg 图块未声明 viewBox，建议补充 viewBox="0 0 W H" 以自适应缩放。`);
+    }
+    if (/\{\{.+?\}\}/.test(svgBody)) {
+      errors.push(`章节「${sec.heading}」的 \`\`\`svg 图块内部禁止写入 {{...}} 挖空语法，请将挖空移至图外正文。`);
+    }
+    if (/<script[\s>]/i.test(svgBody)) {
+      errors.push(`章节「${sec.heading}」的 \`\`\`svg 图块包含不安全的 <script> 标签。`);
+    }
+  }
+
   // Check malformed inline math spacing ($ x $)
   const textWithoutCode = sec.content
     .replace(/```[\s\S]*?```/g, '')

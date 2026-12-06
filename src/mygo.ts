@@ -48,6 +48,14 @@ export interface ImportedFile {
   content: string;
 }
 
+/** LoadMediaResult returns base64-encoded media bytes for a given mediaId. */
+export interface LoadMediaResult {
+  found: boolean;
+  mediaId: string;
+  mimeType?: string;
+  dataBase64?: string;
+}
+
 /** PlatformInfo describes the host environment exposed to the frontend. */
 export interface PlatformInfo {
   platform: string;
@@ -56,6 +64,20 @@ export interface PlatformInfo {
   storeFilePath: string;
   appVersion: string;
   isElectron: boolean;
+}
+
+/** SaveMediaRequest carries base64-encoded image/SVG bytes to persist in userData/media/. */
+export interface SaveMediaRequest {
+  fileName?: string;
+  mimeType?: string;
+  dataBase64: string;
+}
+
+/** SaveMediaResult returns the content-addressed media ID and `dmplan-media://` URI. */
+export interface SaveMediaResult {
+  mediaId: string;
+  uri: string;
+  mimeType: string;
 }
 
 export interface SaveResult {
@@ -128,6 +150,8 @@ export const DMplanAPI = {
    * the latest pending update asynchronously while streaming progress events.
    */
   downloadAndInstallUpdate: bind<[DownloadUpdateOptions | null], UpdateState>("DMplanAPI.DownloadAndInstallUpdate", (opts: DownloadUpdateOptions | null) => [opts]),
+  /** ExportAllMedia exports all persisted media files as `data:<mime>;base64,...` entries for full backup portability. */
+  exportAllMedia: bind<[], Record<string, string>>("DMplanAPI.ExportAllMedia", () => []),
   /** ExportFile opens a native save dialog and writes UTF-8 content to the chosen file. */
   exportFile: bind<[ExportFileOptions], ExportFileResult>("DMplanAPI.ExportFile", (opts: ExportFileOptions) => [opts]),
   /** GetPlatformInfo returns host platform, architecture, data paths, and version metadata. */
@@ -136,8 +160,12 @@ export const DMplanAPI = {
   getUpdateState: bind<[], UpdateState>("DMplanAPI.GetUpdateState", () => []),
   /** ImportFile opens a native multi-file open dialog and reads all selected files as UTF-8. */
   importFile: bind<[ImportFileOptions | null], ImportFileResult>("DMplanAPI.ImportFile", (opts: ImportFileOptions | null) => [opts]),
+  /** ImportMediaBatch imports a map of mediaId -> dataUrl/base64 entries into userData/media/. */
+  importMediaBatch: bind<[Record<string, string>], number>("DMplanAPI.ImportMediaBatch", (bundle: Record<string, string>) => [bundle]),
   /** LoadDatabase reads the persisted JSON database string, or returns nil if empty/corrupt. */
   loadDatabase: bind<[], string | null>("DMplanAPI.LoadDatabase", () => []),
+  /** LoadMedia loads a persisted media file by mediaId from userData/media/. */
+  loadMedia: bind<[string], LoadMediaResult>("DMplanAPI.LoadMedia", (mediaID: string) => [mediaID]),
   /** OpenDataFolder ensures the userData directory exists and opens it in the OS file manager. */
   openDataFolder: bind<[], string>("DMplanAPI.OpenDataFolder", () => []),
   /**
@@ -149,6 +177,8 @@ export const DMplanAPI = {
   relaunchToApplyUpdate: bind<[], void>("DMplanAPI.RelaunchToApplyUpdate", () => []),
   /** SaveDatabase validates and atomically persists the JSON database string. */
   saveDatabase: bind<[string], SaveResult>("DMplanAPI.SaveDatabase", (jsonString: string) => [jsonString]),
+  /** SaveMedia decodes base64 image/SVG bytes and stores them deduplicated in userData/media/. */
+  saveMedia: bind<[SaveMediaRequest], SaveMediaResult>("DMplanAPI.SaveMedia", (req: SaveMediaRequest) => [req]),
 } as const;
 
 // ---- Events ----

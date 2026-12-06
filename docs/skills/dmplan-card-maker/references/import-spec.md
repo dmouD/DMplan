@@ -22,3 +22,7 @@
 ## 2. TSV 分层导入规范
 - 支持顶部 `#deck: 学科 / 第X章` 默认目录注释。
 - 支持 4 列或 5 列 `<Tab>` 分隔：`#front	back	tags	mnemonic	deck`（第 5 列可写相对子章节名或完整路径；单元格内换行用 `<br/>`）。
+
+## 3. 离线 SVG 矢量图与本地图片规范
+- **围栏矢量图（推荐）**：在 Markdown 卡片或长文小节中使用 ```` ```svg ````（或 ```` ```xml-svg ````）包裹含 `xmlns="http://www.w3.org/2000/svg"` 与 `viewBox="..."` 的自包含 `<svg>`；渲染管道在 Markdown 换行转换前优先提取并经 `DOMPurify`（`svg` + `svgFilters` 配置）独立净化，完整保留 `<text>`、`<polygon>`、`<defs>`、`<marker>` 等几何与标注节点，严禁包含 `<script>`、`<foreignObject>`、`on*` 事件或外部网络资源。
+- **内联 Data URI 与本地相对路径图片**：支持 `![说明](data:image/svg+xml;utf8,...)`（在 TSV 单行单元格中尤为实用）；桌面端通过「选择本地文件」导入 `.md` 时会自动扫描同目录相对图片（如 `![](./assets/fig1.png)`）存入 `%APPDATA%\DMplan\media\`（Linux 为 `~/.config/DMplan/media/`）并改写为 `dmplan-media://<mediaId>`，全量 `.dmplan.json` 备份导出/导入时自动随包无损迁移。

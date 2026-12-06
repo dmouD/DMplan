@@ -91,6 +91,30 @@ description: >-
 | 行内数学公式 | `$E = mc^2$` 或 `\(E = mc^2\)` | **左 `$` 后与右 `$` 前严禁留空格**！写成 `$ x + y $` 不会渲染公式 |
 | 块级数学公式（支持内嵌挖空） | `$$p(\Delta t, h) = {{c1::2^{-\Delta t / h}::指数衰减形式}}$$` | **公式内挖空的「提示词」严禁包含 `\ { } $ & # ^ _ % ~`**，提示词请只用纯中英文文字 |
 | GitHub 高亮提示框 | `> [!IMPORTANT]` / `[!TIP]` / `[!WARNING]` / `[!NOTE]` / `[!CAUTION]` | 渲染为 DMplan 原生彩色卡片（核心考点 / 学习技巧 / 易错提醒 / 知识注解 / 关键红线） |
+| 离线 SVG 矢量图解块 | ```` ```svg ... ``` ````（或直接内嵌 `<svg>...</svg>`） | 原生渲染为可点击放大的高清矢量架构图/状态机/时序图（详见下方 3.1 节） |
+| 本地相对路径图片 | `![架构图](./assets/arch.svg)` 或 `![](images/fig1.png)` | 导入 `.md` 时自动提取同目录 SVG/PNG/JPG/WebP 存入本地 `media/` 去重仓库 |
+
+### 3.1 离线 SVG 矢量图解编写规范（推荐为架构/状态机/内存布局配图）
+
+当知识点涉及**系统架构、进程状态转换、协议握手机制、页表映射或树/图结构**时，可直接插入 ```` ```svg ```` 围栏图块（已被 `# / ## / ###` 章节切分器自动保护，内部颜色值 `#14B886` 绝不会误触发拆节）：
+
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 120">
+  <rect width="560" height="120" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+  <rect x="28" y="32" width="136" height="56" rx="10" fill="#ECFDF5" stroke="#10B981" stroke-width="2"/>
+  <text x="96" y="65" text-anchor="middle" font-size="14" font-weight="700" fill="#065F46">就绪态 Ready</text>
+  <path d="M164 60 H212" stroke="#0EA5E9" stroke-width="2.5"/>
+  <polygon points="216,60 206,54 206,66" fill="#0EA5E9"/>
+  <rect x="218" y="32" width="136" height="56" rx="10" fill="#EFF6FF" stroke="#3B82F6" stroke-width="2"/>
+  <text x="286" y="65" text-anchor="middle" font-size="14" font-weight="700" fill="#1E40AF">运行态 Running</text>
+  <path d="M354 60 H402" stroke="#F59E0B" stroke-width="2.5"/>
+  <polygon points="406,60 396,54 396,66" fill="#F59E0B"/>
+  <rect x="408" y="32" width="124" height="56" rx="10" fill="#FFFBEB" stroke="#F59E0B" stroke-width="2"/>
+  <text x="470" y="65" text-anchor="middle" font-size="14" font-weight="700" fill="#92400E">阻塞态 Blocked</text>
+</svg>
+```
+
+- **硬性绘图准则**：① `<svg>` 根节点必须写明 `xmlns="http://www.w3.org/2000/svg"` 与显式 `viewBox="0 0 W H"`（推荐宽度 `520～760`）；② 底层垫一层浅色圆角背景 `<rect ... fill="#F8FAFC"/>`，确保亮色/暗色主题下文字均清晰可读；③ **严禁在 `<svg>` 内部写 `{{c1::...}}` 挖空语法**（挖空请写在图下方的正文中）；④ 严禁包含 `<script>`、事件属性或外链资源。
 
 ---
 
@@ -166,7 +190,7 @@ $$V^*(s) = \max_{a \in \mathcal{A}} \sum_{s', r} p(s', r \mid s, a) \left[ r + {
 2. **专项挖空归属正确**：每道专项挖空题写成 `### 专项挖空：...` 并紧跟在对应的 `## X.Y` 小节下方，以便自动归入该小节牌组。
 3. **严禁混写**：凡是含 `- **术语**：定义` 的 `##` 精读节正文中**绝无任何 `{{...}}`**，且该节正文字数 ≥ 45 字。
 4. **定义行格式**：每条 `- **术语**（可选别名）：定义` 均**顶格零缩进**、术语 2～40 字、定义单行 4～400 字且中间未折行。
-5. **公式与提示词**：所有行内公式 `$...$` 内侧无空格；公式内挖空的提示词不含 `\ { } $ & # ^ _ % ~`。
+5. **公式、SVG 图块与提示词**：所有行内公式 `$...$` 内侧无空格；公式内挖空的提示词不含 `\ { } $ & # ^ _ % ~`；所有 ```` ```svg ```` 图块均声明了 `viewBox` 且内部不含 `{{...}}` 或 `<script>`。
 6. **最小信息原则**：资料经过结构化提炼而非原文照搬；每个 `### 专项挖空` 小节仅聚焦 1 个核心考点（1～3 个挖空）。
    - *（可选本地校验）*：仅当当前工作目录内确实存在 `docs/skills/dmplan-card-maker/scripts/validate-md.mjs` 时，可额外运行 `node docs/skills/dmplan-card-maker/scripts/validate-md.mjs "<生成的md路径>"` 验证至 0 告警；在外部目录或网页对话中**无需寻找或执行该脚本**。
 

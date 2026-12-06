@@ -1,11 +1,15 @@
 package store
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -16,6 +20,8 @@ const (
 	backupSuffix   = ".bak"
 	tempSuffix     = ".tmp"
 	backupsDirName = "backups"
+	mediaDirName   = "media"
+	maxMediaBytes  = 20 * 1024 * 1024
 )
 
 // Config configures a Store instance.
@@ -92,6 +98,189 @@ func (s *Store) BackupFilePath() string {
 // BackupsDir returns the daily snapshots directory path (backups/).
 func (s *Store) BackupsDir() string {
 	return filepath.Join(s.baseDir, backupsDirName)
+}
+
+// MediaDir returns the content-addressed media assets directory path (media/).
+func (s *Store) MediaDir() string {
+	return filepath.Join(s.baseDir, mediaDirName)
+}
+
+// NormalizeMediaExt maps a file extension or MIME type to a canonical lowercase extension and MIME type.
+func NormalizeMediaExt(extOrMime string) (ext string, mimeType string, ok bool) {
+	v := strings.ToLower(strings.TrimSpace(extOrMime))
+	if idx := strings.IndexByte(v, ';'); idx >= 0 {
+		v = strings.TrimSpace(v[:idx])
+	}
+	switch v {
+	case ".svg", "svg", "image/svg+xml":
+		return ".svg", "image/svg+xml", true
+	case ".png", "png", "image/png":
+		return ".png", "image/png", true
+	case ".jpg", ".jpeg", "jpg", "jpeg", "image/jpeg", "image/jpg":
+		return ".jpg", "image/jpeg", true
+	case ".gif", "gif", "image/gif":
+		return ".gif", "image/gif", true
+	case ".webp", "webp", "image/webp":
+		return ".webp", "image/webp", true
+	case ".bmp", "bmp", "image/bmp":
+		return ".bmp", "image/bmp", true
+	case ".avif", "avif", "image/avif":
+		return ".avif", "image/avif", true
+	default:
+		return "", "", false
+	}
+}
+
+// IsValidMediaID checks that mediaID is a strict `<16..64 lowercase hex>.<allowed ext>` filename
+// with zero path separators or traversal segments.
+func IsValidMediaID(mediaID string) bool {
+	if mediaID == "" || strings.ContainsAny(mediaID, `/\`) || strings.Contains(mediaID, "..") {
+		return false
+	}
+	if filepath.Base(mediaID) != mediaID {
+		return false
+	}
+	ext := filepath.Ext(mediaID)
+	normExt, _, ok := NormalizeMediaExt(ext)
+	if !ok || ext != normExt {
+		return false
+	}
+	stem := strings.TrimSuffix(mediaID, ext)
+	if len(stem) < 16 || len(stem) > 64 {
+		return false
+	}
+	for i := 0; i < len(stem); i++ {
+		c := stem[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
+}
+
+// SaveMedia stores image/SVG bytes under `media/<sha256-128bit>.<ext>` atomically with deduplication.
+func (s *Store) SaveMedia(extOrMime string, data []byte) (mediaID string, mimeType string, err error) {
+	if len(data) == 0 {
+		return "", "", errors.New("empty media payload")
+	}
+	if len(data) > maxMediaBytes {
+		return "", "", fmt.Errorf("media payload exceeds %d MB limit", maxMediaBytes/(1024*1024))
+	}
+	ext, mimeType, ok := NormalizeMediaExt(extOrMime)
+	if !ok {
+		return "", "", fmt.Errorf("unsupported media format: %q", extOrMime)
+	}
+
+	sum := sha256.Sum256(data)
+	mediaID = hex.EncodeToString(sum[:16]) + ext
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	mediaDir := s.MediaDir()
+	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
+		return "", "", err
+	}
+	targetPath := filepath.Join(mediaDir, mediaID)
+	if info, statErr := os.Stat(targetPath); statErr == nil && !info.IsDir() && info.Size() == int64(len(data)) {
+		return mediaID, mimeType, nil
+	}
+	if err := s.writeFileAtomic(targetPath, data, 0o644); err != nil {
+		return "", "", err
+	}
+	return mediaID, mimeType, nil
+}
+
+// LoadMedia reads a content-addressed media asset from `media/<mediaID>`.
+func (s *Store) LoadMedia(mediaID string) (data []byte, mimeType string, found bool, err error) {
+	cleanID := strings.ToLower(strings.TrimSpace(mediaID))
+	if !IsValidMediaID(cleanID) {
+		return nil, "", false, errors.New("invalid media ID")
+	}
+	_, mimeType, _ = NormalizeMediaExt(filepath.Ext(cleanID))
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	targetPath := filepath.Join(s.MediaDir(), cleanID)
+	raw, readErr := os.ReadFile(targetPath)
+	if readErr != nil {
+		if errors.Is(readErr, os.ErrNotExist) {
+			return nil, "", false, nil
+		}
+		return nil, "", false, readErr
+	}
+	return raw, mimeType, true, nil
+}
+
+// ExportAllMediaBase64 returns all valid assets in `media/` encoded as `data:<mime>;base64,...` strings.
+func (s *Store) ExportAllMediaBase64() (map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	out := make(map[string]string)
+	entries, err := os.ReadDir(s.MediaDir())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return out, nil
+		}
+		return nil, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !IsValidMediaID(name) {
+			continue
+		}
+		_, mimeType, ok := NormalizeMediaExt(filepath.Ext(name))
+		if !ok {
+			continue
+		}
+		raw, readErr := os.ReadFile(filepath.Join(s.MediaDir(), name))
+		if readErr != nil || len(raw) == 0 || len(raw) > maxMediaBytes {
+			continue
+		}
+		out[name] = "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(raw)
+	}
+	return out, nil
+}
+
+// ImportMediaBase64 restores media assets exported by ExportAllMediaBase64 into `media/`.
+func (s *Store) ImportMediaBase64(bundle map[string]string) (int, error) {
+	if len(bundle) == 0 {
+		return 0, nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	mediaDir := s.MediaDir()
+	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
+		return 0, err
+	}
+
+	imported := 0
+	for rawID, encoded := range bundle {
+		cleanID := strings.ToLower(strings.TrimSpace(rawID))
+		if !IsValidMediaID(cleanID) {
+			continue
+		}
+		b64 := strings.TrimSpace(encoded)
+		if comma := strings.IndexByte(b64, ','); comma >= 0 && strings.HasPrefix(strings.ToLower(b64[:comma]), "data:") {
+			b64 = b64[comma+1:]
+		}
+		raw, decErr := base64.StdEncoding.DecodeString(b64)
+		if decErr != nil || len(raw) == 0 || len(raw) > maxMediaBytes {
+			continue
+		}
+		targetPath := filepath.Join(mediaDir, cleanID)
+		if err := s.writeFileAtomic(targetPath, raw, 0o644); err != nil {
+			return imported, err
+		}
+		imported++
+	}
+	return imported, nil
 }
 
 // Load reads dmplan-store.json, falling back to dmplan-store.json.bak if missing or invalid JSON.

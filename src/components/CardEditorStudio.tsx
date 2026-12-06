@@ -8,6 +8,7 @@ import {
   FileUp,
   FolderTree,
   ImagePlus,
+  Network,
   Plus,
   Save,
   Sigma,
@@ -31,6 +32,11 @@ import {
   PlannedBatchImportResult,
 } from '../core/importer';
 import { getDesktopAPI, hasDesktopAPI } from '../core/storage';
+import {
+  ingestWebFilesWithCompanionImages,
+  normalizeMediaExtAndMime,
+  storeMediaBlob,
+} from '../core/mediaStorage';
 import { AgentOrganizePanel } from './AgentOrganizePanel';
 import { RichContent } from './RichContent';
 import { cn } from '@/lib/utils';
@@ -173,6 +179,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
   // Dragging occlusion rectangle state
   const imgWrapRef = useRef<HTMLDivElement | null>(null);
   const frontTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const backTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const prevEditingCardRef = useRef<StudyCard | null>(editingCard);
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragCurrent, setDragCurrent] = useState<{ x: number; y: number } | null>(
@@ -271,6 +278,102 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
       existingNums.length > 0 ? Math.max(...existingNums) + 1 : 1;
     if (cardType === 'basic') setCardType('cloze');
     insertAroundSelection(`{{c${nextIdx}::`, '}}', '关键概念');
+  };
+
+  const insertSnippetAtCursor = (field: 'front' | 'back', snippet: string) => {
+    const el = field === 'front' ? frontTextareaRef.current : backTextareaRef.current;
+    const setter = field === 'front' ? setFront : setBack;
+    if (!el) {
+      setter((prev) => `${prev}${prev.endsWith('\n') || !prev ? '' : '\n'}${snippet}`);
+      return;
+    }
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    setter((prev) => {
+      const needLeadNewline = start > 0 && prev[start - 1] !== '\n' ? '\n' : '';
+      const needTrailNewline = end < prev.length && prev[end] !== '\n' ? '\n' : '';
+      return prev.slice(0, start) + needLeadNewline + snippet + needTrailNewline + prev.slice(end);
+    });
+    requestAnimationFrame(() => {
+      el.focus();
+    });
+  };
+
+  const handleInsertSvgTemplate = () => {
+    const svgTemplate = [
+      '```svg',
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 540 120">',
+      '  <rect width="540" height="120" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>',
+      '  <rect x="36" y="32" width="160" height="56" rx="10" fill="#ECFDF5" stroke="#10B981" stroke-width="2"/>',
+      '  <text x="116" y="65" text-anchor="middle" font-size="14" font-weight="700" fill="#065F46">核心模块 A</text>',
+      '  <path d="M196 60 H332" stroke="#0EA5E9" stroke-width="2.5"/>',
+      '  <polygon points="336,60 326,54 326,66" fill="#0EA5E9"/>',
+      '  <rect x="340" y="32" width="164" height="56" rx="10" fill="#EFF6FF" stroke="#3B82F6" stroke-width="2"/>',
+      '  <text x="422" y="65" text-anchor="middle" font-size="14" font-weight="700" fill="#1E40AF">核心模块 B</text>',
+      '</svg>',
+      '```',
+    ].join('\n');
+    insertSnippetAtCursor('front', svgTemplate);
+  };
+
+  const handleInsertMediaFiles = async (field: 'front' | 'back', files: File[]) => {
+    const validFiles = files.filter(
+      (f) => normalizeMediaExtAndMime(f.type) || normalizeMediaExtAndMime(f.name)
+    );
+    if (validFiles.length === 0) return;
+    setInlineError(null);
+    try {
+      const mdLines: string[] = [];
+      for (const file of validFiles) {
+        const stored = await storeMediaBlob(file, file.name);
+        const cleanAlt =
+          file.name.replace(/\.[^.]+$/, '').trim() || '卡片配图';
+        mdLines.push(`![${cleanAlt}](${stored.uri})`);
+      }
+      insertSnippetAtCursor(field, mdLines.join('\n'));
+    } catch (err) {
+      reportError(err instanceof Error ? err.message : '插入图片失败');
+    }
+  };
+
+  const handleTextareaPaste = (
+    field: 'front' | 'back',
+    e: React.ClipboardEvent<HTMLTextAreaElement>
+  ) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imageFiles: File[] = [];
+    for (const item of items) {
+      if (item.kind === 'file') {
+        const file = item.getAsFile();
+        if (file && (normalizeMediaExtAndMime(file.type) || normalizeMediaExtAndMime(file.name))) {
+          imageFiles.push(file);
+        }
+      }
+    }
+    if (imageFiles.length === 0 && e.clipboardData?.files?.length) {
+      for (const f of Array.from(e.clipboardData.files)) {
+        if (normalizeMediaExtAndMime(f.type) || normalizeMediaExtAndMime(f.name)) {
+          imageFiles.push(f);
+        }
+      }
+    }
+    if (imageFiles.length > 0) {
+      e.preventDefault();
+      void handleInsertMediaFiles(field, imageFiles);
+    }
+  };
+
+  const handleTextareaDrop = (
+    field: 'front' | 'back',
+    e: React.DragEvent<HTMLTextAreaElement>
+  ) => {
+    const files = Array.from(e.dataTransfer?.files || []).filter(
+      (f) => normalizeMediaExtAndMime(f.type) || normalizeMediaExtAndMime(f.name)
+    );
+    if (files.length > 0) {
+      e.preventDefault();
+      void handleInsertMediaFiles(field, files);
+    }
   };
 
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -464,22 +567,10 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
     e.target.value = '';
     if (fileList.length === 0) return;
     try {
-      const readAll = await Promise.all(
-        fileList.map(
-          (file) =>
-            new Promise<{ name: string; content: string }>((resolve, reject) => {
-              const reader = new FileReader();
-              reader.onload = () =>
-                resolve({
-                  name: file.name,
-                  content: typeof reader.result === 'string' ? reader.result : '',
-                });
-              reader.onerror = () => reject(reader.error);
-              reader.readAsText(file, 'utf-8');
-            })
-        )
-      );
-      applyImportedFiles(readAll);
+      const readAll = await ingestWebFilesWithCompanionImages(fileList);
+      if (readAll.length > 0) {
+        applyImportedFiles(readAll);
+      }
     } catch {
       reportError('读取本地文件失败，请检查 UTF-8 编码');
     }
@@ -687,22 +778,57 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                         <Code2 />
                         <span>代码块</span>
                       </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        data-testid="editor-insert-svg-btn"
+                        onClick={handleInsertSvgTemplate}
+                        title="插入可编辑离线 SVG 矢量架构图模板"
+                      >
+                        <Network />
+                        <span>SVG 矢量图</span>
+                      </Button>
+                      <Button asChild variant="outline" size="xs">
+                        <label
+                          className="cursor-pointer"
+                          data-testid="editor-insert-front-image-btn"
+                          title="插入本地 SVG / PNG / JPG / WebP 图片（也支持直接 Ctrl+V 粘贴截图）"
+                        >
+                          <ImagePlus />
+                          <span>插入图片</span>
+                          <input
+                            type="file"
+                            accept=".svg,.png,.jpg,.jpeg,.gif,.webp,image/*"
+                            multiple
+                            hidden
+                            data-testid="editor-front-image-input"
+                            onChange={(e) => {
+                              const picked = Array.from(e.target.files || []);
+                              e.target.value = '';
+                              void handleInsertMediaFiles('front', picked);
+                            }}
+                          />
+                        </label>
+                      </Button>
                     </div>
                   </div>
 
                   <Textarea
                     id="card-editor-front"
                     ref={frontTextareaRef}
+                    onPaste={(e) => handleTextareaPaste('front', e)}
+                    onDrop={(e) => handleTextareaDrop('front', e)}
                     className={cn(
                       'textarea-field font-mono leading-relaxed',
                       cardType === 'passage' ? 'min-h-[220px]' : 'min-h-[130px]'
                     )}
                     placeholder={
                       cardType === 'cloze'
-                        ? '输入句子并用 {{c1::关键结论::提示词}} 标记挖空位置...'
+                        ? '输入句子并用 {{c1::关键结论::提示词}} 标记挖空位置（支持 Ctrl+V 粘贴图片或 ```svg 矢量图）...'
                         : cardType === 'passage'
-                        ? '粘贴完整 Markdown 章节、公式推导与代码示例，复习时将自动启用宽屏 README 精读与右侧目录大纲...'
-                        : '输入问题、定理描述或英文词汇例句...'
+                        ? '粘贴完整 Markdown 章节、公式推导、代码示例与 ```svg 图解，复习时自动启用宽屏精读...'
+                        : '输入问题、定理描述或英文词汇例句（支持 Ctrl+V 直接粘贴图片或插入 SVG）...'
                     }
                     value={front}
                     onChange={(e) => setFront(e.target.value)}
@@ -880,13 +1006,40 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                 )}
 
                 <Field className="gap-2">
-                  <FieldLabel htmlFor="card-editor-back">
-                    答案线下方解析 / 背面总结（支持 Markdown 与公式）
-                  </FieldLabel>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <FieldLabel htmlFor="card-editor-back">
+                      答案线下方解析 / 背面总结（支持 Markdown、公式与粘贴配图）
+                    </FieldLabel>
+                    <Button asChild variant="outline" size="xs">
+                      <label
+                        className="cursor-pointer"
+                        data-testid="editor-insert-back-image-btn"
+                        title="在背面解析中插入图片（也支持直接 Ctrl+V 粘贴截图）"
+                      >
+                        <ImagePlus />
+                        <span>插入解析配图</span>
+                        <input
+                          type="file"
+                          accept=".svg,.png,.jpg,.jpeg,.gif,.webp,image/*"
+                          multiple
+                          hidden
+                          data-testid="editor-back-image-input"
+                          onChange={(e) => {
+                            const picked = Array.from(e.target.files || []);
+                            e.target.value = '';
+                            void handleInsertMediaFiles('back', picked);
+                          }}
+                        />
+                      </label>
+                    </Button>
+                  </div>
                   <Textarea
                     id="card-editor-back"
+                    ref={backTextareaRef}
+                    onPaste={(e) => handleTextareaPaste('back', e)}
+                    onDrop={(e) => handleTextareaDrop('back', e)}
                     className="textarea-field min-h-[100px] font-mono leading-relaxed"
-                    placeholder="输入答案详解、推演步骤或反例对比..."
+                    placeholder="输入答案详解、推演步骤或反例对比（支持 Ctrl+V 粘贴图片）..."
                     value={back}
                     onChange={(e) => setBack(e.target.value)}
                   />
@@ -1020,7 +1173,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                       <input
                         type="file"
                         multiple
-                        accept=".md,.markdown,.txt,.csv,.tsv"
+                        accept=".md,.markdown,.txt,.csv,.tsv,.svg,.png,.jpg,.jpeg,.gif,.webp"
                         hidden
                         data-testid="web-import-file-input"
                         onChange={handleWebFilePick}

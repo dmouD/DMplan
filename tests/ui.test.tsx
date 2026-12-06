@@ -12,7 +12,9 @@ import { Sidebar } from '../src/components/Sidebar';
 import { TodayHub } from '../src/components/TodayHub';
 import { TutorialView } from '../src/components/TutorialView';
 import { ReaderStudio } from '../src/components/ReaderStudio';
+import { RichContent } from '../src/components/RichContent';
 import { AgentOrganizePanel } from '../src/components/AgentOrganizePanel';
+import { renderRichMarkdown } from '../src/core/markdown';
 import { canReparentDeck } from '../src/core/analytics';
 import { parseMarkdownToStudyPack, planHierarchicalImport } from '../src/core/importer';
 import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
@@ -2950,5 +2952,149 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(sectionPane.hidden).toBe(false);
     expect(wholePane.hidden).toBe(true);
     expect(container.querySelector('[data-testid="reader-whole-doc-pane"]')).toBe(wholePane);
+  });
+
+  it('renders ```svg diagrams, inline <svg>, data:image/svg+xml, and dmplan-media:// assets safely with editor insert & lightbox zoom', async () => {
+    // 1. Phase 1: ```svg fenced block + inline <svg> + data:image/svg+xml + XSS sanitization
+    const svgDataUrl = `data:image/svg+xml;utf8,${encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"><script>alert(1)</script><rect width="80" height="40" fill="#10b981"/><text x="40" y="25">OK</text></svg>'
+    )}`;
+    const md = [
+      '### 进程状态转换图',
+      '',
+      '```svg',
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100" onload="alert(1)">',
+      '  <script>window.hacked = true;</script>',
+      '  <defs><linearGradient id="g1"><stop offset="0%" stop-color="#ecfdf5"/></linearGradient></defs>',
+      '  <rect x="10" y="20" width="120" height="60" rx="10" fill="url(#g1)"/>',
+      '  <polygon points="150,50 140,44 140,56" fill="#0ea5e9"/>',
+      '  <text x="70" y="55" text-anchor="middle" font-size="14">就绪态</text>',
+      '</svg>',
+      '```',
+      '',
+      '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="50">',
+      '  <circle cx="25" cy="25" r="18" fill="#3b82f6"/>',
+      '  <text x="70" y="30">内联图</text>',
+      '</svg>',
+      '',
+      `![数据URI矢量图](${svgDataUrl})`,
+    ].join('\n');
+
+    const rendered = renderRichMarkdown(md, { revealAllCloze: true });
+    expect(rendered.html).toContain('dmplan-svg-figure');
+    expect(rendered.html).toContain('<polygon points="150,50 140,44 140,56"');
+    expect(rendered.html).toContain('<text x="70" y="55"');
+    // Auto-synthesized viewBox on inline <svg width="120" height="50"> without <br> injection
+    expect(rendered.html).toContain('viewBox="0 0 120 50"');
+    expect(rendered.html).not.toContain('<script');
+    expect(rendered.html).not.toContain('onload=');
+    expect(rendered.html).toContain('src="data:image/svg+xml;utf8,');
+
+    // Lightbox zoom open & Escape close
+    await act(async () => {
+      root.render(<RichContent markdown={md} revealAllCloze={true} />);
+    });
+    const svgFigure = container.querySelector<HTMLElement>('[data-zoomable="svg"]')!;
+    expect(svgFigure).toBeTruthy();
+    await act(async () => {
+      svgFigure.click();
+    });
+    expect(document.body.querySelector('[data-testid="rich-media-lightbox"]')).toBeTruthy();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(document.body.querySelector('[data-testid="rich-media-lightbox"]')).toBeNull();
+
+    // 2. Phase 2 + Phase 3: CardEditorStudio SVG template button & local image file insert via dmplan-media://
+    const mediaMap = new Map<string, { mimeType: string; dataBase64: string }>();
+    const fakeMediaId = 'a1b2c3d4e5f60718293a4b5c6d7e8f90.svg';
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.0.6',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => null),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async () => ({ canceled: true })),
+      importFile: vi.fn(async () => ({ canceled: true, files: [] })),
+      saveMedia: vi.fn(async (req) => {
+        mediaMap.set(fakeMediaId, {
+          mimeType: req.mimeType || 'image/svg+xml',
+          dataBase64: req.dataBase64,
+        });
+        return {
+          mediaId: fakeMediaId,
+          uri: `dmplan-media://${fakeMediaId}`,
+          mimeType: 'image/svg+xml',
+        };
+      }),
+      loadMedia: vi.fn(async (id) => {
+        const hit = mediaMap.get(id);
+        return hit
+          ? { found: true, mediaId: id, mimeType: hit.mimeType, dataBase64: hit.dataBase64 }
+          : { found: false, mediaId: id };
+      }),
+    };
+
+    const emptyDb = createEmptyDatabase();
+    await act(async () => {
+      root.render(
+        <CardEditorStudio
+          db={emptyDb}
+          editingCard={null}
+          onSaveCard={() => {}}
+          onCancelEdit={() => {}}
+          onImportMarkdownPack={() => {}}
+          onImportBatchCards={() => {}}
+        />
+      );
+    });
+
+    // Insert SVG vector template -> keeps cardType as 'basic' and renders live SVG diagram preview
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="editor-insert-svg-btn"]')!.click();
+    });
+    const typeSelect = container.querySelector<HTMLSelectElement>('#card-editor-type')!;
+    expect(typeSelect.value).toBe('basic');
+    expect(container.querySelector('.dmplan-svg-figure')).toBeTruthy();
+
+    // Insert local SVG image file into front -> calls saveMedia IPC & embeds dmplan-media:// without switching to occlusion
+    const frontImgInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="editor-front-image-input"]'
+    )!;
+    const svgBlobStr =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><rect width="120" height="60" fill="#3b82f6"/><text x="60" y="35">IPC</text></svg>';
+    const mockFile = new File([svgBlobStr], 'cpu-pipeline.svg', {
+      type: 'image/svg+xml',
+    });
+    // Polyfill File.arrayBuffer if missing in older jsdom builds
+    if (typeof mockFile.arrayBuffer !== 'function') {
+      Object.defineProperty(mockFile, 'arrayBuffer', {
+        value: async () => new TextEncoder().encode(svgBlobStr).buffer,
+      });
+    }
+    await act(async () => {
+      Object.defineProperty(frontImgInput, 'files', {
+        configurable: true,
+        value: [mockFile],
+      });
+      frontImgInput.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    expect(window.dmplanAPI.saveMedia).toHaveBeenCalledTimes(1);
+    expect(typeSelect.value).toBe('basic');
+    const frontTextarea = container.querySelector<HTMLTextAreaElement>('#card-editor-front')!;
+    expect(frontTextarea.value).toContain(`![cpu-pipeline](dmplan-media://${fakeMediaId})`);
+    const mediaImg = container.querySelector<HTMLImageElement>(
+      `img[data-dmplan-media="${fakeMediaId}"]`
+    )!;
+    expect(mediaImg).toBeTruthy();
+    expect(mediaImg.getAttribute('src')).toContain('data:image/svg+xml');
   });
 });

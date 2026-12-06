@@ -7,6 +7,22 @@ deck: 人工智能与强化学习 / 强化学习核心定理速查
 
 强化学习将智能体与环境的序贯交互建模为五元组 $(\mathcal{S}, \mathcal{A}, \mathcal{P}, \mathcal{R}, \gamma)$。理解状态转移与折扣回报是推导全部贝尔曼方程的起点。
 
+```svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 560 116">
+  <rect width="560" height="116" rx="14" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+  <rect x="44" y="30" width="168" height="56" rx="12" fill="#ECFDF5" stroke="#10B981" stroke-width="2"/>
+  <text x="128" y="63" text-anchor="middle" font-size="14" font-weight="700" fill="#065F46">智能体 Agent π(a|s)</text>
+  <path d="M212 46 H340" stroke="#0EA5E9" stroke-width="2.5"/>
+  <polygon points="344,46 334,40 334,52" fill="#0EA5E9"/>
+  <text x="278" y="38" text-anchor="middle" font-size="12" font-weight="600" fill="#0369A1">动作 A_t</text>
+  <path d="M348 72 H220" stroke="#F59E0B" stroke-width="2.5" stroke-dasharray="5 4"/>
+  <polygon points="216,72 226,66 226,78" fill="#F59E0B"/>
+  <text x="278" y="92" text-anchor="middle" font-size="12" font-weight="600" fill="#B45309">状态 S_{t+1}, 奖励 R_{t+1}</text>
+  <rect x="348" y="30" width="168" height="56" rx="12" fill="#EFF6FF" stroke="#3B82F6" stroke-width="2"/>
+  <text x="432" y="63" text-anchor="middle" font-size="14" font-weight="700" fill="#1E40AF">环境 Env P(s',r|s,a)</text>
+</svg>
+```
+
 #### 核心要素速览
 
 - **马尔可夫性质**（Markov Property）：未来状态的概率分布仅取决于当前状态与当前动作，与历史轨迹无关，即 $P(S_{t+1}\mid S_t, A_t) = P(S_{t+1}\mid S_0, A_0, \dots, S_t, A_t)$。

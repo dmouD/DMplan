@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -472,5 +474,119 @@ func TestCheckForUpdatesAndOpenExternalURL(t *testing.T) {
 	}
 	if err := api.OpenExternalURL("data:text/html,<script>alert(1)</script>"); err == nil {
 		t.Fatal("expected OpenExternalURL to reject data: scheme")
+	}
+}
+
+func TestDMplanAPI_MediaStoreAndMarkdownImageIngest(t *testing.T) {
+	baseDir, err := os.MkdirTemp("", "dmplan-media-test-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTempCleanup(t, baseDir)
+
+	notesDir, err := os.MkdirTemp("", "dmplan-md-ingest-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTempCleanup(t, notesDir)
+
+	assetsDir := filepath.Join(notesDir, "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	svgBytes := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50"><rect width="100" height="50" fill="#14b886"/></svg>`)
+	svgPath := filepath.Join(assetsDir, "arch diagram.svg")
+	if err := os.WriteFile(svgPath, svgBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	mdContent := strings.Join([]string{
+		"# 第1章 处理器架构",
+		"",
+		"![架构图](./assets/arch%20diagram.svg)",
+		"",
+		"```markdown",
+		"![代码块内不替换](./assets/arch%20diagram.svg)",
+		"```",
+	}, "\n")
+	mdPath := filepath.Join(notesDir, "ch1.md")
+	if err := os.WriteFile(mdPath, []byte(mdContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := store.New(store.Config{BaseDir: baseDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	api, err := NewDMplanAPI(Config{
+		Store: st,
+		Dialog: mockDialog{
+			openFn: func(_ context.Context, _ mygo.OpenDialogOptions) ([]string, error) {
+				return []string{mdPath}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. ImportFile ingests local relative SVG into media/ and rewrites only non-fenced Markdown link
+	impRes, err := api.ImportFile(context.Background(), nil)
+	if err != nil || impRes.Canceled || len(impRes.Files) != 1 {
+		t.Fatalf("ImportFile unexpected: res=%+v err=%v", impRes, err)
+	}
+	gotMd := impRes.Files[0].Content
+	if !strings.Contains(gotMd, "![架构图](dmplan-media://") {
+		t.Fatalf("expected relative image rewritten to dmplan-media://, got:\n%s", gotMd)
+	}
+	if !strings.Contains(gotMd, "![代码块内不替换](./assets/arch%20diagram.svg)") {
+		t.Fatalf("expected code-fence image untouched, got:\n%s", gotMd)
+	}
+
+	// 2. Direct SaveMedia + deduplication + LoadMedia + path-traversal rejection
+	saved1, err := api.SaveMedia(SaveMediaRequest{
+		FileName:   "diagram.svg",
+		MimeType:   "image/svg+xml",
+		DataBase64: base64.StdEncoding.EncodeToString(svgBytes),
+	})
+	if err != nil {
+		t.Fatalf("SaveMedia error: %v", err)
+	}
+	if !strings.HasSuffix(saved1.MediaID, ".svg") || saved1.URI != "dmplan-media://"+saved1.MediaID {
+		t.Fatalf("unexpected SaveMediaResult: %+v", saved1)
+	}
+
+	loaded, err := api.LoadMedia(saved1.MediaID)
+	if err != nil || !loaded.Found || loaded.MimeType != "image/svg+xml" {
+		t.Fatalf("LoadMedia unexpected: %+v err=%v", loaded, err)
+	}
+	decoded, _ := base64.StdEncoding.DecodeString(loaded.DataBase64)
+	if string(decoded) != string(svgBytes) {
+		t.Fatalf("LoadMedia content mismatch: %q", string(decoded))
+	}
+
+	if _, err := api.LoadMedia("../dmplan-store.json"); err == nil {
+		t.Fatal("expected LoadMedia to reject path traversal ID")
+	}
+
+	// 3. ExportAllMedia + ImportMediaBatch round-trip into fresh Store
+	bundle, err := api.ExportAllMedia()
+	if err != nil || len(bundle) != 1 {
+		t.Fatalf("ExportAllMedia unexpected: len=%d err=%v", len(bundle), err)
+	}
+	baseDir2, err := os.MkdirTemp("", "dmplan-media-restore-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	registerTempCleanup(t, baseDir2)
+	st2, _ := store.New(store.Config{BaseDir: baseDir2})
+	api2, _ := NewDMplanAPI(Config{Store: st2})
+	count, err := api2.ImportMediaBatch(bundle)
+	if err != nil || count != 1 {
+		t.Fatalf("ImportMediaBatch count=%d err=%v", count, err)
+	}
+	restored, err := api2.LoadMedia(saved1.MediaID)
+	if err != nil || !restored.Found {
+		t.Fatalf("restored LoadMedia failed: %+v err=%v", restored, err)
 	}
 }
