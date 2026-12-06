@@ -1,6 +1,13 @@
 import katex from 'katex';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
+import {
+  getCachedMediaUrl,
+  isValidMediaId,
+  sanitizeSvgDataUrl,
+  sanitizeSvgMarkup,
+   subscribeMediaHydration,
+} from './mediaStorage';
 
 export interface TocItem {
   id: string;
@@ -163,6 +170,27 @@ export function extractClozeItems(source: string): ClozeTokenInfo[] {
   return items;
 }
 
+const MAX_MARKDOWN_CACHE_ENTRIES = 36;
+const markdownRenderCache = new Map<string, RenderedMarkdownResult>();
+
+// Automatically clear cached HTML containing unhydrated media placeholders when media finishes loading
+subscribeMediaHydration(() => {
+  for (const [k, v] of markdownRenderCache.entries()) {
+    if (v.html.includes('data-dmplan-media=')) {
+      markdownRenderCache.delete(k);
+    }
+  }
+});
+
+function getMarkdownCacheKey(
+  rawSource: string,
+  options: RenderMarkdownOptions
+): string | null {
+  if (options.activeClozeGroup != null) return null;
+  if (options.revealedClozeKeys && options.revealedClozeKeys.size > 0) return null;
+  return `${options.revealAllCloze ? '1' : '0'}\u0000${rawSource}`;
+}
+
 /**
  * Full clean-room Markdown + KaTeX + Cloze + GitHub Alert renderer.
  * Tokenizes code & LaTeX BEFORE Markdown parsing so underscores/asterisks inside
@@ -176,15 +204,46 @@ export function renderRichMarkdown(
     return { html: '', toc: [], clozes: [] };
   }
 
+  const cacheKey = getMarkdownCacheKey(rawSource, options);
+  if (cacheKey !== null) {
+    const cached = markdownRenderCache.get(cacheKey);
+    if (cached) {
+      // Refresh LRU order
+      markdownRenderCache.delete(cacheKey);
+      markdownRenderCache.set(cacheKey, cached);
+      return cached;
+    }
+  }
+
   const codeVault: string[] = [];
   const codePlainVault: string[] = [];
+  const svgVault: string[] = [];
   const mathVault: string[] = [];
   const mathPlainVault: string[] = [];
   const clozeVault: string[] = [];
   const clozes: ClozeTokenInfo[] = [];
 
-  // 1. Protect fenced code blocks and inline code spans first
-  let working = rawSource.replace(/```([^\n]*)\n([\s\S]*?)```/g, (_m, langRaw: string, codeBody: string) => {
+  const vaultSafeSvgFigure = (rawSvg: string): string | null => {
+    const cleanSvg = sanitizeSvgMarkup(rawSvg);
+    if (!cleanSvg) return null;
+    const idx = svgVault.length;
+    svgVault.push(
+      `<figure class="dmplan-svg-figure" data-zoomable="svg" title="点击放大查看矢量图">${cleanSvg}</figure>`
+    );
+    return `\n@@DMPLAN_SVG_${idx}@@\n`;
+  };
+
+  // 1a. Intercept ```svg / ```xml-svg fenced vector diagram blocks BEFORE generic code blocks!
+  let working = rawSource.replace(
+    /```[ \t]*(svg|xml-svg)[ \t]*\r?\n([\s\S]*?)```/gi,
+    (fullMatch, _lang: string, body: string) => {
+      const vaulted = vaultSafeSvgFigure(body);
+      return vaulted ?? fullMatch;
+    }
+  );
+
+  // 1b. Protect remaining fenced code blocks and inline code spans
+  working = working.replace(/```([^\n]*)\n([\s\S]*?)```/g, (_m, langRaw: string, codeBody: string) => {
     const lang = (langRaw || '').trim().split(/\s+/)[0] || 'text';
     const idx = codeVault.length;
     const html = `<div class="dmplan-codeblock"><div class="dmplan-codeblock-bar"><span class="dmplan-code-lang">${escapeHtml(
@@ -203,6 +262,74 @@ export function renderRichMarkdown(
     codePlainVault.push(inlineCode);
     return `@@DMPLAN_CODE_${idx}@@`;
   });
+
+  // 1c. Protect raw inline <svg>...</svg> blocks outside code fences so breaks:true & '#' colors never corrupt them
+  working = working.replace(/<svg[\s>][\s\S]*?<\/svg>/gi, (rawSvgMatch) => {
+    const vaulted = vaultSafeSvgFigure(rawSvgMatch);
+    return vaulted ?? escapeHtml(rawSvgMatch);
+  });
+
+  // 1d. Vault dmplan-media:// local media images & data:image/svg+xml Markdown/HTML images safely
+  const vaultMediaImageTag = (rawHref: string, altText: string, titleText?: string): string | null => {
+    const trimmed = rawHref.trim();
+    const titleAttr = titleText ? ` title="${escapeHtml(titleText)}"` : ' title="点击放大查看图片"';
+    const safeAlt = escapeHtml(altText || '插图');
+
+    if (/^dmplan-media:\/\//i.test(trimmed)) {
+      const mediaId = trimmed.slice('dmplan-media://'.length).trim().toLowerCase();
+      if (!isValidMediaId(mediaId)) return null;
+      const cachedUrl = getCachedMediaUrl(mediaId);
+      const srcAttr = cachedUrl ? ` src="${escapeHtml(cachedUrl)}"` : '';
+      const idx = svgVault.length;
+      svgVault.push(
+        `<figure class="dmplan-img-figure" data-zoomable="img"><img${srcAttr} data-dmplan-media="${escapeHtml(
+          mediaId
+        )}" alt="${safeAlt}"${titleAttr} class="dmplan-media-img" loading="lazy" /></figure>`
+      );
+      return `@@DMPLAN_SVG_${idx}@@`;
+    }
+
+    if (/^data:image\/svg\+xml/i.test(trimmed)) {
+      const safeDataUrl = sanitizeSvgDataUrl(trimmed);
+      if (!safeDataUrl) return null;
+      const idx = svgVault.length;
+      svgVault.push(
+        `<figure class="dmplan-img-figure" data-zoomable="img"><img src="${escapeHtml(
+          safeDataUrl
+        )}" alt="${safeAlt}"${titleAttr} class="dmplan-media-img" loading="lazy" /></figure>`
+      );
+      return `@@DMPLAN_SVG_${idx}@@`;
+    }
+
+    return null;
+  };
+
+  working = working.replace(
+    /!\[([^\]]*)\]\(([^)\n]+)\)/g,
+    (fullMatch, alt: string, innerTarget: string) => {
+      const trimmedInner = innerTarget.trim();
+      let href = trimmedInner;
+      let imgTitle: string | undefined;
+      const titleMatch = /^(\S+)\s+["']([^"']*)["']$/.exec(trimmedInner);
+      if (titleMatch) {
+        href = titleMatch[1];
+        imgTitle = titleMatch[2];
+      }
+      const vaulted = vaultMediaImageTag(href, alt, imgTitle);
+      return vaulted ?? fullMatch;
+    }
+  );
+
+  working = working.replace(
+    /<img\b([^>]*?)>/gi,
+    (fullMatch, attrs: string) => {
+      const srcMatch = /\bsrc\s*=\s*(["'])([^"']+)\1/i.exec(attrs);
+      if (!srcMatch) return fullMatch;
+      const altMatch = /\balt\s*=\s*(["'])([^"']*)\1/i.exec(attrs);
+      const vaulted = vaultMediaImageTag(srcMatch[2], altMatch ? altMatch[2] : '');
+      return vaulted ?? fullMatch;
+    }
+  );
 
   let clozeSeq = 0;
 
@@ -353,8 +480,9 @@ export function renderRichMarkdown(
   html = html.replace(/@@DMPLAN_MATH_(\d+)@@/g, (_m, i) => mathVault[Number(i)] ?? '');
   html = html.replace(/@@DMPLAN_CODE_(\d+)@@/g, (_m, i) => codeVault[Number(i)] ?? '');
 
-  // 8. Sanitize while preserving KaTeX MathML/HTML classes, SVG, and data-cloze attributes
-  const cleanHtml = DOMPurify.sanitize(html, {
+  // 8. Sanitize HTML while preserving KaTeX MathML/HTML classes and data-cloze attributes,
+  // then restore pre-sanitized SVG diagrams & validated local media figures.
+  let cleanHtml = DOMPurify.sanitize(html, {
     ADD_TAGS: [
       'semantics',
       'mrow',
@@ -401,5 +529,22 @@ export function renderRichMarkdown(
     ],
   });
 
-  return { html: cleanHtml, toc, clozes };
+  if (svgVault.length > 0) {
+    cleanHtml = cleanHtml.replace(
+      /(?:<p>\s*)?@@DMPLAN_SVG_(\d+)@@(?:\s*<\/p>)?/g,
+      (_m, i) => svgVault[Number(i)] ?? ''
+    );
+  }
+
+  const result: RenderedMarkdownResult = { html: cleanHtml, toc, clozes };
+  if (cacheKey !== null) {
+    if (markdownRenderCache.size >= MAX_MARKDOWN_CACHE_ENTRIES) {
+      const oldestKey = markdownRenderCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        markdownRenderCache.delete(oldestKey);
+      }
+    }
+    markdownRenderCache.set(cacheKey, result);
+  }
+  return result;
 }

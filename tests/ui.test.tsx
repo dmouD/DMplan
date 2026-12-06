@@ -11,7 +11,10 @@ import { DecksView } from '../src/components/DecksView';
 import { Sidebar } from '../src/components/Sidebar';
 import { TodayHub } from '../src/components/TodayHub';
 import { TutorialView } from '../src/components/TutorialView';
+import { ReaderStudio } from '../src/components/ReaderStudio';
+import { RichContent } from '../src/components/RichContent';
 import { AgentOrganizePanel } from '../src/components/AgentOrganizePanel';
+import { renderRichMarkdown } from '../src/core/markdown';
 import { canReparentDeck } from '../src/core/analytics';
 import { parseMarkdownToStudyPack, planHierarchicalImport } from '../src/core/importer';
 import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
@@ -2728,5 +2731,547 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(phase0Btn.getAttribute('aria-pressed')).toBe('true');
     expect(container.textContent).toContain('编辑态源码');
     expect(container.textContent).toContain('{{c1::50%::关键数值}}');
+  });
+
+  it('supports ReaderStudio bookshelf folders with smooth accordion animation, folder/book search, and instant dual-layer mode switching', async () => {
+    const nowIso = '2026-12-06T06:00:00Z';
+    const initialDb = createEmptyDatabase();
+    initialDb.decks = [
+      {
+        id: 'd_os',
+        name: '操作系统',
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_rl',
+        name: '强化学习',
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#3B82F6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+    initialDb.documents = [
+      {
+        id: 'doc_os1',
+        title: '第1章 操作系统概述',
+        deckId: 'd_os',
+        markdown: '# 第1章 操作系统概述\n\n## 1.1 基本概念\n\n操作系统管理硬件与软件资源。\n\n## 1.2 系统调用\n\n用户态进入核心态的受控入口。',
+        sections: [
+          {
+            id: 's_os1_1',
+            heading: '1.1 基本概念',
+            level: 2,
+            content: '操作系统管理硬件与软件资源。',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 's_os1_2',
+            heading: '1.2 系统调用',
+            level: 2,
+            content: '用户态进入核心态的受控入口。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 's_os1_1',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'doc_os2',
+        title: '第2章 进程与线程管理',
+        deckId: 'd_os',
+        markdown: '# 第2章 进程与线程管理\n\n## 2.1 PCB 结构体\n\nPCB 是进程存在的唯一标志。',
+        sections: [
+          {
+            id: 's_os2_1',
+            heading: '2.1 PCB 结构体',
+            level: 2,
+            content: 'PCB 是进程存在的唯一标志。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 's_os2_1',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'doc_rl1',
+        title: '贝尔曼最优方程推导讲义',
+        deckId: 'd_rl',
+        folderId: 'preset_rl_folder',
+        markdown: '# 贝尔曼最优方程推导讲义\n\n## 压缩映射定理\n\n算子满足 γ 收缩性质。',
+        sections: [
+          {
+            id: 's_rl1_1',
+            heading: '压缩映射定理',
+            level: 2,
+            content: '算子满足 γ 收缩性质。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 's_rl1_1',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+    initialDb.readerFolders = [
+      {
+        id: 'preset_rl_folder',
+        name: '强化学习讲义集',
+        createdAt: nowIso,
+      },
+    ];
+
+    await act(async () => {
+      root.render(
+        <ReaderStudio
+          db={initialDb}
+          onToggleSectionDone={() => {}}
+          onAddHighlightCard={() => {}}
+          onDeleteDocument={() => {}}
+          onOpenMarkdownImporter={() => {}}
+          onStartPassageSession={() => {}}
+        />
+      );
+    });
+
+    // 0. Pre-existing folders start collapsed by default on first entry into ReaderStudio!
+    const presetToggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="reader-folder-toggle-preset_rl_folder"]'
+    )!;
+    const presetBody = container.querySelector<HTMLElement>(
+      '[data-testid="reader-folder-body-preset_rl_folder"]'
+    )!;
+    expect(presetToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(presetBody.getAttribute('data-expanded')).toBe('false');
+    expect(presetBody.className).toContain('grid-rows-[0fr]');
+
+    // 1. Create folder "操作系统专卷" and move doc_os1 + doc_os2 into it
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-new-folder-btn"]')!.click();
+    });
+    const folderInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="reader-new-folder-input"]'
+    )!;
+    const inputSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    await act(async () => {
+      inputSetter?.call(folderInput, '操作系统专卷');
+      folderInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-new-folder-submit"]')!.click();
+    });
+
+    const folderEl = container.querySelector<HTMLElement>('[data-testid^="reader-folder-rf_"]')!;
+    expect(folderEl).toBeTruthy();
+    const folderId = folderEl.getAttribute('data-testid')!.replace('reader-folder-', '');
+
+    // Move doc_os1 & doc_os2 into the new folder via quick move panel
+    for (const docId of ['doc_os1', 'doc_os2']) {
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(`[data-testid="reader-move-doc-btn-${docId}"]`)!
+          .click();
+      });
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            `[data-testid="reader-move-target-${docId}-${folderId}"]`
+          )!
+          .click();
+      });
+    }
+
+    const folderBody = container.querySelector<HTMLElement>(
+      `[data-testid="reader-folder-body-${folderId}"]`
+    )!;
+    expect(folderBody.getAttribute('data-expanded')).toBe('true');
+    expect(folderBody.className).toContain('grid-rows-[1fr]');
+    expect(folderBody.textContent).toContain('第1章 操作系统概述');
+    expect(folderBody.textContent).toContain('第2章 进程与线程管理');
+
+    // 2. Smooth accordion collapse -> grid-rows-[0fr] opacity-0
+    const folderToggle = container.querySelector<HTMLButtonElement>(
+      `[data-testid="reader-folder-toggle-${folderId}"]`
+    )!;
+    await act(async () => {
+      folderToggle.click();
+    });
+    expect(folderBody.getAttribute('data-expanded')).toBe('false');
+    expect(folderBody.className).toContain('grid-rows-[0fr]');
+
+    // 3. Search by folder name ("操作系统专卷") -> auto-expands matching folder & hides unrelated unfiled doc
+    const searchInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="reader-shelf-search-input"]'
+    )!;
+    await act(async () => {
+      inputSetter?.call(searchInput, '操作系统专卷');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(folderBody.getAttribute('data-expanded')).toBe('true');
+    expect(folderBody.textContent).toContain('第1章 操作系统概述');
+    expect(folderBody.textContent).toContain('第2章 进程与线程管理');
+    expect(
+      container.querySelector('[data-testid="reader-bookshelf-list"]')!.textContent
+    ).not.toContain('贝尔曼最优方程推导讲义');
+
+    // Search by book title ("进程与线程") -> shows parent folder with only the matching book
+    await act(async () => {
+      inputSetter?.call(searchInput, '进程与线程');
+      searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(folderBody.textContent).toContain('第2章 进程与线程管理');
+    expect(folderBody.textContent).not.toContain('第1章 操作系统概述');
+
+    // Clear search -> restores collapsed folder state and unfiled books
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-shelf-search-clear"]')!.click();
+    });
+    expect(folderBody.getAttribute('data-expanded')).toBe('false');
+    expect(
+      container.querySelector('[data-testid="reader-bookshelf-list"]')!.textContent
+    ).toContain('贝尔曼最优方程推导讲义');
+
+    // 4. Instant dual-layer switch between 分章节专注精读 <-> 全文通览模式 without remounting DOM panes
+    const toggleWholeBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="reader-toggle-whole-doc-btn"]'
+    )!;
+    await act(async () => {
+      toggleWholeBtn.click();
+    });
+    const sectionPane = container.querySelector<HTMLElement>('[data-testid="reader-section-pane"]')!;
+    const wholePane = container.querySelector<HTMLElement>('[data-testid="reader-whole-doc-pane"]')!;
+    expect(sectionPane.hidden).toBe(true);
+    expect(wholePane.hidden).toBe(false);
+    expect(wholePane.textContent).toContain('1.1 基本概念');
+    expect(wholePane.textContent).toContain('1.2 系统调用');
+
+    // Toggle back to section view -> keeps exact same wholePane DOM node warm in memory!
+    await act(async () => {
+      toggleWholeBtn.click();
+    });
+    expect(sectionPane.hidden).toBe(false);
+    expect(wholePane.hidden).toBe(true);
+    expect(container.querySelector('[data-testid="reader-whole-doc-pane"]')).toBe(wholePane);
+  });
+
+  it('renders ```svg diagrams, inline <svg>, data:image/svg+xml, and dmplan-media:// assets safely with editor insert & lightbox zoom', async () => {
+    // 1. Phase 1: ```svg fenced block + inline <svg> + data:image/svg+xml + XSS sanitization
+    const svgDataUrl = `data:image/svg+xml;utf8,${encodeURIComponent(
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 40"><script>alert(1)</script><rect width="80" height="40" fill="#10b981"/><text x="40" y="25">OK</text></svg>'
+    )}`;
+    const md = [
+      '### 进程状态转换图',
+      '',
+      '```svg',
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 100" onload="alert(1)">',
+      '  <script>window.hacked = true;</script>',
+      '  <defs><linearGradient id="g1"><stop offset="0%" stop-color="#ecfdf5"/></linearGradient></defs>',
+      '  <rect x="10" y="20" width="120" height="60" rx="10" fill="url(#g1)"/>',
+      '  <polygon points="150,50 140,44 140,56" fill="#0ea5e9"/>',
+      '  <text x="70" y="55" text-anchor="middle" font-size="14">就绪态</text>',
+      '</svg>',
+      '```',
+      '',
+      '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="50">',
+      '  <circle cx="25" cy="25" r="18" fill="#3b82f6"/>',
+      '  <text x="70" y="30">内联图</text>',
+      '</svg>',
+      '',
+      `![数据URI矢量图](${svgDataUrl})`,
+    ].join('\n');
+
+    const rendered = renderRichMarkdown(md, { revealAllCloze: true });
+    expect(rendered.html).toContain('dmplan-svg-figure');
+    expect(rendered.html).toContain('<polygon points="150,50 140,44 140,56"');
+    expect(rendered.html).toContain('<text x="70" y="55"');
+    // Auto-synthesized viewBox on inline <svg width="120" height="50"> without <br> injection
+    expect(rendered.html).toContain('viewBox="0 0 120 50"');
+    expect(rendered.html).not.toContain('<script');
+    expect(rendered.html).not.toContain('onload=');
+    expect(rendered.html).toContain('src="data:image/svg+xml;utf8,');
+
+    // Lightbox zoom open & Escape close
+    await act(async () => {
+      root.render(<RichContent markdown={md} revealAllCloze={true} />);
+    });
+    const svgFigure = container.querySelector<HTMLElement>('[data-zoomable="svg"]')!;
+    expect(svgFigure).toBeTruthy();
+    await act(async () => {
+      svgFigure.click();
+    });
+    expect(document.body.querySelector('[data-testid="rich-media-lightbox"]')).toBeTruthy();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(document.body.querySelector('[data-testid="rich-media-lightbox"]')).toBeNull();
+
+    // 2. Phase 2 + Phase 3: CardEditorStudio SVG template button & local image file insert via dmplan-media://
+    const mediaMap = new Map<string, { mimeType: string; dataBase64: string }>();
+    const fakeMediaId = 'a1b2c3d4e5f60718293a4b5c6d7e8f90.svg';
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.0.6',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => null),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async () => ({ canceled: true })),
+      importFile: vi.fn(async () => ({ canceled: true, files: [] })),
+      saveMedia: vi.fn(async (req) => {
+        mediaMap.set(fakeMediaId, {
+          mimeType: req.mimeType || 'image/svg+xml',
+          dataBase64: req.dataBase64,
+        });
+        return {
+          mediaId: fakeMediaId,
+          uri: `dmplan-media://${fakeMediaId}`,
+          mimeType: 'image/svg+xml',
+        };
+      }),
+      loadMedia: vi.fn(async (id) => {
+        const hit = mediaMap.get(id);
+        return hit
+          ? { found: true, mediaId: id, mimeType: hit.mimeType, dataBase64: hit.dataBase64 }
+          : { found: false, mediaId: id };
+      }),
+    };
+
+    const emptyDb = createEmptyDatabase();
+    await act(async () => {
+      root.render(
+        <CardEditorStudio
+          db={emptyDb}
+          editingCard={null}
+          onSaveCard={() => {}}
+          onCancelEdit={() => {}}
+          onImportMarkdownPack={() => {}}
+          onImportBatchCards={() => {}}
+        />
+      );
+    });
+
+    // Insert SVG vector template -> keeps cardType as 'basic' and renders live SVG diagram preview
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="editor-insert-svg-btn"]')!.click();
+    });
+    const typeSelect = container.querySelector<HTMLSelectElement>('#card-editor-type')!;
+    expect(typeSelect.value).toBe('basic');
+    expect(container.querySelector('.dmplan-svg-figure')).toBeTruthy();
+
+    // Insert local SVG image file into front -> calls saveMedia IPC & embeds dmplan-media:// without switching to occlusion
+    const frontImgInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="editor-front-image-input"]'
+    )!;
+    const svgBlobStr =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 60"><rect width="120" height="60" fill="#3b82f6"/><text x="60" y="35">IPC</text></svg>';
+    const mockFile = new File([svgBlobStr], 'cpu-pipeline.svg', {
+      type: 'image/svg+xml',
+    });
+    // Polyfill File.arrayBuffer if missing in older jsdom builds
+    if (typeof mockFile.arrayBuffer !== 'function') {
+      Object.defineProperty(mockFile, 'arrayBuffer', {
+        value: async () => new TextEncoder().encode(svgBlobStr).buffer,
+      });
+    }
+    await act(async () => {
+      Object.defineProperty(frontImgInput, 'files', {
+        configurable: true,
+        value: [mockFile],
+      });
+      frontImgInput.dispatchEvent(new Event('change', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    expect(window.dmplanAPI.saveMedia).toHaveBeenCalledTimes(1);
+    expect(typeSelect.value).toBe('basic');
+    const frontTextarea = container.querySelector<HTMLTextAreaElement>('#card-editor-front')!;
+    expect(frontTextarea.value).toContain(`![cpu-pipeline](dmplan-media://${fakeMediaId})`);
+    const mediaImg = container.querySelector<HTMLImageElement>(
+      `img[data-dmplan-media="${fakeMediaId}"]`
+    )!;
+    expect(mediaImg).toBeTruthy();
+    expect(mediaImg.getAttribute('src')).toContain('data:image/svg+xml');
+  });
+
+  it('progressively mounts 1,400+ cards in DecksView without DOM bloat while preserving full batch-select and tree fold', async () => {
+    const nowIso = '2026-12-06T09:00:00Z';
+    const bigDb = createEmptyDatabase();
+    bigDb.decks = [
+      {
+        id: 'd_root',
+        name: '计算机统考408',
+        parentId: null,
+        description: '海量卡片性能回归测试',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 30,
+        dailyReviewLimit: 200,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_sub_1',
+        name: '数据结构第1章',
+        parentId: 'd_root',
+        description: '',
+        icon: 'Layers',
+        accentColor: '#3B82F6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_sub_2',
+        name: '操作系统第1章',
+        parentId: 'd_root',
+        description: '',
+        icon: 'Layers',
+        accentColor: '#8B5CF6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    for (let i = 0; i < 1400; i++) {
+      bigDb.cards.push({
+        id: `bulk_${i}`,
+        deckId: i % 2 === 0 ? 'd_sub_1' : 'd_sub_2',
+        cardType: 'basic',
+        title: `高频考点卡片 #${i + 1}`,
+        front: `问题 ${i + 1}`,
+        back: `答案 ${i + 1}`,
+        tags: ['408'],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        fsrs: {
+          state: 'new',
+          stability: 0,
+          difficulty: 0,
+          elapsedDays: 0,
+          scheduledDays: 0,
+          reps: 0,
+          lapses: 0,
+          due: nowIso,
+          lastReview: null,
+          mastered: false,
+          suspended: false,
+        },
+      });
+    }
+
+    localStorage.setItem('dmplan_database_v1', JSON.stringify(bigDb));
+    await act(async () => {
+      root.render(<App />);
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // Navigate to 知识牌组 (1,400 cards in 全部牌组汇总)
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="decks"]')!.click();
+    });
+
+    // Only the initial progressive window (48 rows) is mounted, NOT 1,400 DOM rows!
+    const initialRows = container.querySelectorAll('.deck-card-row');
+    expect(initialRows.length).toBe(48);
+    const loadMoreBar = container.querySelector('[data-testid="deck-cards-load-more"]')!;
+    expect(loadMoreBar).toBeTruthy();
+    expect(loadMoreBar.textContent).toContain('48 / 1400');
+
+    // Only the first 12 rows carry keyframe entrance animation
+    const animatedRows = container.querySelectorAll('.deck-card-row.list-row-enter');
+    expect(animatedRows.length).toBe(12);
+
+    // Load one more batch (+72 -> 120 rows)
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="deck-cards-load-batch-btn"]')!
+        .click();
+    });
+    expect(container.querySelectorAll('.deck-card-row').length).toBe(120);
+
+    // Batch select-all still selects all 1,400 filtered cards, not just the 120 visible rows!
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="toggle-batch-move-btn"]')!
+        .click();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="batch-select-all-btn"]')!
+        .click();
+    });
+    expect(
+      container.querySelector('[data-testid="batch-move-bar"]')?.textContent
+    ).toContain('已勾选 1400 张');
+
+    // By default upon entering 知识牌组, parent deck subtrees start collapsed with smooth accordion markup
+    const rootToggleBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="deck-tree-collapse-d_root"]'
+    )!;
+    const rootChildrenWrap = container.querySelector<HTMLElement>(
+      '[data-testid="deck-tree-children-d_root"]'
+    )!;
+    const collapseAllBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="deck-tree-collapse-all-btn"]'
+    )!;
+
+    expect(rootToggleBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(rootChildrenWrap.getAttribute('data-expanded')).toBe('false');
+    expect(rootChildrenWrap.getAttribute('aria-hidden')).toBe('true');
+    expect(rootChildrenWrap.className).toContain('deck-tree-accordion');
+    expect(collapseAllBtn.textContent).toContain('展开');
+
+    // Expand single parent deck -> smoothly flips data-expanded='true' and header switches to '收起'
+    await act(async () => {
+      rootToggleBtn.click();
+    });
+    expect(rootToggleBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(rootChildrenWrap.getAttribute('data-expanded')).toBe('true');
+    expect(collapseAllBtn.textContent).toContain('收起');
+
+    // Collapse via header button -> smoothly folds back to 'false' and header returns to '展开'
+    await act(async () => {
+      collapseAllBtn.click();
+    });
+    expect(rootToggleBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(rootChildrenWrap.getAttribute('data-expanded')).toBe('false');
+    expect(collapseAllBtn.textContent).toContain('展开');
+
+    // Expand all via header button -> unfolds all subtrees
+    await act(async () => {
+      collapseAllBtn.click();
+    });
+    expect(rootToggleBtn.getAttribute('aria-expanded')).toBe('true');
+    expect(rootChildrenWrap.getAttribute('data-expanded')).toBe('true');
   });
 });

@@ -89,10 +89,17 @@ export interface ReadingSection {
   highlights: PassageHighlight[];
 }
 
+export interface ReaderFolder {
+  id: string;
+  name: string;
+  createdAt: string;
+}
+
 export interface ReadingDocument {
   id: string;
   title: string;
   deckId: string;
+  folderId?: string | null;
   sourceFileName?: string;
   markdown: string;
   sections: ReadingSection[];
@@ -165,6 +172,7 @@ export interface DMplanDatabase {
   decks: Deck[];
   cards: StudyCard[];
   documents: ReadingDocument[];
+  readerFolders?: ReaderFolder[];
   reviewLogs: ReviewLogEntry[];
   tasks: PlanTask[];
   focusSessions: FocusSession[];
@@ -270,6 +278,25 @@ export interface UpdateState {
   errorMessage?: string;
 }
 
+export interface SaveMediaRequest {
+  fileName?: string;
+  mimeType?: string;
+  dataBase64: string;
+}
+
+export interface SaveMediaResult {
+  mediaId: string;
+  uri: string;
+  mimeType: string;
+}
+
+export interface LoadMediaResult {
+  found: boolean;
+  mediaId: string;
+  mimeType?: string;
+  dataBase64?: string;
+}
+
 export interface DMplanDesktopAPI {
   getPlatformInfo: () => Promise<PlatformInfo>;
   loadDatabase: () => Promise<string | null>;
@@ -277,6 +304,10 @@ export interface DMplanDesktopAPI {
   openDataFolder: () => Promise<string>;
   exportFile: (options: ExportFileOptions) => Promise<ExportFileResult>;
   importFile: (options?: ImportFileOptions | null) => Promise<ImportFileResult>;
+  saveMedia?: (req: SaveMediaRequest) => Promise<SaveMediaResult>;
+  loadMedia?: (mediaId: string) => Promise<LoadMediaResult>;
+  exportAllMedia?: () => Promise<Record<string, string>>;
+  importMediaBatch?: (bundle: Record<string, string>) => Promise<number>;
   checkForUpdates?: () => Promise<UpdateCheckResult>;
   configureUpdater?: (opts: UpdateConfigOptions) => Promise<UpdateConfigOptions>;
   getUpdateState?: () => Promise<UpdateState>;

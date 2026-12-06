@@ -12,7 +12,7 @@ import {
 import { createEmptyDatabase } from './seedData';
 
 const WEB_STORAGE_KEY = 'dmplan_database_v1';
-export const DEFAULT_APP_VERSION = '1.0.6';
+export const DEFAULT_APP_VERSION = '1.0.7';
 export const GITHUB_RELEASES_URL = 'https://github.com/dmouD/DMplan/releases';
 const GITHUB_LATEST_API_URL = 'https://api.github.com/repos/dmouD/DMplan/releases/latest';
 
@@ -23,6 +23,10 @@ const mygoDesktopAdapter: DMplanDesktopAPI = {
   openDataFolder: () => DMplanAPI.openDataFolder(),
   exportFile: (options) => DMplanAPI.exportFile(options),
   importFile: (options) => DMplanAPI.importFile(options ?? null),
+  saveMedia: (req) => DMplanAPI.saveMedia(req),
+  loadMedia: (mediaId) => DMplanAPI.loadMedia(mediaId),
+  exportAllMedia: () => DMplanAPI.exportAllMedia(),
+  importMediaBatch: (bundle) => DMplanAPI.importMediaBatch(bundle),
   checkForUpdates: () => DMplanAPI.checkForUpdates(),
   configureUpdater: (opts) => DMplanAPI.configureUpdater(opts),
   getUpdateState: () => DMplanAPI.getUpdateState(),
@@ -180,6 +184,27 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
     db.settings && typeof db.settings === 'object' && !Array.isArray(db.settings)
       ? db.settings
       : {};
+  const rawFolders = Array.isArray(db.readerFolders)
+    ? db.readerFolders.filter(
+        (f): f is NonNullable<DMplanDatabase['readerFolders']>[number] =>
+          Boolean(
+            f &&
+              typeof f === 'object' &&
+              typeof f.id === 'string' &&
+              f.id.trim() !== '' &&
+              typeof f.name === 'string' &&
+              f.name.trim() !== ''
+          )
+      )
+    : [];
+  const validFolderIds = new Set(rawFolders.map((f) => f.id));
+  const rawDocs = Array.isArray(db.documents) ? db.documents || [] : [];
+  const normalizedDocs = rawDocs.map((doc) =>
+    doc.folderId && !validFolderIds.has(doc.folderId)
+      ? { ...doc, folderId: null }
+      : doc
+  );
+
   return {
     schemaVersion:
       typeof db.schemaVersion === 'number' &&
@@ -189,7 +214,8 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
         : 1,
     decks: Array.isArray(db.decks) ? db.decks || [] : [],
     cards: Array.isArray(db.cards) ? db.cards || [] : [],
-    documents: Array.isArray(db.documents) ? db.documents || [] : [],
+    documents: normalizedDocs,
+    readerFolders: rawFolders,
     reviewLogs: Array.isArray(db.reviewLogs) ? db.reviewLogs || [] : [],
     tasks: Array.isArray(db.tasks) ? db.tasks || [] : [],
     focusSessions: Array.isArray(db.focusSessions) ? db.focusSessions || [] : [],

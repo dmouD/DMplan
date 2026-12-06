@@ -27,6 +27,7 @@ import {
 import {
   buildDeckTree,
   buildStudyQueue,
+  computeAllDeckStatsMap,
   computeDeckStats,
   computeHeatmapGrid,
   computeMaturityBreakdown,
@@ -296,7 +297,7 @@ describe('Storage & MyGo Desktop Bridge', () => {
 
     const info = await fetchPlatformInfo();
     expect(info.isElectron).toBe(false);
-    expect(info.appVersion).toBe('1.0.6');
+    expect(info.appVersion).toBe('1.0.7');
     expect(info.storeFilePath).toBe('dmplan_database_v1');
 
     const firstDb = await loadDMplanDatabase();
@@ -815,5 +816,134 @@ deck: 操作系统 / 第2章 进程与线程
     expect(batch2.createdDeckCount).toBe(1); // Only "1.3 中断与异常机制" is new!
     expect(batch2.reusedDeckCount).toBe(3);  // Reused "操作系统", "第1章", and "1.1"
     expect(batch2.leafDeckIdsToOverwrite).toEqual([sec11Id]);
+  });
+
+  it('aggregates 1,500+ cards across 120 nested decks in a single O(D+N) pass matching computeDeckStats identically', () => {
+    const now = new Date('2026-12-06T12:00:00Z');
+    const nowIso = now.toISOString();
+    const db = createEmptyDatabase();
+
+    // Create 10 root subjects x (1 root + 3 chapters + 8 leaf sections) = 120 decks
+    for (let r = 0; r < 10; r++) {
+      const rootId = `root_${r}`;
+      db.decks.push({
+        id: rootId,
+        name: `学科_${r}`,
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 25,
+        dailyReviewLimit: 150,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      for (let c = 0; c < 3; c++) {
+        const chId = `ch_${r}_${c}`;
+        db.decks.push({
+          id: chId,
+          name: `第${c + 1}章`,
+          parentId: rootId,
+          description: '',
+          icon: 'Layers',
+          accentColor: '#3B82F6',
+          dailyNewLimit: 20,
+          dailyReviewLimit: 120,
+          desiredRetention: 0.9,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+      for (let s = 0; s < 8; s++) {
+        const chId = `ch_${r}_${s % 3}`;
+        db.decks.push({
+          id: `sec_${r}_${s}`,
+          name: `小节_${r}_${s}`,
+          parentId: chId,
+          description: '',
+          icon: 'Layers',
+          accentColor: '#8B5CF6',
+          dailyNewLimit: 15,
+          dailyReviewLimit: 100,
+          desiredRetention: 0.9,
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        });
+      }
+    }
+
+    // Populate 1,500 cards across all 120 decks with mixed FSRS states
+    const pastIso = new Date(now.getTime() - 3 * 86_400_000).toISOString();
+    const futureIso = new Date(now.getTime() + 5 * 86_400_000).toISOString();
+    for (let i = 0; i < 1500; i++) {
+      const deck = db.decks[i % db.decks.length];
+      const mod = i % 6;
+      db.cards.push({
+        id: `c_${i}`,
+        deckId: deck.id,
+        cardType: mod === 5 ? 'passage' : mod % 2 === 0 ? 'cloze' : 'basic',
+        title: `卡片_${i}`,
+        front: `题干 ${i}`,
+        back: `解析 ${i}`,
+        tags: ['perf'],
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        fsrs: {
+          state:
+            mod === 0
+              ? 'new'
+              : mod === 1
+              ? 'learning'
+              : mod === 2
+              ? 'relearning'
+              : 'review',
+          stability: mod === 0 ? 0 : mod === 4 ? 32 : 8.5,
+          difficulty: 5.2,
+          elapsedDays: 3,
+          scheduledDays: 6,
+          reps: mod === 0 ? 0 : 3,
+          lapses: mod === 2 ? 1 : 0,
+          due: mod <= 2 ? pastIso : futureIso,
+          lastReview: mod === 0 ? null : pastIso,
+          mastered: mod === 3,
+          suspended: i % 29 === 0,
+        },
+      });
+    }
+
+    // Add today's review logs
+    for (let k = 0; k < 40; k++) {
+      const card = db.cards[k * 7];
+      db.reviewLogs.push({
+        id: `log_${k}`,
+        cardId: card.id,
+        deckId: card.deckId,
+        rating: 3,
+        stateBefore: k % 2 === 0 ? 'new' : 'review',
+        stateAfter: 'review',
+        stabilityBefore: 4,
+        stabilityAfter: 9,
+        difficultyAfter: 5,
+        scheduledDays: 7,
+        durationMs: 1800,
+        reviewedAt: nowIso,
+        dateKey: '2026-12-06',
+      });
+    }
+
+    const t0 = performance.now();
+    const snap = computeAllDeckStatsMap(db, now);
+    const elapsedMs = performance.now() - t0;
+
+    expect(elapsedMs).toBeLessThan(80);
+    expect(snap.globalStats).toEqual(computeDeckStats(db, null, now));
+
+    // Spot-check root, chapter, and leaf decks for 100% bit-exact equivalence
+    for (const sampleId of ['root_0', 'root_4', 'ch_2_1', 'sec_0_0', 'sec_7_5']) {
+      expect(snap.statsByDeckId.get(sampleId)).toEqual(
+        computeDeckStats(db, sampleId, now)
+      );
+    }
   });
 });

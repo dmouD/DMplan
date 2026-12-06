@@ -18,7 +18,11 @@ import {
   Sun,
 } from 'lucide-react';
 import { DMplanDatabase } from '../types/models';
-import { buildDeckTree, computeDeckStats, DeckNode, StreakSummary } from '../core/analytics';
+import {
+  computeAllDeckStatsMap,
+  DeckNode,
+  StreakSummary,
+} from '../core/analytics';
 import { toLocalDateKey } from '../core/fsrs';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -65,18 +69,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const effectiveTheme = theme ?? db.settings.theme;
   const { globalStats, deckTree, dueByDeckId } = useMemo(() => {
-    const viewDb = {
+    const snap = computeAllDeckStatsMap({
       decks: db.decks,
       cards: db.cards,
       reviewLogs: db.reviewLogs,
-    } as DMplanDatabase;
+    });
     const dueMap = new Map<string, number>();
-    for (const d of db.decks) {
-      dueMap.set(d.id, computeDeckStats(viewDb, d.id).dueCount);
+    for (const [id, st] of snap.statsByDeckId) {
+      dueMap.set(id, st.dueCount);
     }
     return {
-      globalStats: computeDeckStats(viewDb, null),
-      deckTree: buildDeckTree(db.decks),
+      globalStats: snap.globalStats,
+      deckTree: snap.deckTree,
       dueByDeckId: dueMap,
     };
   }, [db.decks, db.cards, db.reviewLogs]);
@@ -107,7 +111,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const allSubtreesCollapsed =
     expandableDeckIds.length > 0 &&
-    expandableDeckIds.every((id) => collapsedDeckIds.has(id));
+    deckTree.every((r) => r.children.length === 0 || collapsedDeckIds.has(r.id));
 
   const toggleDeckSubtree = (e: React.MouseEvent, deckId: string) => {
     e.stopPropagation();

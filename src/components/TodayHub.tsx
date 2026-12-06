@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { DMplanDatabase, StudySessionMode } from '../types/models';
 import {
-  buildDeckTree,
+  computeAllDeckStatsMap,
   computeDeckStats,
   StreakSummary,
 } from '../core/analytics';
@@ -138,20 +138,15 @@ export const TodayHub: React.FC<TodayHubProps> = ({
     };
   }, [modeGlider.width, gliderAnimated]);
   const { globalStats, deckRoots, rootStatsMap } = useMemo(() => {
-    const viewDb = {
+    const snap = computeAllDeckStatsMap({
       decks: db.decks,
       cards: db.cards,
       reviewLogs: db.reviewLogs,
-    } as DMplanDatabase;
-    const roots = buildDeckTree(db.decks);
-    const map = new Map<string, ReturnType<typeof computeDeckStats>>();
-    for (const r of roots) {
-      map.set(r.id, computeDeckStats(viewDb, r.id));
-    }
+    });
     return {
-      globalStats: computeDeckStats(viewDb, null),
-      deckRoots: roots,
-      rootStatsMap: map,
+      globalStats: snap.globalStats,
+      deckRoots: snap.deckTree,
+      rootStatsMap: snap.statsByDeckId,
     };
   }, [db.decks, db.cards, db.reviewLogs]);
   const todayKey = toLocalDateKey(new Date());

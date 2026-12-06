@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -7,6 +7,8 @@ import {
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   CornerLeftUp,
   Download,
   Edit3,
@@ -28,8 +30,8 @@ import {
 } from 'lucide-react';
 import { CardType, Deck, DMplanDatabase, StudyCard, StudySessionMode } from '../types/models';
 import {
-  buildDeckTree,
   canReparentDeck,
+  computeAllDeckStatsMap,
   computeDeckStats,
   DeckNode,
   getDescendantDeckIds,
@@ -101,12 +103,193 @@ const CARD_TYPE_LABELS: Record<CardType, string> = {
 
 const DECK_COLORS = ['#14B886', '#3B82F6', '#F59E0B', '#8B5CF6', '#F43F5E'];
 
+const INITIAL_VISIBLE_CARDS = 48;
+const LOAD_MORE_STEP = 72;
+const MAX_ANIMATED_CARD_ROWS = 12;
+
 const treeRowBaseClass =
   'group/tree relative flex w-full items-center justify-between gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-foreground outline-none transition-[background-color,color,box-shadow,transform,opacity] duration-150 hover:bg-muted';
 const treeRowActiveClass =
   'is-active bg-primary/12 font-semibold text-brand-ink hover:bg-primary/14';
 const treeRowDropClass =
   'bg-primary/16 ring-2 ring-primary text-brand-ink shadow-xs';
+
+interface DeckCardRowProps {
+  card: StudyCard;
+  rowIdx: number;
+  deckName: string;
+  isChecked: boolean;
+  canMoveCards: boolean;
+  animateEnter: boolean;
+  onCheckboxClick: (e: React.MouseEvent, cardId: string, rowIdx: number) => void;
+  onRowClick: (e: React.MouseEvent, card: StudyCard, rowIdx: number) => void;
+  onRowDragStart: (e: React.DragEvent, cardId: string) => void;
+  onRowDragEnd: () => void;
+  onToggleStarCard: (cardId: string) => void;
+  onToggleMasterCard: (cardId: string) => void;
+  onToggleSuspendCard: (cardId: string) => void;
+  onEditCard: (card: StudyCard) => void;
+  onDeleteCard: (cardId: string) => void;
+}
+
+const DeckCardRow = React.memo<DeckCardRowProps>(function DeckCardRow({
+  card,
+  rowIdx,
+  deckName,
+  isChecked,
+  canMoveCards,
+  animateEnter,
+  onCheckboxClick,
+  onRowClick,
+  onRowDragStart,
+  onRowDragEnd,
+  onToggleStarCard,
+  onToggleMasterCard,
+  onToggleSuspendCard,
+  onEditCard,
+  onDeleteCard,
+}) {
+  const cardDisplayTitle = useMemo(
+    () =>
+      card.title ||
+      card.front
+        .slice(0, 180)
+        .replace(/[#*`$]/g, '')
+        .trim()
+        .slice(0, 72),
+    [card.title, card.front]
+  );
+
+  const memoryStatusText = useMemo(() => {
+    if (card.fsrs.state === 'new') {
+      return '状态：陌生新卡 (持久度 0%)';
+    }
+    return `记忆持久度 ${computeMemoryPersistence(card.fsrs)}% · 半衰期 h=${getCardHalflife(
+      card.fsrs
+    ).toFixed(1)}d · 难度 ${toDhpDifficulty(card.fsrs.difficulty)}/18`;
+  }, [card.fsrs]);
+
+  const tagsLabel = useMemo(
+    () => (card.tags.length > 0 ? `标签：${card.tags.map((t) => `#${t}`).join(' ')}` : ''),
+    [card.tags]
+  );
+
+  return (
+    <div
+      draggable={canMoveCards}
+      onDragStart={canMoveCards ? (e) => onRowDragStart(e, card.id) : undefined}
+      onDragEnd={canMoveCards ? onRowDragEnd : undefined}
+      className={cn(
+        'deck-card-row group/row flex items-center justify-between gap-3 rounded-xl border px-4 py-3 transition-[background-color,border-color,box-shadow] duration-150 hover:border-primary/35 hover:shadow-sm',
+        animateEnter && 'list-row-enter',
+        card.fsrs.suspended
+          ? 'bg-muted opacity-80'
+          : isChecked
+          ? 'border-primary/55 bg-primary/[0.06] shadow-xs'
+          : 'bg-subtle hover:bg-card'
+      )}
+    >
+      {canMoveCards && (
+        <button
+          type="button"
+          role="checkbox"
+          aria-checked={isChecked}
+          aria-label={`选择卡片 ${cardDisplayTitle}`}
+          data-testid={`card-checkbox-${card.id}`}
+          title="勾选卡片以调配至其他牌组（按住 Shift 可连选）"
+          onClick={(e) => onCheckboxClick(e, card.id, rowIdx)}
+          className={cn(
+            'grid size-[18px] shrink-0 cursor-pointer place-items-center rounded-[5px] border-2 outline-none transition-all duration-150 focus-visible:ring-2 focus-visible:ring-ring/60',
+            isChecked
+              ? 'border-primary bg-primary text-primary-foreground shadow-xs'
+              : 'border-slate-400/90 bg-card text-transparent hover:border-primary dark:border-slate-500'
+          )}
+        >
+          <Check className="size-3 stroke-[3]" />
+        </button>
+      )}
+
+      <div
+        className="min-w-0 flex-1 cursor-pointer"
+        onClick={(e) => onRowClick(e, card, rowIdx)}
+      >
+        <div className="mb-1 flex flex-wrap items-center gap-2">
+          <Badge variant="soft">{CARD_TYPE_LABELS[card.cardType]}</Badge>
+          <span className="text-xs text-muted-foreground">{deckName}</span>
+          {card.fsrs.mastered && (
+            <Badge variant="success" className="font-semibold">
+              ✓ 已标熟
+            </Badge>
+          )}
+          {card.fsrs.suspended && (
+            <Badge variant="warning" className="font-semibold">
+              已暂停
+            </Badge>
+          )}
+        </div>
+
+        <div className="truncate text-[14.5px] font-semibold text-foreground">
+          {cardDisplayTitle}
+        </div>
+
+        <div className="mt-1 flex flex-wrap gap-x-3.5 gap-y-1 text-xs text-muted-foreground">
+          <span className="tabular-nums">{memoryStatusText}</span>
+          <span className="tabular-nums">复习次数：{card.fsrs.reps}</span>
+          {tagsLabel && <span>{tagsLabel}</span>}
+        </div>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          onClick={() => onToggleStarCard(card.id)}
+          title="星标重点"
+        >
+          <Star className={cn(card.starred && 'fill-hard text-hard')} />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          onClick={() => onToggleMasterCard(card.id)}
+          title={card.fsrs.mastered ? '取消标熟' : '一键标熟（不再排入常规复习）'}
+        >
+          <CheckCheck className={cn(card.fsrs.mastered && 'text-good')} />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          onClick={() => onToggleSuspendCard(card.id)}
+          title={card.fsrs.suspended ? '恢复学习' : '暂停此卡'}
+        >
+          <PauseCircle className={cn(card.fsrs.suspended && 'text-hard')} />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          onClick={() => onEditCard(card)}
+          title="编辑卡片"
+        >
+          <Edit3 />
+        </Button>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-sm"
+          className="text-again hover:bg-again-soft hover:text-again"
+          onClick={() => onDeleteCard(card.id)}
+          title="删除卡片"
+        >
+          <Trash2 />
+        </Button>
+      </div>
+    </div>
+  );
+});
 
 export const DecksView: React.FC<DecksViewProps> = ({
   db,
@@ -161,8 +344,8 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const [contextMenu, setContextMenu] = useState<DeckContextMenuState | null>(null);
   const contextMenuRef = useRef<HTMLDivElement | null>(null);
 
-  // Tree collapse & drag-and-drop reparenting / card-drop state
-  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
+  // Tree expand/collapse & drag-and-drop reparenting / card-drop state (default: collapsed on entry)
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(() => new Set());
   const [dragPayload, setDragPayload] = useState<DragPayload | null>(null);
   const [dropTargetId, setDropTargetId] = useState<'__root__' | string | null>(null);
   const dragPayloadRef = useRef<DragPayload | null>(null);
@@ -172,12 +355,27 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const [selectedCardIds, setSelectedCardIds] = useState<Set<string>>(() => new Set());
   const [moveTargetDeckId, setMoveTargetDeckId] = useState<string>('');
   const lastClickedCardIndexRef = useRef<number | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState<number>(INITIAL_VISIBLE_CARDS);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
   // Reset descendant card expansion when switching decks
   useEffect(() => {
     setShowAllDescendantCards(false);
     lastClickedCardIndexRef.current = null;
   }, [selectedDeckId]);
+
+  const normalizedQuery = query.trim().toLowerCase();
+
+  // Reset progressive window limit on deck / filter / search transitions so mount & switching stay <8ms
+  useEffect(() => {
+    setVisibleLimit(INITIAL_VISIBLE_CARDS);
+  }, [
+    selectedDeckId,
+    typeFilter,
+    stateFilter,
+    normalizedQuery,
+    showAllDescendantCards,
+  ]);
 
   // Dismiss right-click context menu on outside click, Escape, scroll, or resize
   useEffect(() => {
@@ -214,32 +412,52 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const deletingDeck = deletingDeckId ? deckById.get(deletingDeckId) || null : null;
   const contextMenuDeck = contextMenu ? deckById.get(contextMenu.deckId) || null : null;
 
-  const deckTree = useMemo(() => buildDeckTree(db.decks), [db.decks]);
-  const flattenedDecks = useMemo(() => {
-    const out: { id: string; name: string; depth: number; parentId: string | null }[] = [];
+  const statsSnapshot = useMemo(
+    () =>
+      computeAllDeckStatsMap({
+        decks: db.decks,
+        cards: db.cards,
+        reviewLogs: db.reviewLogs,
+      }),
+    [db.decks, db.cards, db.reviewLogs]
+  );
+
+  const deckTree = statsSnapshot.deckTree;
+  const deckCardTotals = statsSnapshot.activeTotalByDeckId;
+
+  const { flattenedDecks, deckNodeById, expandableTreeIds } = useMemo(() => {
+    const flat: { id: string; name: string; depth: number; parentId: string | null }[] = [];
+    const nodeMap = new Map<string, DeckNode>();
+    const expandable: string[] = [];
     const walk = (nodes: DeckNode[]) => {
       for (const n of nodes) {
-        out.push({ id: n.id, name: n.name, depth: n.depth, parentId: n.parentId });
-        if (n.children.length > 0) walk(n.children);
+        nodeMap.set(n.id, n);
+        flat.push({ id: n.id, name: n.name, depth: n.depth, parentId: n.parentId });
+        if (n.children.length > 0) {
+          expandable.push(n.id);
+          walk(n.children);
+        }
       }
     };
     walk(deckTree);
-    return out;
+    return {
+      flattenedDecks: flat,
+      deckNodeById: nodeMap,
+      expandableTreeIds: expandable,
+    };
   }, [deckTree]);
 
-  // Direct sub-chapters of the currently selected deck
+  const hasAnyVisibleExpanded = useMemo(
+    () => deckTree.some((r) => r.children.length > 0 && expandedIds.has(r.id)),
+    [deckTree, expandedIds]
+  );
+  const allTreeCollapsed = expandableTreeIds.length > 0 && !hasAnyVisibleExpanded;
+
+  // Direct sub-chapters of the currently selected deck (O(1) map lookup)
   const directSubDecks = useMemo<DeckNode[]>(() => {
     if (!selectedDeckId) return [];
-    const findNode = (nodes: DeckNode[], id: string): DeckNode | null => {
-      for (const n of nodes) {
-        if (n.id === id) return n;
-        const found = findNode(n.children, id);
-        if (found) return found;
-      }
-      return null;
-    };
-    return findNode(deckTree, selectedDeckId)?.children ?? [];
-  }, [deckTree, selectedDeckId]);
+    return deckNodeById.get(selectedDeckId)?.children ?? [];
+  }, [deckNodeById, selectedDeckId]);
 
   const hasSubDecks = directSubDecks.length > 0;
 
@@ -263,39 +481,25 @@ export const DecksView: React.FC<DecksViewProps> = ({
     return m;
   }, [db.cards]);
 
-  const deckCardTotals = useMemo(() => {
-    const totals = new Map<string, number>();
-    for (const d of db.decks) {
-      const desc = getDescendantDeckIds(db.decks, d.id);
-      let count = 0;
-      for (const c of db.cards) {
-        if (desc.has(c.deckId) && !c.fsrs.suspended) count += 1;
-      }
-      totals.set(d.id, count);
-    }
-    return totals;
-  }, [db.decks, db.cards]);
-
   const scopeIds = useMemo(
     () => getDescendantDeckIds(db.decks, selectedDeckId),
     [db.decks, selectedDeckId]
   );
-  const stats = useMemo(
-    () => computeDeckStats(db, selectedDeckId),
-    [db, selectedDeckId]
-  );
 
-  // Count cards directly attached to `selectedDeckId` (unfiled into sub-chapters)
-  const directCardCount = useMemo(() => {
-    if (!selectedDeckId) return db.cards.length;
-    let count = 0;
-    for (const c of db.cards) {
-      if (c.deckId === selectedDeckId) count += 1;
-    }
-    return count;
-  }, [db.cards, selectedDeckId]);
+  const stats = useMemo(() => {
+    if (!selectedDeckId) return statsSnapshot.globalStats;
+    return (
+      statsSnapshot.statsByDeckId.get(selectedDeckId) ??
+      computeDeckStats(db, selectedDeckId)
+    );
+  }, [selectedDeckId, statsSnapshot, db]);
 
-  const isSearchingOrExpanded = Boolean(query.trim()) || showAllDescendantCards;
+  // Count cards directly attached to `selectedDeckId` (O(1) pre-aggregated lookup)
+  const directCardCount = selectedDeckId
+    ? statsSnapshot.directTotalByDeckId.get(selectedDeckId) ?? 0
+    : db.cards.length;
+
+  const isSearchingOrExpanded = Boolean(normalizedQuery) || showAllDescendantCards;
 
   const filteredCards = useMemo(() => {
     const nowMs = Date.now();
@@ -316,7 +520,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
         stateFilter === 'due' &&
         (c.fsrs.state === 'new' ||
           c.fsrs.mastered ||
-          new Date(c.fsrs.due).getTime() > nowMs)
+          Date.parse(c.fsrs.due) > nowMs)
       ) {
         return false;
       }
@@ -325,10 +529,22 @@ export const DecksView: React.FC<DecksViewProps> = ({
       }
       if (stateFilter === 'starred' && !c.starred) return false;
 
-      if (query.trim()) {
-        const q = query.toLowerCase();
-        const hay = `${c.title || ''} ${c.front} ${c.back} ${c.tags.join(' ')}`.toLowerCase();
-        if (!hay.includes(q)) return false;
+      if (normalizedQuery) {
+        const matchTitle = c.title
+          ? c.title.toLowerCase().includes(normalizedQuery)
+          : false;
+        if (!matchTitle) {
+          const matchTag = c.tags.some((t) =>
+            t.toLowerCase().includes(normalizedQuery)
+          );
+          if (
+            !matchTag &&
+            !c.front.toLowerCase().includes(normalizedQuery) &&
+            !c.back.toLowerCase().includes(normalizedQuery)
+          ) {
+            return false;
+          }
+        }
       }
       return true;
     });
@@ -340,8 +556,60 @@ export const DecksView: React.FC<DecksViewProps> = ({
     isSearchingOrExpanded,
     typeFilter,
     stateFilter,
-    query,
+    normalizedQuery,
   ]);
+
+  const visibleCards = useMemo(
+    () =>
+      filteredCards.length > visibleLimit
+        ? filteredCards.slice(0, visibleLimit)
+        : filteredCards,
+    [filteredCards, visibleLimit]
+  );
+  const remainingCardsCount = Math.max(0, filteredCards.length - visibleCards.length);
+
+  // Seamless scroll-ahead window expansion before user reaches bottom of <main>
+  useEffect(() => {
+    if (remainingCardsCount <= 0) return;
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel) return;
+    const scrollRoot = sentinel.closest('main');
+
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          if (entries.some((entry) => entry.isIntersecting)) {
+            setVisibleLimit((cur) =>
+              Math.min(filteredCards.length, cur + LOAD_MORE_STEP)
+            );
+          }
+        },
+        {
+          root: scrollRoot,
+          rootMargin: '520px 0px',
+        }
+      );
+      observer.observe(sentinel);
+    }
+
+    const handleScroll = () => {
+      if (!scrollRoot) return;
+      const distanceToBottom =
+        scrollRoot.scrollHeight - scrollRoot.scrollTop - scrollRoot.clientHeight;
+      if (distanceToBottom < 520) {
+        setVisibleLimit((cur) =>
+          Math.min(filteredCards.length, cur + LOAD_MORE_STEP)
+        );
+      }
+    };
+
+    scrollRoot?.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      observer?.disconnect();
+      scrollRoot?.removeEventListener('scroll', handleScroll);
+    };
+  }, [remainingCardsCount, filteredCards.length]);
 
   // Prune any stale IDs if cards were deleted externally
   const activeSelectedIds = useMemo(() => {
@@ -428,10 +696,15 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const commitReparentDeck = (deckId: string, nextParentId: string | null) => {
     if (!canReparentDeck(db.decks, deckId, nextParentId)) return;
     if (nextParentId) {
-      setCollapsedIds((prev) => {
-        if (!prev.has(nextParentId)) return prev;
+      setExpandedIds((prev) => {
         const next = new Set(prev);
-        next.delete(nextParentId);
+        let curId: string | null = nextParentId;
+        const seen = new Set<string>();
+        while (curId && !seen.has(curId)) {
+          seen.add(curId);
+          next.add(curId);
+          curId = deckById.get(curId)?.parentId ?? null;
+        }
         return next;
       });
     }
@@ -468,11 +741,11 @@ export const DecksView: React.FC<DecksViewProps> = ({
     lastClickedCardIndexRef.current = null;
   };
 
-  const clearDragState = () => {
+  const clearDragState = useCallback(() => {
     dragPayloadRef.current = null;
     setDragPayload(null);
     setDropTargetId(null);
-  };
+  }, []);
 
   const readActiveDrag = (e: React.DragEvent): DragPayload | null => {
     if (dragPayloadRef.current) return dragPayloadRef.current;
@@ -542,9 +815,9 @@ export const DecksView: React.FC<DecksViewProps> = ({
     }
   };
 
-  const toggleCollapseDeck = (e: React.MouseEvent, deckId: string) => {
+  const toggleExpandDeck = (e: React.MouseEvent, deckId: string) => {
     e.stopPropagation();
-    setCollapsedIds((prev) => {
+    setExpandedIds((prev) => {
       const next = new Set(prev);
       if (next.has(deckId)) {
         next.delete(deckId);
@@ -555,40 +828,75 @@ export const DecksView: React.FC<DecksViewProps> = ({
     });
   };
 
-  const handleToggleCardCheckbox = (
-    e: React.MouseEvent,
-    cardId: string,
-    rowIndex: number
-  ) => {
-    e.stopPropagation();
-    setSelectedCardIds((prev) => {
-      const next = new Set(prev);
-      const willSelect = !next.has(cardId);
-      if (
-        e.shiftKey &&
-        lastClickedCardIndexRef.current !== null &&
-        lastClickedCardIndexRef.current < filteredCards.length
-      ) {
-        const start = Math.min(lastClickedCardIndexRef.current, rowIndex);
-        const end = Math.max(lastClickedCardIndexRef.current, rowIndex);
-        for (let i = start; i <= end; i++) {
-          const id = filteredCards[i]?.id;
-          if (!id) continue;
-          if (willSelect) {
-            next.add(id);
-          } else {
-            next.delete(id);
+  const filteredCardsRef = useRef(filteredCards);
+  filteredCardsRef.current = filteredCards;
+  const activeSelectedIdsRef = useRef(activeSelectedIds);
+  activeSelectedIdsRef.current = activeSelectedIds;
+  const canMoveCardsFlag = Boolean(onMoveCards);
+  const canMoveCardsRef = useRef(canMoveCardsFlag);
+  canMoveCardsRef.current = canMoveCardsFlag;
+
+  const handleToggleCardCheckbox = useCallback(
+    (e: React.MouseEvent, cardId: string, rowIndex: number) => {
+      e.stopPropagation();
+      const curFiltered = filteredCardsRef.current;
+      setSelectedCardIds((prev) => {
+        const next = new Set(prev);
+        const willSelect = !next.has(cardId);
+        if (
+          e.shiftKey &&
+          lastClickedCardIndexRef.current !== null &&
+          lastClickedCardIndexRef.current < curFiltered.length
+        ) {
+          const start = Math.min(lastClickedCardIndexRef.current, rowIndex);
+          const end = Math.max(lastClickedCardIndexRef.current, rowIndex);
+          for (let i = start; i <= end; i++) {
+            const id = curFiltered[i]?.id;
+            if (!id) continue;
+            if (willSelect) {
+              next.add(id);
+            } else {
+              next.delete(id);
+            }
           }
+        } else if (willSelect) {
+          next.add(cardId);
+        } else {
+          next.delete(cardId);
         }
-      } else if (willSelect) {
-        next.add(cardId);
-      } else {
-        next.delete(cardId);
+        return next;
+      });
+      lastClickedCardIndexRef.current = rowIndex;
+    },
+    []
+  );
+
+  const handleCardRowClick = useCallback(
+    (e: React.MouseEvent, card: StudyCard, rowIndex: number) => {
+      if (e.shiftKey && canMoveCardsRef.current) {
+        handleToggleCardCheckbox(e, card.id, rowIndex);
+        return;
       }
-      return next;
-    });
-    lastClickedCardIndexRef.current = rowIndex;
-  };
+      setPreviewCard(card);
+    },
+    [handleToggleCardCheckbox]
+  );
+
+  const handleCardRowDragStart = useCallback(
+    (e: React.DragEvent, cardId: string) => {
+      if (!canMoveCardsRef.current) return;
+      const sel = activeSelectedIdsRef.current;
+      const ids = sel.has(cardId) ? Array.from(sel) : [cardId];
+      const payload: DragPayload = { kind: 'cards', cardIds: ids };
+      dragPayloadRef.current = payload;
+      setDragPayload(payload);
+      if (e.dataTransfer) {
+        e.dataTransfer.effectAllowed = 'move';
+        e.dataTransfer.setData('text/plain', JSON.stringify(payload));
+      }
+    },
+    []
+  );
 
   const handleToggleSelectAllFiltered = () => {
     if (filteredCards.length === 0) return;
@@ -621,21 +929,38 @@ export const DecksView: React.FC<DecksViewProps> = ({
     setShowCreateModal(false);
   };
 
+  // Precompute invalid drop targets once per drag start instead of O(D^2) per tree render
+  const dragBlockedDeckIds = useMemo<Set<string> | null>(() => {
+    if (dragPayload?.kind !== 'deck') return null;
+    const blocked = getDescendantDeckIds(db.decks, dragPayload.deckId);
+    const movingDeck = deckById.get(dragPayload.deckId);
+    if (movingDeck?.parentId) {
+      blocked.add(movingDeck.parentId);
+    }
+    return blocked;
+  }, [dragPayload, db.decks, deckById]);
+
+  const toggleAllTreeSubtrees = () => {
+    if (allTreeCollapsed) {
+      setExpandedIds(new Set(expandableTreeIds));
+    } else {
+      setExpandedIds(new Set());
+    }
+  };
+
   const renderDeckTreeNodes = (nodes: DeckNode[]): React.ReactNode =>
     nodes.map((node) => {
       const hasChildren = node.children.length > 0;
-      const isCollapsed = collapsedIds.has(node.id);
+      const isExpanded = expandedIds.has(node.id);
       const isSelected = selectedDeckId === node.id;
       const isDropTarget = dropTargetId === node.id;
       const isDraggingSelf =
         dragPayload?.kind === 'deck' && dragPayload.deckId === node.id;
       const isBlockedDeckTarget =
-        dragPayload?.kind === 'deck' &&
-        !isDraggingSelf &&
-        !canReparentDeck(db.decks, dragPayload.deckId, node.id);
+        !isDraggingSelf && Boolean(dragBlockedDeckIds?.has(node.id));
 
       return (
-        <React.Fragment key={node.id}>
+        <div key={node.id} className="flex flex-col">
           <div
             draggable
             data-testid={`deck-tree-node-${node.id}`}
@@ -682,15 +1007,17 @@ export const DecksView: React.FC<DecksViewProps> = ({
                 <button
                   type="button"
                   data-testid={`deck-tree-collapse-${node.id}`}
-                  aria-label={isCollapsed ? `展开 ${node.name}` : `折叠 ${node.name}`}
-                  onClick={(e) => toggleCollapseDeck(e, node.id)}
-                  className="grid size-4 shrink-0 place-items-center rounded text-muted-foreground transition-colors hover:bg-background/80 hover:text-foreground"
+                  aria-expanded={isExpanded}
+                  aria-label={isExpanded ? `折叠 ${node.name}` : `展开 ${node.name}`}
+                  onClick={(e) => toggleExpandDeck(e, node.id)}
+                  className="grid size-4 shrink-0 cursor-pointer place-items-center rounded text-muted-foreground outline-none transition-colors hover:bg-background/80 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50"
                 >
-                  {isCollapsed ? (
-                    <ChevronRight className="size-3.5" />
-                  ) : (
-                    <ChevronDown className="size-3.5" />
-                  )}
+                  <ChevronDown
+                    className={cn(
+                      'size-3.5 transition-transform duration-[240ms] ease-smooth',
+                      !isExpanded && '-rotate-90'
+                    )}
+                  />
                 </button>
               )}
 
@@ -739,8 +1066,19 @@ export const DecksView: React.FC<DecksViewProps> = ({
             </div>
           </div>
 
-          {hasChildren && !isCollapsed && renderDeckTreeNodes(node.children)}
-        </React.Fragment>
+          {hasChildren && (
+            <div
+              data-testid={`deck-tree-children-${node.id}`}
+              data-expanded={isExpanded ? 'true' : 'false'}
+              aria-hidden={!isExpanded}
+              className="deck-tree-accordion"
+            >
+              <div className="deck-tree-accordion-inner flex flex-col gap-0.5 pt-0.5">
+                {renderDeckTreeNodes(node.children)}
+              </div>
+            </div>
+          )}
+        </div>
       );
     });
 
@@ -850,6 +1188,27 @@ export const DecksView: React.FC<DecksViewProps> = ({
               <FolderTree className="size-3.5 text-primary" />
               <span>目录层级筛选</span>
             </span>
+            {expandableTreeIds.length > 0 && (
+              <button
+                type="button"
+                data-testid="deck-tree-collapse-all-btn"
+                onClick={toggleAllTreeSubtrees}
+                title={allTreeCollapsed ? '展开全部子章节目录' : '折叠全部子章节目录'}
+                className="inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium normal-case tracking-normal text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                {allTreeCollapsed ? (
+                  <>
+                    <ChevronsUpDown className="size-3" />
+                    <span>展开</span>
+                  </>
+                ) : (
+                  <>
+                    <ChevronsDownUp className="size-3" />
+                    <span>收起</span>
+                  </>
+                )}
+              </button>
+            )}
           </div>
           {db.decks.length > 0 && (
             <div
@@ -1085,7 +1444,9 @@ export const DecksView: React.FC<DecksViewProps> = ({
 
                 <div className="grid gap-2.5 sm:grid-cols-2">
                   {directSubDecks.map((sub) => {
-                    const subStats = computeDeckStats(db, sub.id);
+                    const subStats =
+                      statsSnapshot.statsByDeckId.get(sub.id) ??
+                      computeDeckStats(db, sub.id);
                     const isSubDrop = dropTargetId === sub.id;
                     return (
                       <div
@@ -1299,158 +1660,64 @@ export const DecksView: React.FC<DecksViewProps> = ({
                   </Empty>
                 ) : (
                   <div className="flex flex-col gap-2.5">
-                    {filteredCards.map((card, rowIdx) => {
-                      const deckName =
-                        deckById.get(card.deckId)?.name || '默认牌组';
-                      const isChecked = activeSelectedIds.has(card.id);
-                      const cardDisplayTitle =
-                        card.title ||
-                        card.front.replace(/[#*`$]/g, '').trim().slice(0, 72);
+                    {visibleCards.map((card, rowIdx) => (
+                      <DeckCardRow
+                        key={card.id}
+                        card={card}
+                        rowIdx={rowIdx}
+                        deckName={deckById.get(card.deckId)?.name || '默认牌组'}
+                        isChecked={activeSelectedIds.has(card.id)}
+                        canMoveCards={canMoveCardsFlag}
+                        animateEnter={rowIdx < MAX_ANIMATED_CARD_ROWS}
+                        onCheckboxClick={handleToggleCardCheckbox}
+                        onRowClick={handleCardRowClick}
+                        onRowDragStart={handleCardRowDragStart}
+                        onRowDragEnd={clearDragState}
+                        onToggleStarCard={onToggleStarCard}
+                        onToggleMasterCard={onToggleMasterCard}
+                        onToggleSuspendCard={onToggleSuspendCard}
+                        onEditCard={onEditCard}
+                        onDeleteCard={onDeleteCard}
+                      />
+                    ))}
 
-                      return (
-                        <div
-                          key={card.id}
-                          draggable={Boolean(onMoveCards)}
-                          onDragStart={(e) => {
-                            if (!onMoveCards) return;
-                            const ids = isChecked
-                              ? Array.from(activeSelectedIds)
-                              : [card.id];
-                            const payload: DragPayload = { kind: 'cards', cardIds: ids };
-                            dragPayloadRef.current = payload;
-                            setDragPayload(payload);
-                            if (e.dataTransfer) {
-                              e.dataTransfer.effectAllowed = 'move';
-                              e.dataTransfer.setData('text/plain', JSON.stringify(payload));
+                    {remainingCardsCount > 0 && (
+                      <div
+                        ref={loadMoreSentinelRef}
+                        data-testid="deck-cards-load-more"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed bg-subtle/55 px-4 py-2.5 text-xs text-muted-foreground"
+                      >
+                        <span className="tabular-nums">
+                          已展示前 {visibleCards.length} / {filteredCards.length} 张卡片 · 向下滚动自动加载更多
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            data-testid="deck-cards-load-batch-btn"
+                            onClick={() =>
+                              setVisibleLimit((cur) =>
+                                Math.min(filteredCards.length, cur + LOAD_MORE_STEP)
+                              )
                             }
-                          }}
-                          onDragEnd={clearDragState}
-                          className={cn(
-                            'list-row-enter group/row flex items-center justify-between gap-3 rounded-xl border px-4 py-3 transition-[background-color,border-color,box-shadow] duration-150 hover:border-primary/35 hover:shadow-sm',
-                            card.fsrs.suspended
-                              ? 'bg-muted opacity-80'
-                              : isChecked
-                              ? 'border-primary/55 bg-primary/[0.06] shadow-xs'
-                              : 'bg-subtle hover:bg-card'
-                          )}
-                        >
-                          {onMoveCards && (
-                            <button
-                              type="button"
-                              role="checkbox"
-                              aria-checked={isChecked}
-                              aria-label={`选择卡片 ${cardDisplayTitle}`}
-                              data-testid={`card-checkbox-${card.id}`}
-                              title="勾选卡片以调配至其他牌组（按住 Shift 可连选）"
-                              onClick={(e) => handleToggleCardCheckbox(e, card.id, rowIdx)}
-                              className={cn(
-                                'grid size-[18px] shrink-0 cursor-pointer place-items-center rounded-[5px] border-2 outline-none transition-all duration-150 focus-visible:ring-2 focus-visible:ring-ring/60',
-                                isChecked
-                                  ? 'border-primary bg-primary text-primary-foreground shadow-xs'
-                                  : 'border-slate-400/90 bg-card text-transparent hover:border-primary dark:border-slate-500'
-                              )}
-                            >
-                              <Check className="size-3 stroke-[3]" />
-                            </button>
-                          )}
-
-                          <div
-                            className="min-w-0 flex-1 cursor-pointer"
-                            onClick={(e) => {
-                              if (e.shiftKey && onMoveCards) {
-                                handleToggleCardCheckbox(e, card.id, rowIdx);
-                                return;
-                              }
-                              setPreviewCard(card);
-                            }}
                           >
-                            <div className="mb-1 flex flex-wrap items-center gap-2">
-                              <Badge variant="soft">{CARD_TYPE_LABELS[card.cardType]}</Badge>
-                              <span className="text-xs text-muted-foreground">{deckName}</span>
-                              {card.fsrs.mastered && (
-                                <Badge variant="success" className="font-semibold">
-                                  ✓ 已标熟
-                                </Badge>
-                              )}
-                              {card.fsrs.suspended && (
-                                <Badge variant="warning" className="font-semibold">
-                                  已暂停
-                                </Badge>
-                              )}
-                            </div>
-
-                            <div className="truncate text-[14.5px] font-semibold text-foreground">
-                              {cardDisplayTitle}
-                            </div>
-
-                            <div className="mt-1 flex flex-wrap gap-x-3.5 gap-y-1 text-xs text-muted-foreground">
-                              <span className="tabular-nums">
-                                {card.fsrs.state === 'new'
-                                  ? '状态：陌生新卡 (持久度 0%)'
-                                  : `记忆持久度 ${computeMemoryPersistence(
-                                      card.fsrs
-                                    )}% · 半衰期 h=${getCardHalflife(card.fsrs).toFixed(
-                                      1
-                                    )}d · 难度 ${toDhpDifficulty(card.fsrs.difficulty)}/18`}
-                              </span>
-                              <span className="tabular-nums">复习次数：{card.fsrs.reps}</span>
-                              {card.tags.length > 0 && (
-                                <span>标签：{card.tags.map((t) => `#${t}`).join(' ')}</span>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="flex shrink-0 items-center gap-0.5 text-muted-foreground">
+                            再加载 {Math.min(LOAD_MORE_STEP, remainingCardsCount)} 张
+                          </Button>
+                          {remainingCardsCount > LOAD_MORE_STEP && (
                             <Button
                               type="button"
                               variant="ghost"
-                              size="icon-sm"
-                              onClick={() => onToggleStarCard(card.id)}
-                              title="星标重点"
+                              size="xs"
+                              data-testid="deck-cards-load-all-btn"
+                              onClick={() => setVisibleLimit(filteredCards.length)}
                             >
-                              <Star className={cn(card.starred && 'fill-hard text-hard')} />
+                              展开全部 ({filteredCards.length})
                             </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              onClick={() => onToggleMasterCard(card.id)}
-                              title={card.fsrs.mastered ? '取消标熟' : '一键标熟（不再排入常规复习）'}
-                            >
-                              <CheckCheck className={cn(card.fsrs.mastered && 'text-good')} />
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              onClick={() => onToggleSuspendCard(card.id)}
-                              title={card.fsrs.suspended ? '恢复学习' : '暂停此卡'}
-                            >
-                              <PauseCircle className={cn(card.fsrs.suspended && 'text-hard')} />
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              onClick={() => onEditCard(card)}
-                              title="编辑卡片"
-                            >
-                              <Edit3 />
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-sm"
-                              className="text-again hover:bg-again-soft hover:text-again"
-                              onClick={() => onDeleteCard(card.id)}
-                              title="删除卡片"
-                            >
-                              <Trash2 />
-                            </Button>
-                          </div>
+                          )}
                         </div>
-                      );
-                    })}
+                      </div>
+                    )}
                   </div>
                 )}
               </>

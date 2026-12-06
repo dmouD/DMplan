@@ -23,6 +23,7 @@ import {
   PlanTask,
   PlatformInfo,
   Rating,
+  ReaderFolder,
   ReadingDocument,
   ReviewLogEntry,
   StudyCard,
@@ -54,6 +55,7 @@ import {
   PlannedBatchImportResult,
   validateImportedDatabase,
 } from './core/importer';
+import { exportAllMediaBundle, importMediaBundle } from './core/mediaStorage';
 import {
   cancelAppUpdateDownload,
   checkAppUpdate,
@@ -160,13 +162,28 @@ export const App: React.FC = () => {
   const skipAutoSaveDbRef = useRef<DMplanDatabase | null>(null);
   const pendingSaveTimerRef = useRef<number | null>(null);
   const hasPendingSaveRef = useRef(false);
+  const toastTimerRef = useRef<number | null>(null);
 
   updateDialogOpenRef.current = Boolean(updateDialogInfo);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     const id = Date.now();
     setToast({ id, message: msg });
-    window.setTimeout(() => {
+    if (toastTimerRef.current !== null) {
+      clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      if (typeof window === 'undefined') return;
       setToast((cur) => (cur && cur.id === id ? null : cur));
     }, 2850);
   }, []);
@@ -789,29 +806,260 @@ export const App: React.FC = () => {
     [showToast]
   );
 
-  const handleExportText = async (
-    defaultName: string,
-    content: string,
-    ext: string
-  ) => {
-    const desktopAPI = getDesktopAPI();
-    if (desktopAPI) {
-      try {
-        const res = await desktopAPI.exportFile({
-          defaultName,
-          content,
-          filters: [{ name: `${ext.toUpperCase()} File`, extensions: [ext] }],
-        });
-        if (!res.canceled) showToast(`已导出至 ${res.filePath}`);
-      } catch (err) {
-        console.error('[DMplan] Export file error:', err);
-        showToast('导出文件失败，请检查目标路径或权限');
+  const handleExportText = useCallback(
+    async (defaultName: string, content: string, ext: string) => {
+      const desktopAPI = getDesktopAPI();
+      if (desktopAPI) {
+        try {
+          const res = await desktopAPI.exportFile({
+            defaultName,
+            content,
+            filters: [{ name: `${ext.toUpperCase()} File`, extensions: [ext] }],
+          });
+          if (!res.canceled) showToast(`已导出至 ${res.filePath}`);
+        } catch (err) {
+          console.error('[DMplan] Export file error:', err);
+          showToast('导出文件失败，请检查目标路径或权限');
+        }
+      } else {
+        downloadTextFallback(defaultName, content);
+        showToast(`已触发浏览器下载 ${defaultName}`);
       }
-    } else {
-      downloadTextFallback(defaultName, content);
-      showToast(`已触发浏览器下载 ${defaultName}`);
-    }
-  };
+    },
+    [showToast]
+  );
+
+  const handleCreateDeck = useCallback(
+    (deckInput: Omit<Deck, 'id' | 'createdAt' | 'updatedAt'>) => {
+      const nowIso = new Date().toISOString();
+      const created: Deck = {
+        ...deckInput,
+        id: `deck_${Date.now().toString(36)}`,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      setDb((prev) =>
+        prev ? { ...prev, decks: [...prev.decks, created] } : prev
+      );
+      setSelectedDeckId(created.id);
+      showToast(`已创建牌组「${created.name}」`);
+    },
+    [showToast]
+  );
+
+  const handleUpdateDeck = useCallback((dId: string, patch: Partial<Deck>) => {
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            decks: prev.decks.map((d) =>
+              d.id === dId
+                ? { ...d, ...patch, updatedAt: new Date().toISOString() }
+                : d
+            ),
+          }
+        : prev
+    );
+  }, []);
+
+  const handleReparentDeck = useCallback(
+    (dId: string, nextParentId: string | null) => {
+      const curDb = dbRef.current;
+      if (!curDb || !canReparentDeck(curDb.decks, dId, nextParentId)) return;
+      const movingDeck = curDb.decks.find((d) => d.id === dId);
+      const parentDeck = nextParentId
+        ? curDb.decks.find((d) => d.id === nextParentId)
+        : null;
+      const nowIso = new Date().toISOString();
+      setDb((prev) =>
+        prev && canReparentDeck(prev.decks, dId, nextParentId)
+          ? {
+              ...prev,
+              decks: prev.decks.map((d) =>
+                d.id === dId
+                  ? { ...d, parentId: nextParentId, updatedAt: nowIso }
+                  : d
+              ),
+            }
+          : prev
+      );
+      if (movingDeck) {
+        showToast(
+          parentDeck
+            ? `已将「${movingDeck.name}」设为「${parentDeck.name}」的子章节`
+            : `已将「${movingDeck.name}」移出为顶级牌组`
+        );
+      }
+    },
+    [showToast]
+  );
+
+  const handleMoveCards = useCallback(
+    (cardIds: string[], targetDeckId: string) => {
+      const curDb = dbRef.current;
+      if (!curDb) return;
+      const targetDeck = curDb.decks.find((d) => d.id === targetDeckId);
+      if (!targetDeck || cardIds.length === 0) return;
+      const idSet = new Set(cardIds);
+      const movedCount = curDb.cards.filter(
+        (c) => idSet.has(c.id) && c.deckId !== targetDeckId
+      ).length;
+      if (movedCount === 0) {
+        showToast(`所选卡片已在「${targetDeck.name}」中`);
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      setDb((prev) =>
+        prev
+          ? {
+              ...prev,
+              cards: prev.cards.map((c) =>
+                idSet.has(c.id) && c.deckId !== targetDeckId
+                  ? { ...c, deckId: targetDeckId, updatedAt: nowIso }
+                  : c
+              ),
+              reviewLogs: prev.reviewLogs.map((l) =>
+                idSet.has(l.cardId) && l.deckId !== targetDeckId
+                  ? { ...l, deckId: targetDeckId }
+                  : l
+              ),
+            }
+          : prev
+      );
+      setEditingCard((cur) =>
+        cur && idSet.has(cur.id)
+          ? { ...cur, deckId: targetDeckId, updatedAt: nowIso }
+          : cur
+      );
+      showToast(`已将 ${movedCount} 张卡片移动至「${targetDeck.name}」`);
+    },
+    [showToast]
+  );
+
+  const handleDeleteDeck = useCallback(
+    (dId: string) => {
+      const curDb = dbRef.current;
+      if (!curDb) return;
+      const deletedDeck = curDb.decks.find((d) => d.id === dId);
+      const toRemove = getDescendantDeckIds(curDb.decks, dId);
+      setDb((prev) =>
+        prev
+          ? {
+              ...prev,
+              decks: prev.decks.filter((d) => !toRemove.has(d.id)),
+              cards: prev.cards.filter((c) => !toRemove.has(c.deckId)),
+            }
+          : prev
+      );
+      setSelectedDeckId((cur) =>
+        cur && toRemove.has(cur) ? (deletedDeck?.parentId ?? null) : cur
+      );
+      setEditingCard((cur) =>
+        cur && toRemove.has(cur.deckId) ? null : cur
+      );
+      setEditorDefaultDeckId((cur) =>
+        cur && toRemove.has(cur) ? null : cur
+      );
+      showToast(
+        deletedDeck
+          ? `已删除牌组「${deletedDeck.name}」及其下属卡片`
+          : '已删除该牌组及其下属卡片'
+      );
+    },
+    [showToast]
+  );
+
+  const handleEditCardFromDecks = useCallback((card: StudyCard) => {
+    setEditingCard(card);
+    setEditorSubTab('create');
+    setActiveTab('editor');
+  }, []);
+
+  const handleNewCardFromDecks = useCallback((dId?: string) => {
+    setEditingCard(null);
+    setEditorDefaultDeckId(dId || null);
+    setEditorSubTab('create');
+    setActiveTab('editor');
+  }, []);
+
+  const handleToggleStarCard = useCallback((cId: string) => {
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            cards: prev.cards.map((c) =>
+              c.id === cId ? { ...c, starred: !c.starred } : c
+            ),
+          }
+        : prev
+    );
+  }, []);
+
+  const handleToggleMasterCard = useCallback((cId: string) => {
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            cards: prev.cards.map((c) =>
+              c.id === cId
+                ? {
+                    ...c,
+                    fsrs: { ...c.fsrs, mastered: !c.fsrs.mastered },
+                  }
+                : c
+            ),
+          }
+        : prev
+    );
+  }, []);
+
+  const handleToggleSuspendCard = useCallback((cId: string) => {
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            cards: prev.cards.map((c) =>
+              c.id === cId
+                ? {
+                    ...c,
+                    fsrs: { ...c.fsrs, suspended: !c.fsrs.suspended },
+                  }
+                : c
+            ),
+          }
+        : prev
+    );
+  }, []);
+
+  const handleDeleteCard = useCallback((cId: string) => {
+    setDb((prev) =>
+      prev
+        ? { ...prev, cards: prev.cards.filter((c) => c.id !== cId) }
+        : prev
+    );
+    setEditingCard((cur) => (cur?.id === cId ? null : cur));
+  }, []);
+
+  const handleExportDeck = useCallback(
+    (dId: string, fmt: 'md' | 'tsv') => {
+      const curDb = dbRef.current;
+      if (!curDb) return;
+      const deck = curDb.decks.find((d) => d.id === dId);
+      if (!deck) return;
+      const ids = getDescendantDeckIds(curDb.decks, dId);
+      const cards = curDb.cards.filter((c) => ids.has(c.deckId));
+      if (fmt === 'md') {
+        void handleExportText(
+          `${deck.name}.md`,
+          exportDeckToMarkdown(deck, cards),
+          'md'
+        );
+      } else {
+        void handleExportText(`${deck.name}.tsv`, exportDeckToTSV(cards), 'tsv');
+      }
+    },
+    [handleExportText]
+  );
 
   if (!db) {
     return (
@@ -1033,208 +1281,18 @@ export const App: React.FC = () => {
               selectedDeckId={selectedDeckId}
               onSelectDeck={setSelectedDeckId}
               onStartSession={handleStartSession}
-              onCreateDeck={(deckInput) => {
-                const nowIso = new Date().toISOString();
-                const created: Deck = {
-                  ...deckInput,
-                  id: `deck_${Date.now().toString(36)}`,
-                  createdAt: nowIso,
-                  updatedAt: nowIso,
-                };
-                setDb((prev) =>
-                  prev ? { ...prev, decks: [...prev.decks, created] } : prev
-                );
-                setSelectedDeckId(created.id);
-                showToast(`已创建牌组「${created.name}」`);
-              }}
-              onUpdateDeck={(dId, patch) =>
-                setDb((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        decks: prev.decks.map((d) =>
-                          d.id === dId
-                            ? { ...d, ...patch, updatedAt: new Date().toISOString() }
-                            : d
-                        ),
-                      }
-                    : prev
-                )
-              }
-              onReparentDeck={(dId, nextParentId) => {
-                if (!canReparentDeck(db.decks, dId, nextParentId)) return;
-                const movingDeck = db.decks.find((d) => d.id === dId);
-                const parentDeck = nextParentId
-                  ? db.decks.find((d) => d.id === nextParentId)
-                  : null;
-                const nowIso = new Date().toISOString();
-                setDb((prev) =>
-                  prev && canReparentDeck(prev.decks, dId, nextParentId)
-                    ? {
-                        ...prev,
-                        decks: prev.decks.map((d) =>
-                          d.id === dId
-                            ? { ...d, parentId: nextParentId, updatedAt: nowIso }
-                            : d
-                        ),
-                      }
-                    : prev
-                );
-                if (movingDeck) {
-                  showToast(
-                    parentDeck
-                      ? `已将「${movingDeck.name}」设为「${parentDeck.name}」的子章节`
-                      : `已将「${movingDeck.name}」移出为顶级牌组`
-                  );
-                }
-              }}
-              onMoveCards={(cardIds, targetDeckId) => {
-                const targetDeck = db.decks.find((d) => d.id === targetDeckId);
-                if (!targetDeck || cardIds.length === 0) return;
-                const idSet = new Set(cardIds);
-                const movedCount = db.cards.filter(
-                  (c) => idSet.has(c.id) && c.deckId !== targetDeckId
-                ).length;
-                if (movedCount === 0) {
-                  showToast(`所选卡片已在「${targetDeck.name}」中`);
-                  return;
-                }
-                const nowIso = new Date().toISOString();
-                setDb((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        cards: prev.cards.map((c) =>
-                          idSet.has(c.id) && c.deckId !== targetDeckId
-                            ? { ...c, deckId: targetDeckId, updatedAt: nowIso }
-                            : c
-                        ),
-                        reviewLogs: prev.reviewLogs.map((l) =>
-                          idSet.has(l.cardId) && l.deckId !== targetDeckId
-                            ? { ...l, deckId: targetDeckId }
-                            : l
-                        ),
-                      }
-                    : prev
-                );
-                setEditingCard((cur) =>
-                  cur && idSet.has(cur.id)
-                    ? { ...cur, deckId: targetDeckId, updatedAt: nowIso }
-                    : cur
-                );
-                showToast(`已将 ${movedCount} 张卡片移动至「${targetDeck.name}」`);
-              }}
-              onDeleteDeck={(dId) => {
-                const deletedDeck = db.decks.find((d) => d.id === dId);
-                const toRemove = getDescendantDeckIds(db.decks, dId);
-                setDb((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        decks: prev.decks.filter((d) => !toRemove.has(d.id)),
-                        cards: prev.cards.filter((c) => !toRemove.has(c.deckId)),
-                      }
-                    : prev
-                );
-                setSelectedDeckId((cur) =>
-                  cur && toRemove.has(cur) ? (deletedDeck?.parentId ?? null) : cur
-                );
-                setEditingCard((cur) =>
-                  cur && toRemove.has(cur.deckId) ? null : cur
-                );
-                setEditorDefaultDeckId((cur) =>
-                  cur && toRemove.has(cur) ? null : cur
-                );
-                showToast(
-                  deletedDeck
-                    ? `已删除牌组「${deletedDeck.name}」及其下属卡片`
-                    : '已删除该牌组及其下属卡片'
-                );
-              }}
-              onEditCard={(card) => {
-                setEditingCard(card);
-                setEditorSubTab('create');
-                setActiveTab('editor');
-              }}
-              onNewCard={(dId) => {
-                setEditingCard(null);
-                setEditorDefaultDeckId(dId || null);
-                setEditorSubTab('create');
-                setActiveTab('editor');
-              }}
-              onToggleStarCard={(cId) =>
-                setDb((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        cards: prev.cards.map((c) =>
-                          c.id === cId ? { ...c, starred: !c.starred } : c
-                        ),
-                      }
-                    : prev
-                )
-              }
-              onToggleMasterCard={(cId) =>
-                setDb((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        cards: prev.cards.map((c) =>
-                          c.id === cId
-                            ? {
-                                ...c,
-                                fsrs: { ...c.fsrs, mastered: !c.fsrs.mastered },
-                              }
-                            : c
-                        ),
-                      }
-                    : prev
-                )
-              }
-              onToggleSuspendCard={(cId) =>
-                setDb((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        cards: prev.cards.map((c) =>
-                          c.id === cId
-                            ? {
-                                ...c,
-                                fsrs: { ...c.fsrs, suspended: !c.fsrs.suspended },
-                              }
-                            : c
-                        ),
-                      }
-                    : prev
-                )
-              }
-              onDeleteCard={(cId) => {
-                setDb((prev) =>
-                  prev
-                    ? { ...prev, cards: prev.cards.filter((c) => c.id !== cId) }
-                    : prev
-                );
-                setEditingCard((cur) => (cur?.id === cId ? null : cur));
-              }}
-              onExportDeck={(dId, fmt) => {
-                const deck = db.decks.find((d) => d.id === dId);
-                if (!deck) return;
-                const ids = getDescendantDeckIds(db.decks, dId);
-                const cards = db.cards.filter((c) => ids.has(c.deckId));
-                if (fmt === 'md') {
-                  handleExportText(
-                    `${deck.name}.md`,
-                    exportDeckToMarkdown(deck, cards),
-                    'md'
-                  );
-                } else {
-                  handleExportText(
-                    `${deck.name}.tsv`,
-                    exportDeckToTSV(cards),
-                    'tsv'
-                  );
-                }
-              }}
+              onCreateDeck={handleCreateDeck}
+              onUpdateDeck={handleUpdateDeck}
+              onReparentDeck={handleReparentDeck}
+              onMoveCards={handleMoveCards}
+              onDeleteDeck={handleDeleteDeck}
+              onEditCard={handleEditCardFromDecks}
+              onNewCard={handleNewCardFromDecks}
+              onToggleStarCard={handleToggleStarCard}
+              onToggleMasterCard={handleToggleMasterCard}
+              onToggleSuspendCard={handleToggleSuspendCard}
+              onDeleteCard={handleDeleteCard}
+              onExportDeck={handleExportDeck}
             />
           )}
 
@@ -1342,6 +1400,128 @@ export const App: React.FC = () => {
                 setActiveTab('editor');
               }}
               onStartPassageSession={(dId, mode) => handleStartSession(dId, mode)}
+              onCreateFolder={(rawName) => {
+                const trimmed = rawName.trim();
+                if (!trimmed) return '';
+                const existing = (db.readerFolders || []).find(
+                  (f) => f.name.trim().toLowerCase() === trimmed.toLowerCase()
+                );
+                if (existing) return existing.id;
+                const folderId = `rf_${Date.now().toString(36)}_${Math.random()
+                  .toString(36)
+                  .slice(2, 6)}`;
+                const createdAt = new Date().toISOString();
+                setDb((prev) => {
+                  if (!prev) return prev;
+                  const curFolders = prev.readerFolders || [];
+                  if (
+                    curFolders.some(
+                      (f) => f.name.trim().toLowerCase() === trimmed.toLowerCase()
+                    )
+                  ) {
+                    return prev;
+                  }
+                  return {
+                    ...prev,
+                    readerFolders: [
+                      ...curFolders,
+                      { id: folderId, name: trimmed, createdAt },
+                    ],
+                  };
+                });
+                showToast(`已新建书架文件夹「${trimmed}」`);
+                return folderId;
+              }}
+              onRenameFolder={(folderId, nextName) => {
+                const trimmed = nextName.trim();
+                if (!trimmed) return;
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        readerFolders: (prev.readerFolders || []).map((f) =>
+                          f.id === folderId ? { ...f, name: trimmed } : f
+                        ),
+                      }
+                    : prev
+                );
+              }}
+              onDeleteFolder={(folderId) => {
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        readerFolders: (prev.readerFolders || []).filter(
+                          (f) => f.id !== folderId
+                        ),
+                        documents: prev.documents.map((doc) =>
+                          doc.folderId === folderId ? { ...doc, folderId: null } : doc
+                        ),
+                      }
+                    : prev
+                );
+                showToast('已解散文件夹，内部书目已保留在书架中');
+              }}
+              onMoveDocumentToFolder={(docId, folderId) => {
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        documents: prev.documents.map((doc) =>
+                          doc.id === docId ? { ...doc, folderId } : doc
+                        ),
+                      }
+                    : prev
+                );
+              }}
+              onAutoGroupDocuments={() => {
+                setDb((prev) => {
+                  if (!prev) return prev;
+                  const deckMap = new Map(prev.decks.map((d) => [d.id, d]));
+                  const resolveRootName = (deckId: string): string => {
+                    let cur = deckMap.get(deckId);
+                    if (!cur) return '未分类书目';
+                    const seen = new Set<string>();
+                    while (cur.parentId && !seen.has(cur.id)) {
+                      seen.add(cur.id);
+                      const p = deckMap.get(cur.parentId);
+                      if (!p) break;
+                      cur = p;
+                    }
+                    return cur.name.trim() || '未分类书目';
+                  };
+
+                  const nextFolders: ReaderFolder[] = [...(prev.readerFolders || [])];
+                  const validIds = new Set(nextFolders.map((f) => f.id));
+                  const nowIso = new Date().toISOString();
+                  let seq = 0;
+
+                  const nextDocs = prev.documents.map((doc) => {
+                    if (doc.folderId && validIds.has(doc.folderId)) return doc;
+                    const groupName = resolveRootName(doc.deckId);
+                    let folder = nextFolders.find(
+                      (f) => f.name.trim().toLowerCase() === groupName.toLowerCase()
+                    );
+                    if (!folder) {
+                      folder = {
+                        id: `rf_${Date.now().toString(36)}_${seq++}`,
+                        name: groupName,
+                        createdAt: nowIso,
+                      };
+                      nextFolders.push(folder);
+                      validIds.add(folder.id);
+                    }
+                    return { ...doc, folderId: folder.id };
+                  });
+
+                  return {
+                    ...prev,
+                    readerFolders: nextFolders,
+                    documents: nextDocs,
+                  };
+                });
+                showToast('已按所属学科自动收纳书架文档！');
+              }}
             />
           )}
 
@@ -1488,6 +1668,43 @@ export const App: React.FC = () => {
 
                 setDb((prev) => {
                   if (!prev) return prev;
+                  const mergedDecks = [...prev.decks, ...plan.createdDecks];
+                  const deckMap = new Map(mergedDecks.map((d) => [d.id, d]));
+                  const nextFolders: ReaderFolder[] = [...(prev.readerFolders || [])];
+                  const nowIso = new Date().toISOString();
+                  let fSeq = 0;
+
+                  const filedIncomingDocs = plan.documents.map((doc) => {
+                    if (doc.folderId) return doc;
+                    const curDeck = deckMap.get(doc.deckId);
+                    // Auto-file into root subject folder when importing multiple chapters or nested chapter decks
+                    if (!curDeck || (!curDeck.parentId && plan.documents.length < 2)) {
+                      return doc;
+                    }
+                    let rootDeck = curDeck;
+                    const seen = new Set<string>();
+                    while (rootDeck.parentId && !seen.has(rootDeck.id)) {
+                      seen.add(rootDeck.id);
+                      const parent = deckMap.get(rootDeck.parentId);
+                      if (!parent) break;
+                      rootDeck = parent;
+                    }
+                    const folderName = rootDeck.name.trim();
+                    if (!folderName) return doc;
+                    let folder = nextFolders.find(
+                      (f) => f.name.trim().toLowerCase() === folderName.toLowerCase()
+                    );
+                    if (!folder) {
+                      folder = {
+                        id: `rf_${Date.now().toString(36)}_${fSeq++}`,
+                        name: folderName,
+                        createdAt: nowIso,
+                      };
+                      nextFolders.push(folder);
+                    }
+                    return { ...doc, folderId: folder.id };
+                  });
+
                   const keptCards =
                     overwriteSet.size > 0
                       ? prev.cards.filter((c) => !overwriteSet.has(c.deckId))
@@ -1500,8 +1717,9 @@ export const App: React.FC = () => {
                       : prev.documents;
                   return {
                     ...prev,
-                    decks: [...prev.decks, ...plan.createdDecks],
-                    documents: [...plan.documents, ...keptDocs],
+                    decks: mergedDecks,
+                    readerFolders: nextFolders,
+                    documents: [...filedIncomingDocs, ...keptDocs],
                     cards: [...plan.cards, ...keptCards],
                   };
                 });
@@ -1647,19 +1865,38 @@ export const App: React.FC = () => {
                 );
               }}
               onExportFullBackup={() => {
-                const stamp = toLocalDateKey(new Date());
-                handleExportText(
-                  `dmplan-backup-${stamp}.dmplan.json`,
-                  JSON.stringify(db, null, 2),
-                  'json'
-                );
+                void (async () => {
+                  const stamp = toLocalDateKey(new Date());
+                  const mediaAssets = await exportAllMediaBundle();
+                  const payload =
+                    Object.keys(mediaAssets).length > 0
+                      ? { ...db, mediaAssets }
+                      : db;
+                  await handleExportText(
+                    `dmplan-backup-${stamp}.dmplan.json`,
+                    JSON.stringify(payload, null, 2),
+                    'json'
+                  );
+                })();
               }}
               onImportFullBackup={(jsonText) => {
                 try {
-                  const parsed = validateImportedDatabase(JSON.parse(jsonText));
+                  const rawObj = JSON.parse(jsonText) as Record<string, unknown>;
+                  const parsed = validateImportedDatabase(rawObj);
                   if (!parsed) {
                     showToast('备份文件结构无效，请检查文件格式');
                     return;
+                  }
+                  if (
+                    rawObj &&
+                    typeof rawObj === 'object' &&
+                    rawObj.mediaAssets &&
+                    typeof rawObj.mediaAssets === 'object' &&
+                    !Array.isArray(rawObj.mediaAssets)
+                  ) {
+                    void importMediaBundle(
+                      rawObj.mediaAssets as Record<string, string>
+                    );
                   }
                   setDb(parsed);
                   setTheme(parsed.settings.theme);
