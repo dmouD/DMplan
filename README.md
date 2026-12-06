@@ -41,8 +41,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 ```
 
 - **发版归档目录（`dist-release/`）**：
-  - Windows（`dist-release/windows/`）：`dmplan-setup-1.0.5-amd64.exe`（NSIS 安装向导版）、`dmplan-portable-1.0.5-amd64.exe`（单文件便携版）、`dmplan-1.0.5-windows-amd64.tar.gz` 与 `update-windows-amd64.json`（Ed25519 签名自动更新归档、清单及可选 `.delta` 增量包）。
-  - Ubuntu / Linux（`dist-release/linux/`）：`dmplan_1.0.5_amd64.deb`、`dmplan-1.0.5-linux-amd64.tar.gz`、`update-linux-amd64.json` 与 `install.sh`。
+  - Windows（`dist-release/windows/`）：`dmplan-setup-1.0.6-amd64.exe`（NSIS 安装向导版）、`dmplan-portable-1.0.6-amd64.exe`（单文件便携版）、`dmplan-1.0.6-windows-amd64.tar.gz` 与 `update-windows-amd64.json`（Ed25519 签名自动更新归档、清单及可选 `.delta` 增量包）。
+  - Ubuntu / Linux（`dist-release/linux/`）：`dmplan_1.0.6_amd64.deb`、`dmplan-1.0.6-linux-amd64.tar.gz`、`update-linux-amd64.json` 与 `install.sh`。
 - **MyGo 编译输出目录**：`build/windows-amd64/DMplan.exe`、`build/linux-amd64/`。
 - **Windows 本地数据目录**：`%APPDATA%\DMplan\dmplan-store.json`（自动维护 `.bak` 滚动备份、`.tmp` 原子写入与每日 UTC 快照至 `backups/dmplan-YYYY-MM-DD.json`）。
 
@@ -50,7 +50,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 
 - **安装已生成的 `.deb` 软件包**（支持在 Windows 或 Linux 上执行 `pnpm run build:linux` 生成）：
   ```bash
-  sudo apt install ./build/linux-amd64/dmplan_1.0.5_amd64.deb
+  sudo apt install ./build/linux-amd64/dmplan_1.0.6_amd64.deb
   # 安装后可直接在系统应用启动器点击 DMplan 图标，或在终端执行：
   dmplan
   ```

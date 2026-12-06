@@ -125,6 +125,39 @@ html.theme-switching *::after {
   animation: rise-in 0.4s cubic-bezier(0.22, 1, 0.36, 1) backwards;
 }
 
+/* ---------- Plan task completion & strikethrough choreography ---------- */
+.task-check-pop {
+  animation: task-check-pop 0.38s cubic-bezier(0.34, 1.36, 0.64, 1);
+}
+
+@keyframes task-check-pop {
+  0% {
+    transform: scale(0.84);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--good) 38%, transparent);
+  }
+  55% {
+    transform: scale(1.16);
+    box-shadow: 0 0 0 6px transparent;
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+.task-row-complete-flash {
+  animation: task-row-complete-flash 0.52s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes task-row-complete-flash {
+  0% {
+    background-color: color-mix(in srgb, var(--good) 14%, var(--subtle));
+  }
+  100% {
+    background-color: var(--subtle);
+  }
+}
+
 /* ---------- Hero ambient glow ---------- */
 .hero-glow {
   position: relative;

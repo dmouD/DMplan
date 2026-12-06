@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -260,8 +260,8 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
   const [selectedChoice, setSelectedChoice] = useState<string | null>(null);
   const [revealedMasks, setRevealedMasks] = useState<Record<string, boolean>>({});
 
-  // Step 1: Cloze & Formula interactive stage (0=raw, 1=cloze masked, 2=revealed)
-  const [editorDemoPhase, setEditorDemoPhase] = useState<0 | 1 | 2>(1);
+  // Step 2 (UI STEP 03): Cloze & Formula interactive stage (0=raw, 1=cloze masked, 2=revealed)
+  const [editorDemoPhase, setEditorDemoPhase] = useState<0 | 1 | 2>(0);
 
   // Step 2: Interactive SSP-MMC rating & SVG curve state
   const [demoRating, setDemoRating] = useState<'good' | 'hard' | 'again' | 'easy'>('good');
@@ -276,8 +276,74 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
     const clamped = Math.max(0, Math.min(TUTORIAL_STEPS.length - 1, nextIdx));
     if (clamped === activeStep) return;
     setStepDir(clamped > activeStep ? 'next' : 'prev');
+    if (clamped === 2) {
+      setEditorDemoPhase(0);
+    }
     setActiveStep(clamped);
   };
+
+  // STEP 02 (activeStep === 1): Intercept Space key across keydown/keypress/keyup so it reveals
+  // the demo answer without triggering Chromium's keypress page-down scroll or button keyup re-click.
+  useEffect(() => {
+    if (activeStep !== 1) return;
+
+    const shouldInterceptSpace = (e: KeyboardEvent): boolean => {
+      if (e.code !== 'Space' && e.key !== ' ') return false;
+      if (e.metaKey || e.ctrlKey || e.altKey) return false;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return false;
+      }
+      return true;
+    };
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (!shouldInterceptSpace(e)) return;
+      e.preventDefault();
+      if (e.repeat) return;
+
+      if (selectedCardType === 'basic') {
+        setBasicRevealed((v) => !v);
+      } else if (selectedCardType === 'cloze') {
+        setClozeRevealed((prev) => {
+          const both = prev.c1 && prev.c2;
+          return { c1: !both, c2: !both };
+        });
+      } else if (selectedCardType === 'occlusion') {
+        setRevealedMasks((prev): Record<string, boolean> => {
+          const allOpen = Boolean(prev.m1 && prev.m2 && prev.m3);
+          return allOpen ? {} : { m1: true, m2: true, m3: true };
+        });
+      } else if (selectedCardType === 'choice') {
+        setSelectedChoice((prev) => (prev === null ? 'B' : null));
+      } else if (selectedCardType === 'passage') {
+        setPassageChecks((prev) => {
+          const allChecked = prev.every(Boolean);
+          return prev.map(() => !allChecked);
+        });
+      }
+    };
+
+    const suppressDefaultSpace = (e: KeyboardEvent) => {
+      if (!shouldInterceptSpace(e)) return;
+      e.preventDefault();
+    };
+
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
+    window.addEventListener('keypress', suppressDefaultSpace, { capture: true });
+    window.addEventListener('keyup', suppressDefaultSpace, { capture: true });
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, { capture: true });
+      window.removeEventListener('keypress', suppressDefaultSpace, { capture: true });
+      window.removeEventListener('keyup', suppressDefaultSpace, { capture: true });
+    };
+  }, [activeStep, selectedCardType]);
 
   const selectCardType = (nextType: CardType) => {
     if (nextType === selectedCardType) return;
@@ -605,10 +671,13 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
                     <span className="rounded-md bg-amber-500/14 px-2 py-0.5 text-amber-700 dark:text-amber-300">多题型记忆卡片（独立半衰期）</span>
                   </div>
 
-                  {/* Two-Column Visual Tree <-> Cards */}
-                  <div className="grid gap-3.5 sm:grid-cols-[0.95fr_1.15fr]">
+                  {/* Two-Column Visual Tree <-> Cards (fixed uniform desktop height so switching nodes causes 0px layout shift) */}
+                  <div
+                    data-testid="tutorial-step1-diagram-grid"
+                    className="grid gap-3.5 sm:h-[316px] sm:grid-cols-[0.95fr_1.15fr]"
+                  >
                     {/* Left: Interactive Deck Hierarchy Tree */}
-                    <div className="flex flex-col gap-2 rounded-xl border bg-card p-3.5">
+                    <div className="flex h-full min-h-0 flex-col gap-2 rounded-xl border bg-card p-3.5">
                       <div className="text-[11px] font-bold tracking-wider text-muted-foreground uppercase">
                         牌组树（Deck 层级）
                       </div>
@@ -619,7 +688,7 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
                         data-demo-deck="root"
                         onClick={() => setSelectedDemoDeckId('root')}
                         className={cn(
-                          'flex items-center justify-between rounded-lg border px-2.5 py-2 text-left text-xs font-bold transition-all',
+                          'flex items-center justify-between rounded-lg border px-2.5 py-2 text-left text-xs font-bold transition-colors',
                           selectedDemoDeckId === 'root'
                             ? 'border-primary bg-primary/12 text-brand-ink shadow-xs'
                             : 'border-border bg-subtle/60 text-foreground hover:border-primary/40'
@@ -641,14 +710,14 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
                           data-demo-deck="child-mdp"
                           onClick={() => setSelectedDemoDeckId('child-mdp')}
                           className={cn(
-                            'flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition-all',
+                            'flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors',
                             selectedDemoDeckId === 'child-mdp'
-                              ? 'border-primary bg-primary/12 font-bold text-brand-ink'
+                              ? 'border-primary bg-primary/12 text-brand-ink'
                               : 'border-border bg-subtle/50 text-muted-foreground hover:border-primary/35 hover:text-foreground'
                           )}
                         >
                           <span className="truncate">01 · MDP 基础框架</span>
-                          <span className="font-mono text-[10.5px]">2 卡</span>
+                          <span className="font-mono text-[10.5px] tabular-nums">2 卡</span>
                         </button>
 
                         <button
@@ -656,14 +725,14 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
                           data-demo-deck="child-bellman"
                           onClick={() => setSelectedDemoDeckId('child-bellman')}
                           className={cn(
-                            'flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition-all',
+                            'flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors',
                             selectedDemoDeckId === 'child-bellman'
-                              ? 'border-primary bg-primary/12 font-bold text-brand-ink'
+                              ? 'border-primary bg-primary/12 text-brand-ink'
                               : 'border-border bg-subtle/50 text-muted-foreground hover:border-primary/35 hover:text-foreground'
                           )}
                         >
                           <span className="truncate">02 · 贝尔曼方程</span>
-                          <span className="font-mono text-[10.5px]">2 卡</span>
+                          <span className="font-mono text-[10.5px] tabular-nums">2 卡</span>
                         </button>
 
                         {demoExtraDeckAdded && (
@@ -672,31 +741,31 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
                             data-demo-deck="child-ppo"
                             onClick={() => setSelectedDemoDeckId('child-ppo')}
                             className={cn(
-                              'tutorial-graphic-pop flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-medium transition-all',
+                              'flex items-center justify-between rounded-lg border px-2.5 py-1.5 text-left text-xs font-semibold transition-colors animate-fade-in',
                               selectedDemoDeckId === 'child-ppo'
-                                ? 'border-primary bg-primary/12 font-bold text-brand-ink'
+                                ? 'border-primary bg-primary/12 text-brand-ink'
                                 : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                             )}
                           >
                             <span className="truncate">03 · 策略梯度 PPO</span>
-                            <span className="font-mono text-[10.5px]">+2 卡</span>
+                            <span className="font-mono text-[10.5px] tabular-nums">+2 卡</span>
                           </button>
                         )}
                       </div>
 
-                      <div className="mt-auto rounded-lg bg-subtle px-2.5 py-2 text-[11px] leading-snug text-muted-foreground">
+                      <div className="mt-auto flex min-h-[48px] items-center rounded-lg bg-subtle px-2.5 py-2 text-[11px] leading-snug text-muted-foreground">
                         {selectedDemoDeckId === 'root'
                           ? '当前选中根牌组：右侧自动汇总全部子牌组内的卡片！'
                           : '当前选中子牌组：右侧仅展示归属于该子牌组的卡片。'}
                       </div>
                     </div>
 
-                    {/* Right: Cards Belonging to Selected Deck */}
+                    {/* Right: Cards Belonging to Selected Deck (stationary outer frame, fade-in inner list) */}
                     <div
-                      key={`${selectedDemoDeckId}-${demoExtraDeckAdded}`}
-                      className="tutorial-graphic-pop flex flex-col gap-2 rounded-xl border bg-card p-3.5"
+                      data-testid="tutorial-step1-card-pool"
+                      className="flex h-full min-h-0 flex-col gap-2 rounded-xl border bg-card p-3.5"
                     >
-                      <div className="flex items-center justify-between">
+                      <div className="flex shrink-0 items-center justify-between">
                         <span className="text-[11px] font-bold tracking-wider text-muted-foreground uppercase">
                           归属卡片池（独立记忆曲线）
                         </span>
@@ -705,11 +774,14 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
                         </Badge>
                       </div>
 
-                      <div className="flex flex-col gap-1.5">
+                      <div
+                        key={`${selectedDemoDeckId}-${demoExtraDeckAdded}`}
+                        className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-y-auto pr-0.5 animate-fade-in"
+                      >
                         {visibleDemoCards.map((c) => (
                           <div
                             key={c.id}
-                            className="flex items-center justify-between gap-2 rounded-lg border bg-subtle/60 px-2.5 py-2 text-xs"
+                            className="flex shrink-0 items-center justify-between gap-2 rounded-lg border bg-subtle/60 px-2.5 py-2 text-xs"
                           >
                             <div className="flex min-w-0 items-center gap-1.5">
                               <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold', c.tone)}>
@@ -871,15 +943,19 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
                         </div>
 
                         <div
+                          data-testid="tutorial-basic-answer-box"
+                          onClick={() => {
+                            if (!basicRevealed) setBasicRevealed(true);
+                          }}
                           className={cn(
-                            'rounded-xl border p-4 transition-all duration-300',
+                            'flex min-h-[86px] flex-col justify-center rounded-xl border p-4 transition-all duration-300',
                             basicRevealed
                               ? 'border-emerald-500/40 bg-emerald-500/[0.07] opacity-100'
-                              : 'border-dashed bg-muted/40 opacity-75'
+                              : 'cursor-pointer border-dashed bg-muted/40 opacity-85 hover:border-primary/45 hover:bg-muted/60'
                           )}
                         >
                           {basicRevealed ? (
-                            <div className="space-y-2 text-xs leading-relaxed">
+                            <div className="space-y-2 text-xs leading-relaxed animate-fade-in">
                               <div className="font-bold text-emerald-700 dark:text-emerald-300">
                                 背面解析：未来状态的概率分布仅取决于当前状态与当前动作，与历史路径无关。
                               </div>
@@ -889,8 +965,8 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
                               </div>
                             </div>
                           ) : (
-                            <div className="py-3 text-center text-xs text-muted-foreground">
-                              点击右上角按钮模拟按下 <Kbd>Space</Kbd> 揭晓答案线下方内容
+                            <div className="py-2 text-center text-xs text-muted-foreground">
+                              按下键盘 <Kbd>Space</Kbd> 或点击此处揭晓答案线下方内容
                             </div>
                           )}
                         </div>
@@ -1237,6 +1313,8 @@ export const TutorialView: React.FC<TutorialViewProps> = ({
                         key={btn.id}
                         type="button"
                         size="sm"
+                        data-testid={`tutorial-step3-phase-${btn.id}`}
+                        aria-pressed={editorDemoPhase === btn.id}
                         variant={editorDemoPhase === btn.id ? 'default' : 'outline'}
                         onClick={() => setEditorDemoPhase(btn.id)}
                       >

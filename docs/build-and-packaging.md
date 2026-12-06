@@ -33,22 +33,22 @@
 
 ### 1.2 构建产物目录（`build/`）
 
-所有打包命令均将产物输出至项目根目录下的 `build/` 目录（除追踪的应用图标 `build/icon.ico`、`build/icon.png` 及 `build/icons/*.png` 外，编译产物均已被 `.gitignore` 忽略）。以 `1.0.5` 版本为例：
+所有打包命令均将产物输出至项目根目录下的 `build/` 目录（除追踪的应用图标 `build/icon.ico`、`build/icon.png` 及 `build/icons/*.png` 外，编译产物均已被 `.gitignore` 忽略）。以 `1.0.6` 版本为例：
 
 | 产物文件路径（位于 `build/` 下） | 目标系统与架构 | 说明 |
 | :--- | :--- | :--- |
 | `build/windows-amd64/DMplan.exe` | Windows 10 / 11 (`x64`) | **Windows 单文件桌面程序**（PE32+ GUI，纯 Go 零 CGO，内嵌 `dist/` 与图标资源，约 13.9 MB） |
 | `build/linux-amd64/dmplan` | Linux (`amd64`) | **纯 Go（`CGO_ENABLED=0`）ELF64 可执行文件**（仅通过 `purego` 动态引用标准 glibc `dlopen` 符号，无需编译期 GTK/WebKit 链接，约 13.3 MB） |
-| `build/linux-amd64/dmplan_1.0.5_amd64.deb` | Ubuntu 20.04 / 22.04 / 24.04 & Debian (`amd64`) | **Debian 标准安装包**（声明 `libgtk-3-0` 与 WebKitGTK 依赖，含 `0755` 权限二进制、`.desktop`、`md5sums` 与 Hicolor 图标） |
-| `build/linux-amd64/dmplan-1.0.5-linux-amd64.tar.gz` | Linux (`amd64`) | **Linux 便携压缩包**（包含 `0755` 权限 `dmplan` 二进制与 `.desktop` 启动器文件） |
+| `build/linux-amd64/dmplan_1.0.6_amd64.deb` | Ubuntu 20.04 / 22.04 / 24.04 & Debian (`amd64`) | **Debian 标准安装包**（声明 `libgtk-3-0` 与 WebKitGTK 依赖，含 `0755` 权限二进制、`.desktop`、`md5sums` 与 Hicolor 图标） |
+| `build/linux-amd64/dmplan-1.0.6-linux-amd64.tar.gz` | Linux (`amd64`) | **Linux 便携压缩包**（包含 `0755` 权限 `dmplan` 二进制与 `.desktop` 启动器文件） |
 | `build/smoke-artifacts/smoke-report.json` | Windows 冒烟校验报告 | 执行 `--smoke-test` 后生成的隔离自检报告 |
 
 此外，执行 `pnpm run dist:all`（或在已有 `build/` 产物基础上运行 `pnpm run dist:stage`）会自动清理并按目标平台将最终发行安装包归档到 `dist-release/` 下：
 
-- `dist-release/windows/dmplan-setup-1.0.5-amd64.exe`（Windows NSIS 安装向导版，约 4.7 MB）
-- `dist-release/windows/dmplan-portable-1.0.5-amd64.exe`（Windows 单文件免安装便携版，约 13.9 MB）
-- `dist-release/linux/dmplan_1.0.5_amd64.deb`（Ubuntu / Debian 标准安装包，约 5.7 MB）
-- `dist-release/linux/dmplan-1.0.5-linux-amd64.tar.gz`（Linux 免 root 便携压缩包，约 5.7 MB）
+- `dist-release/windows/dmplan-setup-1.0.6-amd64.exe`（Windows NSIS 安装向导版，约 4.7 MB）
+- `dist-release/windows/dmplan-portable-1.0.6-amd64.exe`（Windows 单文件免安装便携版，约 13.9 MB）
+- `dist-release/linux/dmplan_1.0.6_amd64.deb`（Ubuntu / Debian 标准安装包，约 5.7 MB）
+- `dist-release/linux/dmplan-1.0.6-linux-amd64.tar.gz`（Linux 免 root 便携压缩包，约 5.7 MB）
 
 ---
 
@@ -176,7 +176,7 @@ python scripts/pack_linux_deb.py --build
 
 #### 为什么需要 `scripts/pack_linux_deb.py` 后处理
 
-1. **修复 Windows 交叉编译的 POSIX 可执行位**：在 Windows NTFS 上运行 `mygo build -platform linux/amd64` 时，Go 的 `os.Stat` 无法提供 POSIX `0111` 可执行权限位，导致生成的 `dmplan_1.0.5_amd64.deb`（`./opt/dmplan/dmplan`）与 `dmplan-1.0.5-linux-amd64.tar.gz`（`dmplan`）缺少 `0755` 权限。
+1. **修复 Windows 交叉编译的 POSIX 可执行位**：在 Windows NTFS 上运行 `mygo build -platform linux/amd64` 时，Go 的 `os.Stat` 无法提供 POSIX `0111` 可执行权限位，导致生成的 `dmplan_1.0.6_amd64.deb`（`./opt/dmplan/dmplan`）与 `dmplan-1.0.6-linux-amd64.tar.gz`（`dmplan`）缺少 `0755` 权限。
 2. **原子重打包与全项校验**：`scripts/pack_linux_deb.py` 使用标准库 `tarfile.GNU_FORMAT` 原地修正可执行位（保持文件字节不变，使 `control.tar.gz` 中的 `md5sums` 保持完全有效），随后对所有产物执行严格校验：
    - 验证 `build/linux-amd64/dmplan` 为 `2–40 MB` 的纯 Go（`CGO_ENABLED=0`）x86_64 ELF64 可执行文件（`DT_NEEDED` 仅包含标准 glibc `libdl.so.2` / `libpthread.so.0` / `libc.so.6`）；
    - 验证 `.deb` 的 `ar` 成员顺序（`debian-binary`、`control.tar.gz`、`data.tar.gz`）、`control` 元数据（`Package: dmplan`、`Architecture: amd64`、`Depends` 包含 `libgtk-3-0` 与 `libwebkit2gtk-4.1-0`）、`md5sums` 全量哈希一致、`./opt/dmplan/dmplan` 权限 `0755`、`/usr/bin/dmplan` 软链接、`dmplan.desktop` 配置及 `256x256` / `512x512` PNG 图标；
@@ -228,7 +228,7 @@ python scripts/generate_icons.py
 
 - **安装 `.deb` 软件包**：
   ```bash
-  sudo apt install ./build/linux-amd64/dmplan_1.0.5_amd64.deb
+  sudo apt install ./build/linux-amd64/dmplan_1.0.6_amd64.deb
   ```
   > 建议使用 `apt install ./xxx.deb` 自动安装 `libgtk-3-0` 与 `libwebkit2gtk-4.1-0` 运行时依赖；安装后可在应用菜单点击 **DMplan** 或终端执行 `dmplan` 启动。
 - **卸载 `.deb` 软件包**：
@@ -307,7 +307,7 @@ python scripts/generate_icons.py
 ### Q4：Ubuntu 安装或启动后无法打开窗口，提示缺少 WebKitGTK 动态库
 - **原因**：系统中尚未安装 GTK 3 或 WebKitGTK 运行库。
 - **解决**：
-  - 使用 `sudo apt install ./build/linux-amd64/dmplan_1.0.5_amd64.deb` 安装，或手动安装依赖：
+  - 使用 `sudo apt install ./build/linux-amd64/dmplan_1.0.6_amd64.deb` 安装，或手动安装依赖：
     ```bash
     sudo apt update
     sudo apt install -y libgtk-3-0 libwebkit2gtk-4.1-0
