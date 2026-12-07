@@ -43,6 +43,10 @@ import {
   loadMediaBytes,
   storeMediaBlob,
 } from '../src/core/mediaStorage';
+import {
+  PDF_RANGE_CHUNK_BYTES,
+  readDesktopPdfRange,
+} from '../src/core/pdfRangeLoader';
 import { strToU8, zipSync } from 'fflate';
 import {
   buildDeckTree,
@@ -660,6 +664,7 @@ describe('Adversarial Analytics & FSRS Edge Cases', () => {
       showKeyboardHints: true,
       vacationPostponeDays: 0,
       hideTutorialInSidebar: false,
+      sidebarCollapsed: false,
       enable3DBookshelf: false,
       autoCheckUpdates: true,
       autoDownloadUpdates: true,
@@ -1312,5 +1317,177 @@ deck: 操作系统 / 第2章 进程与线程
     } finally {
       window.dmplanAPI = prevApi;
     }
+  });
+
+  it('prevents 0-card empty PDF decks from inflating daily new-card quota (60 stays 60), decouples pure-reading imports from decks, prunes legacy auto-created empty book decks, and caches 256 KB PDF range blocks', async () => {
+    const now = new Date('2026-12-07T09:00:00Z');
+    const nowIso = now.toISOString();
+    const db = createEmptyDatabase();
+
+    // 3 real card decks (dailyNewLimit = 20 each, 50 new cards each) -> expected actionable new = 60
+    for (const [id, name] of [
+      ['d_os', '操作系统'],
+      ['d_coa', '计算机组成原理'],
+      ['d_dm', '离散数学'],
+    ] as const) {
+      db.decks.push({
+        id,
+        name,
+        parentId: null,
+        description: '结构化导入知识牌组',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      for (let i = 0; i < 50; i++) {
+        db.cards.push({
+          id: `${id}_c_${i}`,
+          deckId: id,
+          cardType: 'basic',
+          front: `${name} 问题 ${i}`,
+          back: `答案 ${i}`,
+          tags: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          fsrs: createInitialFSRSState(now),
+        });
+      }
+    }
+
+    // Add 2 empty 0-card decks with dailyNewLimit = 20 each (simulating pre-fix PDF book decks)
+    db.decks.push(
+      {
+        id: 'd_pdf_nlp',
+        name: '深度学习进阶：自然语言处理',
+        parentId: null,
+        description: '由文档《深度学习进阶：自然语言处理》自动创建的知识牌组',
+        icon: 'Layers',
+        accentColor: '#3B82F6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_manual_empty',
+        name: '用户手动预建空牌组',
+        parentId: null,
+        description: '自定义空牌组',
+        icon: 'Layers',
+        accentColor: '#F59E0B',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }
+    );
+
+    // 1. Even before migration, global newAvailableCount & buildStudyQueue strictly cap per root deck (20+20+20+0+0 = 60, NEVER 80 or 100!)
+    const snap = computeAllDeckStatsMap(db, now);
+    expect(snap.globalStats.newAvailableCount).toBe(60);
+    expect(computeDeckStats(db, null, now).newAvailableCount).toBe(60);
+    const smartQueue = buildStudyQueue(db, null, 'smart', now);
+    expect(smartQueue.length).toBe(60);
+
+    // 2. Startup migration prunes legacy 0-card "由文档《...》自动创建的知识牌组" while preserving manual empty decks & books
+    db.documents.push({
+      id: 'doc_nlp',
+      title: '深度学习进阶：自然语言处理',
+      deckId: 'd_pdf_nlp',
+      format: 'pdf',
+      markdown: '# 深度学习进阶\n\n## 第 1 页\n\n正文',
+      sections: [
+        {
+          id: 's_1',
+          heading: '第 1 页',
+          level: 2,
+          content: '正文',
+          completed: false,
+          highlights: [],
+        },
+      ],
+      lastSectionId: 's_1',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    const migrated = migrateDatabaseIfNeeded(db);
+    expect(migrated.decks.some((d) => d.id === 'd_pdf_nlp')).toBe(false);
+    expect(migrated.decks.some((d) => d.id === 'd_manual_empty')).toBe(true);
+    expect(migrated.documents.find((d) => d.id === 'doc_nlp')?.deckId).toBe('');
+
+    // 3. Pure-reading bookshelf import (`createReviewDecks: false`) creates 0 decks & 0 cards even with C++ `{{1, 2}}` braces
+    const pureReadingPlan = planHierarchicalImport({
+      items: [
+        {
+          fileName: 'cpp-primer.pdf',
+          content: '# C++ Primer Plus\n\n## 第 1 章\n\n数组初始化语法 int a[2][2] = {{1, 2}, {3, 4}}; 仅用于精读不生成卡片。',
+          mode: 'markdown',
+          bookMeta: { format: 'pdf', preferredPdfMode: 'canvas' },
+        },
+      ],
+      existingDecks: migrated.decks,
+      mountParentId: null,
+      hierarchical: false,
+      generatePassageCards: false,
+      generateConceptCards: false,
+      createReviewDecks: false,
+      now,
+    });
+    expect(pureReadingPlan.createdDecks.length).toBe(0);
+    expect(pureReadingPlan.cards.length).toBe(0);
+    expect(pureReadingPlan.documents.length).toBe(1);
+    expect(pureReadingPlan.documents[0].deckId).toBe('');
+
+    // 4. Verify 256 KB aligned PDF range loader LRU cache avoids duplicate IPC reads
+    const mockFileSize = PDF_RANGE_CHUNK_BYTES * 3;
+    const rawFile = new Uint8Array(mockFileSize);
+    for (let i = 0; i < mockFileSize; i++) rawFile[i] = i & 0xff;
+    let ipcChunkReads = 0;
+    const mockDesktop = {
+      loadMediaChunk: async ({ offset, length }: { offset: number; length: number }) => {
+        ipcChunkReads += 1;
+        const sub = rawFile.subarray(offset, Math.min(rawFile.length, offset + length));
+        let bin = '';
+        for (let i = 0; i < sub.length; i += 0x8000) {
+          bin += String.fromCharCode(...sub.subarray(i, i + 0x8000));
+        }
+        return {
+          found: true,
+          mediaId: 'abcd1234abcd1234abcd1234abcd1234.pdf',
+          totalSize: mockFileSize,
+          offset,
+          chunkBase64: btoa(bin),
+        };
+      },
+    } as unknown as Parameters<typeof readDesktopPdfRange>[0];
+
+    const slice1 = await readDesktopPdfRange(
+      mockDesktop,
+      'abcd1234abcd1234abcd1234abcd1234.pdf',
+      100,
+      4100,
+      mockFileSize
+    );
+    expect(slice1?.length).toBe(4000);
+    expect(slice1?.[0]).toBe(rawFile[100]);
+    expect(ipcChunkReads).toBe(1);
+
+    // Second read inside the same 256 KB aligned block hits LRU cache with 0 extra IPC calls!
+    const slice2 = await readDesktopPdfRange(
+      mockDesktop,
+      'abcd1234abcd1234abcd1234abcd1234.pdf',
+      8192,
+      12288,
+      mockFileSize
+    );
+    expect(slice2?.length).toBe(4096);
+    expect(slice2?.[0]).toBe(rawFile[8192]);
+    expect(ipcChunkReads).toBe(1);
   });
 });

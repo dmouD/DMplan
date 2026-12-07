@@ -1065,6 +1065,42 @@ export const App: React.FC = () => {
     [handleExportText]
   );
 
+  const handleToggleSidebarCollapse = useCallback(() => {
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            settings: {
+              ...prev.settings,
+              sidebarCollapsed: !prev.settings.sidebarCollapsed,
+            },
+          }
+        : prev
+    );
+  }, []);
+
+  // Global Ctrl+B / Cmd+B shortcut to toggle sidebar expand/collapse (outside text inputs/editors)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+        const el = document.activeElement as HTMLElement | null;
+        const tag = el?.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          el?.isContentEditable
+        ) {
+          return;
+        }
+        e.preventDefault();
+        handleToggleSidebarCollapse();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleToggleSidebarCollapse]);
+
   if (!db) {
     return (
       <div className="app-splash grid h-screen place-items-center bg-background">
@@ -1078,13 +1114,15 @@ export const App: React.FC = () => {
 
   return (
     <TooltipProvider delayDuration={300}>
-    <div className="grid h-screen grid-cols-[214px_minmax(0,1fr)] overflow-hidden bg-background min-[981px]:grid-cols-[256px_minmax(0,1fr)]">
+    <div className="flex h-screen overflow-hidden bg-background">
       <Sidebar
         db={db}
         theme={theme}
         activeTab={activeTab}
         selectedDeckId={selectedDeckId}
         streak={streak}
+        collapsed={Boolean(db.settings.sidebarCollapsed)}
+        onToggleCollapse={handleToggleSidebarCollapse}
         onSelectTab={handleSelectTab}
         onSelectDeck={(deckId) => {
           if (pomodoroLocked) {
@@ -1098,7 +1136,7 @@ export const App: React.FC = () => {
         }
       />
 
-      <div className="flex h-screen min-w-0 flex-col overflow-hidden">
+      <div className="flex h-screen min-w-0 flex-1 flex-col overflow-hidden">
         <header className="flex h-[62px] shrink-0 items-center justify-between gap-4 border-b bg-sidebar/85 px-7 backdrop-blur-md">
           <div className="flex min-w-0 items-center gap-3">
             <h1
@@ -1347,61 +1385,105 @@ export const App: React.FC = () => {
                 const hlId = `hl_${Date.now().toString(36)}_${Math.random()
                   .toString(36)
                   .slice(2, 6)}`;
-                let createdCard: StudyCard | null = null;
-                if (makeCloze) {
-                  createdCard = {
-                    id: `card_${Date.now().toString(36)}`,
-                    deckId,
-                    cardType: 'cloze',
-                    title: `精读摘录 · ${quote.slice(0, 22)}`,
-                    front: `{{c1::${quote}::核心要点}}`,
-                    back: note || '源自长文精读工作台重点摘录',
-                    tags: ['精读摘录'],
-                    sourceDocId: docId,
-                    sourceSectionId: sectionId,
-                    createdAt: nowIso,
-                    updatedAt: nowIso,
-                    fsrs: createInitialFSRSState(now),
-                  };
-                }
-                setDb((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        cards: createdCard ? [createdCard, ...prev.cards] : prev.cards,
-                        documents: prev.documents.map((d) =>
-                          d.id === docId
-                            ? {
-                                ...d,
-                                updatedAt: nowIso,
-                                sections: d.sections.map((s) =>
-                                  s.id === sectionId
-                                    ? {
-                                        ...s,
-                                        highlights: [
-                                          ...s.highlights,
-                                          {
-                                            id: hlId,
-                                            quote,
-                                            note: note || undefined,
-                                            color: color as HighlightColor,
-                                            prefix,
-                                            suffix,
-                                            sectionId,
-                                            createdCardId: createdCard?.id,
-                                            createdAt: nowIso,
-                                            updatedAt: nowIso,
-                                          },
-                                        ],
-                                      }
-                                    : s
-                                ),
-                              }
-                            : d
-                        ),
+                const newCardId = `card_${Date.now().toString(36)}`;
+                setDb((prev) => {
+                  if (!prev) return prev;
+                  const targetDoc = prev.documents.find((d) => d.id === docId);
+                  let nextDecks = prev.decks;
+                  let resolvedDeckId = deckId;
+                  let createdCard: StudyCard | null = null;
+
+                  if (makeCloze) {
+                    if (
+                      !resolvedDeckId ||
+                      !nextDecks.some((dk) => dk.id === resolvedDeckId)
+                    ) {
+                      const desiredName =
+                        targetDoc?.title.trim().slice(0, 44) || '阅读摘录闪卡';
+                      const existingByName = nextDecks.find(
+                        (dk) =>
+                          !dk.parentId &&
+                          dk.name.trim().toLowerCase() === desiredName.toLowerCase()
+                      );
+                      if (existingByName) {
+                        resolvedDeckId = existingByName.id;
+                      } else {
+                        resolvedDeckId = `deck_${Date.now().toString(36)}`;
+                        nextDecks = [
+                          ...nextDecks,
+                          {
+                            id: resolvedDeckId,
+                            name: desiredName,
+                            parentId: null,
+                            description: `《${desiredName}》阅读摘录复习牌组`,
+                            icon: 'BookOpen',
+                            accentColor: '#14B886',
+                            dailyNewLimit: 20,
+                            dailyReviewLimit: 120,
+                            desiredRetention: 0.9,
+                            createdAt: nowIso,
+                            updatedAt: nowIso,
+                          },
+                        ];
                       }
-                    : prev
-                );
+                    }
+
+                    createdCard = {
+                      id: newCardId,
+                      deckId: resolvedDeckId,
+                      cardType: 'cloze',
+                      title: `精读摘录 · ${quote.slice(0, 22)}`,
+                      front: `{{c1::${quote}::核心要点}}`,
+                      back: note || '源自长文精读工作台重点摘录',
+                      tags: ['精读摘录'],
+                      sourceDocId: docId,
+                      sourceSectionId: sectionId,
+                      createdAt: nowIso,
+                      updatedAt: nowIso,
+                      fsrs: createInitialFSRSState(now),
+                    };
+                  }
+
+                  return {
+                    ...prev,
+                    decks: nextDecks,
+                    cards: createdCard ? [createdCard, ...prev.cards] : prev.cards,
+                    documents: prev.documents.map((d) =>
+                      d.id === docId
+                        ? {
+                            ...d,
+                            deckId:
+                              makeCloze && (!d.deckId || !nextDecks.some((dk) => dk.id === d.deckId))
+                                ? resolvedDeckId
+                                : d.deckId,
+                            updatedAt: nowIso,
+                            sections: d.sections.map((s) =>
+                              s.id === sectionId
+                                ? {
+                                    ...s,
+                                    highlights: [
+                                      ...s.highlights,
+                                      {
+                                        id: hlId,
+                                        quote,
+                                        note: note || undefined,
+                                        color: color as HighlightColor,
+                                        prefix,
+                                        suffix,
+                                        sectionId,
+                                        createdCardId: createdCard?.id,
+                                        createdAt: nowIso,
+                                        updatedAt: nowIso,
+                                      },
+                                    ],
+                                  }
+                                : s
+                            ),
+                          }
+                        : d
+                    ),
+                  };
+                });
                 showToast(
                   makeCloze ? '已保存划线并同步生成复习挖空卡！' : '已保存正文划线批注'
                 );
@@ -1538,11 +1620,14 @@ export const App: React.FC = () => {
                 setActiveTab('editor');
               }}
               onStartPassageSession={(dId, mode) => handleStartSession(dId, mode)}
-              onCreateFolder={(rawName) => {
+              onCreateFolder={(rawName, kind = 'volume', parentCategoryId = null) => {
                 const trimmed = rawName.trim();
                 if (!trimmed) return '';
+                const targetKind = kind === 'category' ? 'category' : 'volume';
                 const existing = (db.readerFolders || []).find(
-                  (f) => f.name.trim().toLowerCase() === trimmed.toLowerCase()
+                  (f) =>
+                    (f.kind || 'volume') === targetKind &&
+                    f.name.trim().toLowerCase() === trimmed.toLowerCase()
                 );
                 if (existing) return existing.id;
                 const folderId = `rf_${Date.now().toString(36)}_${Math.random()
@@ -1554,7 +1639,9 @@ export const App: React.FC = () => {
                   const curFolders = prev.readerFolders || [];
                   if (
                     curFolders.some(
-                      (f) => f.name.trim().toLowerCase() === trimmed.toLowerCase()
+                      (f) =>
+                        (f.kind || 'volume') === targetKind &&
+                        f.name.trim().toLowerCase() === trimmed.toLowerCase()
                     )
                   ) {
                     return prev;
@@ -1563,11 +1650,21 @@ export const App: React.FC = () => {
                     ...prev,
                     readerFolders: [
                       ...curFolders,
-                      { id: folderId, name: trimmed, createdAt },
+                      {
+                        id: folderId,
+                        name: trimmed,
+                        kind: targetKind,
+                        categoryId: targetKind === 'volume' ? parentCategoryId : null,
+                        createdAt,
+                      },
                     ],
                   };
                 });
-                showToast(`已新建书架文件夹「${trimmed}」`);
+                showToast(
+                  targetKind === 'category'
+                    ? `已新建收纳文件夹「${trimmed}」`
+                    : `已新建多章书卷《${trimmed}》`
+                );
                 return folderId;
               }}
               onRenameFolder={(folderId, nextName) => {
@@ -1589,16 +1686,20 @@ export const App: React.FC = () => {
                   prev
                     ? {
                         ...prev,
-                        readerFolders: (prev.readerFolders || []).filter(
-                          (f) => f.id !== folderId
-                        ),
-                        documents: prev.documents.map((doc) =>
-                          doc.folderId === folderId ? { ...doc, folderId: null } : doc
-                        ),
+                        readerFolders: (prev.readerFolders || [])
+                          .filter((f) => f.id !== folderId)
+                          .map((f) =>
+                            f.categoryId === folderId ? { ...f, categoryId: null } : f
+                          ),
+                        documents: prev.documents.map((doc) => ({
+                          ...doc,
+                          folderId: doc.folderId === folderId ? null : doc.folderId,
+                          categoryId: doc.categoryId === folderId ? null : doc.categoryId,
+                        })),
                       }
                     : prev
                 );
-                showToast('已解散文件夹，内部书目已保留在书架中');
+                showToast('已移除文件夹，内部书籍已安全保留在书架中');
               }}
               onMoveDocumentToFolder={(docId, folderId) => {
                 setDb((prev) =>
@@ -1678,17 +1779,28 @@ export const App: React.FC = () => {
                     : '已切回经典效率书架视图'
                 );
               }}
-              onCommitBookshelfImport={(plan, targetFolderId) => {
+              onCommitBookshelfImport={(plan, targetFolderId, targetCategoryId) => {
                 setDb((prev) => {
                   if (!prev) return prev;
                   const mergedDecks = [...prev.decks, ...plan.createdDecks];
                   const incomingDocs = plan.documents.map((doc) => ({
                     ...doc,
                     folderId: targetFolderId ?? doc.folderId ?? null,
+                    categoryId: targetCategoryId ?? doc.categoryId ?? null,
                   }));
+                  // Also update target volume's categoryId if importing into a volume with a chosen category
+                  const updatedFolders =
+                    targetFolderId && targetCategoryId !== undefined
+                      ? (prev.readerFolders || []).map((f) =>
+                          f.id === targetFolderId
+                            ? { ...f, categoryId: targetCategoryId }
+                            : f
+                        )
+                      : prev.readerFolders;
                   return {
                     ...prev,
                     decks: mergedDecks,
+                    readerFolders: updatedFolders,
                     documents: [...incomingDocs, ...prev.documents],
                     cards: [...plan.cards, ...prev.cards],
                   };

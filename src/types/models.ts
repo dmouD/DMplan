@@ -112,9 +112,14 @@ export type SpineThemeKey =
   | 'forest'
   | 'amber';
 
+export type ReaderFolderKind = 'volume' | 'category';
+
 export interface ReaderFolder {
   id: string;
   name: string;
+  kind?: ReaderFolderKind;
+  categoryId?: string | null;
+  author?: string;
   coverImageUri?: string;
   spineColor?: SpineThemeKey | string;
   createdAt: string;
@@ -125,6 +130,7 @@ export interface ReadingDocument {
   title: string;
   deckId: string;
   folderId?: string | null;
+  categoryId?: string | null;
   sourceFileName?: string;
   format?: BookFormat;
   author?: string;
@@ -195,6 +201,7 @@ export interface AppSettings {
   showKeyboardHints: boolean;
   vacationPostponeDays: number;
   hideTutorialInSidebar?: boolean;
+  sidebarCollapsed?: boolean;
   enable3DBookshelf?: boolean;
   autoCheckUpdates?: boolean;
   autoDownloadUpdates?: boolean;

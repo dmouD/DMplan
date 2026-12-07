@@ -7,11 +7,15 @@ import {
 } from '../types/models';
 import {
   base64ToUint8,
-  loadMediaBytes,
   normalizeMediaExtAndMime,
   storeMediaBlob,
   storeMediaBytes,
 } from './mediaStorage';
+import {
+  OpenedPdfSession,
+  openPdfSessionFromBlob,
+  openPdfSessionFromMediaUri,
+} from './pdfRangeLoader';
 
 export interface SpineThemePalette {
   key: SpineThemeKey;
@@ -1116,208 +1120,183 @@ export interface ParsePdfOptions {
   allowDetachBuffer?: boolean;
 }
 
-export async function parsePdfBytesToBook(
-  pdfBytes: Uint8Array,
+async function extractNormalizedBookFromPdfDoc(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  pdfDoc: any,
+  pdfByteSize: number,
   fileName: string,
-  options?: ParsePdfOptions
+  sourceMediaUri: string
 ): Promise<NormalizedBookSource> {
-  const pdfByteSize = pdfBytes.byteLength;
-  // 1. Store original PDF binary offline in userData/media/ for crisp canvas rendering (skip if already streamed!)
-  const sourceMediaUri = options?.existingMediaUri
-    ? options.existingMediaUri
-    : (await storeMediaBytes(pdfBytes, fileName, 'application/pdf')).uri;
   const fallbackTitle = stripBookExt(fileName) || '未命名 PDF 文档';
-
   let bookTitle = fallbackTitle;
   let bookAuthor: string | undefined;
   let coverImageUri: string | undefined;
-  let pageCount = 1;
+  const pageCount: number = pdfDoc.numPages || 1;
   const sectionBlocks: string[] = [];
 
+  // Metadata
   try {
-    const pdfjs = await getPdfJsModule();
-    // Transfer ownership directly when caller marks `allowDetachBuffer` so 500 MB PDFs aren't copied twice in RAM
-    const loadingTask = pdfjs.getDocument({
-      data: options?.allowDetachBuffer ? pdfBytes : pdfBytes.slice(),
-      useSystemFonts: true,
-    });
-    const pdfDoc = await loadingTask.promise;
-    pageCount = pdfDoc.numPages || 1;
-
-    // Metadata
-    try {
-      const meta = await pdfDoc.getMetadata();
-      const info = (meta?.info || {}) as Record<string, unknown>;
-      const rawTitle = typeof info.Title === 'string' ? info.Title.trim() : '';
-      const rawAuthor = typeof info.Author === 'string' ? info.Author.trim() : '';
-      if (rawTitle && rawTitle.length >= 2 && !/^untitled$/i.test(rawTitle)) {
-        bookTitle = rawTitle;
-      }
-      if (rawAuthor) {
-        bookAuthor = rawAuthor;
-      }
-    } catch {
-      // Ignore optional PDF Info metadata errors
+    const meta = await pdfDoc.getMetadata();
+    const info = (meta?.info || {}) as Record<string, unknown>;
+    const rawTitle = typeof info.Title === 'string' ? info.Title.trim() : '';
+    const rawAuthor = typeof info.Author === 'string' ? info.Author.trim() : '';
+    if (rawTitle && rawTitle.length >= 2 && !/^untitled$/i.test(rawTitle)) {
+      bookTitle = rawTitle;
     }
-
-    // First-page cover thumbnail
-    coverImageUri = await renderPdfFirstPageCover(pdfDoc, fileName);
-
-    // Outline bookmarks -> chapter start pages
-    interface OutlineChapter {
-      title: string;
-      startPage: number;
+    if (rawAuthor) {
+      bookAuthor = rawAuthor;
     }
-    const chapters: OutlineChapter[] = [];
-    try {
-      const outline = await pdfDoc.getOutline();
-      if (Array.isArray(outline) && outline.length > 0) {
-        // eslint-disable-next-line @typescript-eslint/no-explicit-any
-        const collectOutline = async (nodes: any[], depth: number) => {
-          for (const node of nodes) {
-            const title = String(node?.title || '').replace(/\s+/g, ' ').trim();
-            if (title) {
-              try {
-                let dest = node.dest;
-                if (typeof dest === 'string') {
-                  dest = await pdfDoc.getDestination(dest);
-                }
-                if (Array.isArray(dest) && dest[0]) {
-                  const pageIdx = await pdfDoc.getPageIndex(dest[0]);
-                  const pageNum = pageIdx + 1;
-                  if (pageNum >= 1 && pageNum <= pageCount) {
-                    chapters.push({ title, startPage: pageNum });
-                  }
-                }
-              } catch {
-                // Skip unresolvable bookmark destination
+  } catch {
+    // Ignore optional PDF Info metadata errors
+  }
+
+  // First-page cover thumbnail
+  coverImageUri = await renderPdfFirstPageCover(pdfDoc, fileName);
+
+  // Outline bookmarks -> chapter start pages
+  interface OutlineChapter {
+    title: string;
+    startPage: number;
+  }
+  const chapters: OutlineChapter[] = [];
+  try {
+    const outline = await pdfDoc.getOutline();
+    if (Array.isArray(outline) && outline.length > 0) {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const collectOutline = async (nodes: any[], depth: number) => {
+        for (const node of nodes) {
+          const title = String(node?.title || '').replace(/\s+/g, ' ').trim();
+          if (title) {
+            try {
+              let dest = node.dest;
+              if (typeof dest === 'string') {
+                dest = await pdfDoc.getDestination(dest);
               }
-            }
-            if (depth < 1 && Array.isArray(node?.items) && node.items.length > 0) {
-              await collectOutline(node.items, depth + 1);
+              if (Array.isArray(dest) && dest[0]) {
+                const pageIdx = await pdfDoc.getPageIndex(dest[0]);
+                const pageNum = pageIdx + 1;
+                if (pageNum >= 1 && pageNum <= pageCount) {
+                  chapters.push({ title, startPage: pageNum });
+                }
+              }
+            } catch {
+              // Skip unresolvable bookmark destination
             }
           }
-        };
-        await collectOutline(outline, 0);
-      }
-    } catch {
-      // Ignore outline extraction failures
+          if (depth < 1 && Array.isArray(node?.items) && node.items.length > 0) {
+            await collectOutline(node.items, depth + 1);
+          }
+        }
+      };
+      await collectOutline(outline, 0);
     }
+  } catch {
+    // Ignore outline extraction failures
+  }
 
-    // Sort & deduplicate chapter start ranges
-    chapters.sort((a, b) => a.startPage - b.startPage);
-    const uniqueChapters: OutlineChapter[] = [];
-    for (const ch of chapters) {
-      if (
-        uniqueChapters.length === 0 ||
-        uniqueChapters[uniqueChapters.length - 1].startPage !== ch.startPage
-      ) {
-        uniqueChapters.push(ch);
-      }
+  chapters.sort((a, b) => a.startPage - b.startPage);
+  const uniqueChapters: OutlineChapter[] = [];
+  for (const ch of chapters) {
+    if (
+      uniqueChapters.length === 0 ||
+      uniqueChapters[uniqueChapters.length - 1].startPage !== ch.startPage
+    ) {
+      uniqueChapters.push(ch);
     }
+  }
 
-    // If PDF has no bookmarks, build sensible page-range chapters
-    if (uniqueChapters.length === 0) {
-      const pagesPerSection = pageCount <= 16 ? 1 : pageCount <= 80 ? 5 : 10;
-      for (let start = 1; start <= pageCount; start += pagesPerSection) {
-        const end = Math.min(pageCount, start + pagesPerSection - 1);
-        uniqueChapters.push({
-          title:
-            start === end
-              ? `第 ${start} 页`
-              : `第 ${start}–${end} 页`,
-          startPage: start,
-        });
-      }
-    } else if (uniqueChapters[0].startPage > 1) {
-      uniqueChapters.unshift({
-        title: uniqueChapters[0].startPage === 2 ? '封面与扉页 (第 1 页)' : `前言与导读 (第 1–${uniqueChapters[0].startPage - 1} 页)`,
-        startPage: 1,
+  if (uniqueChapters.length === 0) {
+    const pagesPerSection = pageCount <= 16 ? 1 : pageCount <= 80 ? 5 : 10;
+    for (let start = 1; start <= pageCount; start += pagesPerSection) {
+      const end = Math.min(pageCount, start + pagesPerSection - 1);
+      uniqueChapters.push({
+        title: start === end ? `第 ${start} 页` : `第 ${start}–${end} 页`,
+        startPage: start,
       });
     }
+  } else if (uniqueChapters[0].startPage > 1) {
+    uniqueChapters.unshift({
+      title:
+        uniqueChapters[0].startPage === 2
+          ? '封面与扉页 (第 1 页)'
+          : `前言与导读 (第 1–${uniqueChapters[0].startPage - 1} 页)`,
+      startPage: 1,
+    });
+  }
 
-    // Adaptive reflow text pre-extraction so 150 MB – 500 MB high-DPI textbooks import in 1–3 seconds
-    const pageBudget =
-      pdfByteSize > 150 * 1024 * 1024
-        ? 60
-        : pdfByteSize > 50 * 1024 * 1024
-        ? 120
-        : 300;
-    const timeBudgetMs =
-      pdfByteSize > 150 * 1024 * 1024
-        ? 2500
-        : pdfByteSize > 50 * 1024 * 1024
-        ? 3500
-        : 8000;
-    const maxExtractPages = Math.min(pageCount, pageBudget);
-    const extractDeadline = performance.now() + timeBudgetMs;
-    const pageTextMap = new Map<number, string>();
-    let lastScannedPage = 0;
-    for (let p = 1; p <= maxExtractPages; p++) {
-      if (p > 8 && performance.now() > extractDeadline) {
-        break;
-      }
-      try {
-        const page = await pdfDoc.getPage(p);
-        const textContent = await page.getTextContent();
-        const pageMd = reconstructPdfPageMarkdown(
-          (textContent.items || []) as Array<{
-            str?: string;
-            transform?: number[];
-            height?: number;
-            hasEOL?: boolean;
-          }>
-        );
-        if (pageMd.trim()) {
-          pageTextMap.set(p, pageMd.trim());
-        }
-      } catch {
-        // Ignore single-page text extraction errors
-      }
-      lastScannedPage = p;
-      // Pure scanned-image PDF detection: if the first 12 pages have zero text stream items, stop scanning empty pages
-      if (p === 12 && pageTextMap.size === 0 && pdfByteSize > 25 * 1024 * 1024) {
-        break;
-      }
+  // Adaptive reflow text pre-extraction: for >20 MB textbooks, keep import near-instant (<1.2s)
+  // while Canvas Reader renders 100% of pages on demand via range transport!
+  const pageBudget =
+    pdfByteSize > 50 * 1024 * 1024
+      ? 24
+      : pdfByteSize > 15 * 1024 * 1024
+      ? 60
+      : 300;
+  const timeBudgetMs =
+    pdfByteSize > 50 * 1024 * 1024
+      ? 900
+      : pdfByteSize > 15 * 1024 * 1024
+      ? 1800
+      : 6000;
+  const maxExtractPages = Math.min(pageCount, pageBudget);
+  const extractDeadline = performance.now() + timeBudgetMs;
+  const pageTextMap = new Map<number, string>();
+  let lastScannedPage = 0;
+  for (let p = 1; p <= maxExtractPages; p++) {
+    if (p > 6 && performance.now() > extractDeadline) {
+      break;
     }
-
-    for (let i = 0; i < uniqueChapters.length; i++) {
-      const startPage = uniqueChapters[i].startPage;
-      const endPage =
-        i + 1 < uniqueChapters.length
-          ? Math.max(startPage, uniqueChapters[i + 1].startPage - 1)
-          : pageCount;
-      const pageChunks: string[] = [];
-      for (let p = startPage; p <= Math.min(endPage, lastScannedPage); p++) {
-        const txt = pageTextMap.get(p);
-        if (txt) {
-          pageChunks.push(
-            endPage > startPage ? `**[第 ${p} 页]**\n\n${txt}` : txt
-          );
-        }
-      }
-      const body =
-        pageChunks.length > 0
-          ? pageChunks.join('\n\n')
-          : startPage > lastScannedPage
-          ? `> 本节位于第 ${startPage}–${endPage} 页，请在上方「原版页面画布」视图中直接翻阅高清原页并在右侧记录随章笔记。`
-          : `> 当前页段（第 ${startPage}${endPage > startPage ? `–${endPage}` : ''} 页）主要为扫描图像或矢量版式，已默认启用高清「原版页面画布」呈现，可在右侧笔记栏随时记录推导与截图。`;
-
-      sectionBlocks.push(
-        `## ${uniqueChapters[i].title}\n\n<!-- dmplan-pdf-page: ${startPage} -->\n\n${body}`
+    try {
+      const page = await pdfDoc.getPage(p);
+      const textContent = await page.getTextContent();
+      const pageMd = reconstructPdfPageMarkdown(
+        (textContent.items || []) as Array<{
+          str?: string;
+          transform?: number[];
+          height?: number;
+          hasEOL?: boolean;
+        }>
       );
+      if (pageMd.trim()) {
+        pageTextMap.set(p, pageMd.trim());
+      }
+    } catch {
+      // Ignore single-page text extraction errors
     }
+    lastScannedPage = p;
+    if (p === 8 && pageTextMap.size === 0 && pdfByteSize > 10 * 1024 * 1024) {
+      break;
+    }
+  }
 
-    await loadingTask.destroy();
-  } catch {
-    // Graceful fallback when minimal/custom PDF lacks text streams: still preserve full PDF file for canvas viewer!
+  for (let i = 0; i < uniqueChapters.length; i++) {
+    const startPage = uniqueChapters[i].startPage;
+    const endPage =
+      i + 1 < uniqueChapters.length
+        ? Math.max(startPage, uniqueChapters[i + 1].startPage - 1)
+        : pageCount;
+    const pageChunks: string[] = [];
+    for (let p = startPage; p <= Math.min(endPage, lastScannedPage); p++) {
+      const txt = pageTextMap.get(p);
+      if (txt) {
+        pageChunks.push(
+          endPage > startPage ? `**[第 ${p} 页]**\n\n${txt}` : txt
+        );
+      }
+    }
+    const body =
+      pageChunks.length > 0
+        ? pageChunks.join('\n\n')
+        : startPage > lastScannedPage
+        ? `> 本节位于第 ${startPage}–${endPage} 页，请在上方「原版页面画布」视图中直接翻阅高清原页并在右侧记录随章笔记。`
+        : `> 当前页段（第 ${startPage}${endPage > startPage ? `–${endPage}` : ''} 页）主要为扫描图像或矢量版式，已默认启用高清「原版页面画布」呈现，可在右侧笔记栏随时记录推导与截图。`;
+
     sectionBlocks.push(
-      `## 全文原版阅览\n\n<!-- dmplan-pdf-page: 1 -->\n\n> 已离线载入 PDF 文档《${bookTitle}》，可在「原版页面画布」视图中浏览页面并在右侧吸顶笔记栏记录精读笔记。`
+      `## ${uniqueChapters[i].title}\n\n<!-- dmplan-pdf-page: ${startPage} -->\n\n${body}`
     );
   }
 
   const fullMarkdown = [`# ${bookTitle}`, ...sectionBlocks].join('\n\n');
-
   return {
     fileName,
     format: 'pdf',
@@ -1328,6 +1307,87 @@ export async function parsePdfBytesToBook(
     pageCount,
     markdown: fullMarkdown,
   };
+}
+
+function buildFallbackPdfBookSource(
+  fileName: string,
+  sourceMediaUri: string
+): NormalizedBookSource {
+  const bookTitle = stripBookExt(fileName) || '未命名 PDF 文档';
+  const section = `## 全文原版阅览\n\n<!-- dmplan-pdf-page: 1 -->\n\n> 已离线载入 PDF 文档《${bookTitle}》，可在「原版页面画布」视图中浏览页面并在右侧吸顶笔记栏记录精读笔记。`;
+  return {
+    fileName,
+    format: 'pdf',
+    title: bookTitle,
+    sourceMediaUri,
+    pageCount: 1,
+    markdown: `# ${bookTitle}\n\n${section}`,
+  };
+}
+
+async function parsePdfSessionToBook(
+  sessionPromise: Promise<OpenedPdfSession | null>,
+  fileName: string,
+  sourceMediaUri: string
+): Promise<NormalizedBookSource> {
+  let session: OpenedPdfSession | null = null;
+  try {
+    session = await sessionPromise;
+    if (!session) {
+      return buildFallbackPdfBookSource(fileName, sourceMediaUri);
+    }
+    const result = await extractNormalizedBookFromPdfDoc(
+      session.pdfDoc,
+      session.byteSize,
+      fileName,
+      sourceMediaUri
+    );
+    return result;
+  } catch {
+    return buildFallbackPdfBookSource(fileName, sourceMediaUri);
+  } finally {
+    if (session) {
+      await session.destroy();
+    }
+  }
+}
+
+export async function parsePdfBytesToBook(
+  pdfBytes: Uint8Array,
+  fileName: string,
+  options?: ParsePdfOptions
+): Promise<NormalizedBookSource> {
+  const pdfByteSize = pdfBytes.byteLength;
+  const sourceMediaUri = options?.existingMediaUri
+    ? options.existingMediaUri
+    : (await storeMediaBytes(pdfBytes, fileName, 'application/pdf')).uri;
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let loadingTask: any = null;
+  try {
+    const pdfjs = await getPdfJsModule();
+    loadingTask = pdfjs.getDocument({
+      data: options?.allowDetachBuffer ? pdfBytes : pdfBytes.slice(),
+      useSystemFonts: true,
+    });
+    const pdfDoc = await loadingTask.promise;
+    return await extractNormalizedBookFromPdfDoc(
+      pdfDoc,
+      pdfByteSize,
+      fileName,
+      sourceMediaUri
+    );
+  } catch {
+    return buildFallbackPdfBookSource(fileName, sourceMediaUri);
+  } finally {
+    if (loadingTask) {
+      try {
+        await loadingTask.destroy();
+      } catch {
+        // Ignore destroy errors
+      }
+    }
+  }
 }
 
 // ============================================================================
@@ -1346,14 +1406,12 @@ export async function parseImportedDesktopFileToBook(
   }
   if (format === 'pdf') {
     if (file.mediaUri && !file.dataBase64) {
-      const streamedBytes = await loadMediaBytes(file.mediaUri);
-      if (!streamedBytes || streamedBytes.length === 0) {
-        throw new Error(`读取已导入的 PDF 文件失败：${file.name}`);
-      }
-      return parsePdfBytesToBook(streamedBytes, file.name, {
-        existingMediaUri: file.mediaUri,
-        allowDetachBuffer: true,
-      });
+      // Stream via 256 KB on-demand PDFDataRangeTransport — never loads 100–500 MB into JS RAM!
+      return parsePdfSessionToBook(
+        openPdfSessionFromMediaUri(file.mediaUri),
+        file.name,
+        file.mediaUri
+      );
     }
     const bytes = file.dataBase64
       ? base64ToUint8(file.dataBase64)
@@ -1415,11 +1473,11 @@ export async function parseBrowserFileToBook(
   }
   if (format === 'pdf') {
     const saved = await storeMediaBlob(file, file.name);
-    const bytes = await readBlobAsUint8(file);
-    return parsePdfBytesToBook(bytes, file.name, {
-      existingMediaUri: saved.uri,
-      allowDetachBuffer: true,
-    });
+    return parsePdfSessionToBook(
+      openPdfSessionFromBlob(file),
+      file.name,
+      saved.uri
+    );
   }
   let rawText = await readBlobAsText(file);
   if (companionImageMap && companionImageMap.size > 0) {

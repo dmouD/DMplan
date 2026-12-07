@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  BookOpen,
   BookPlus,
   Check,
   FileUp,
   FolderPlus,
+  Library,
   Loader2,
   Sparkles,
   Trash2,
@@ -20,7 +22,7 @@ import {
 import { ImportSourceItem, PlannedBatchImportResult, planHierarchicalImport } from '../core/importer';
 import { normalizeMediaExtAndMime, storeMediaBlob } from '../core/mediaStorage';
 import { getDesktopAPI, hasDesktopAPI } from '../core/storage';
-import { DMplanDatabase, ReaderFolder } from '../types/models';
+import { DMplanDatabase, ReaderFolder, ReaderFolderKind } from '../types/models';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -44,12 +46,18 @@ interface BookImportModalProps {
   onOpenChange: (open: boolean) => void;
   db: DMplanDatabase;
   defaultFolderId?: string | null;
+  defaultCategoryId?: string | null;
   initialDroppedFiles?: File[];
   onClearDroppedFiles?: () => void;
-  onCreateFolder?: (name: string) => string | void;
+  onCreateFolder?: (
+    name: string,
+    kind?: ReaderFolderKind,
+    categoryId?: string | null
+  ) => string | void;
   onCommitBookshelfImport: (
     plan: PlannedBatchImportResult,
-    targetFolderId: string | null
+    targetFolderId: string | null,
+    targetCategoryId?: string | null
   ) => void;
 }
 
@@ -58,6 +66,7 @@ export const BookImportModal: React.FC<BookImportModalProps> = ({
   onOpenChange,
   db,
   defaultFolderId = null,
+  defaultCategoryId = null,
   initialDroppedFiles,
   onClearDroppedFiles,
   onCreateFolder,
@@ -66,22 +75,32 @@ export const BookImportModal: React.FC<BookImportModalProps> = ({
   const [books, setBooks] = useState<NormalizedBookSource[]>([]);
   const [parsing, setParsing] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [targetFolderId, setTargetFolderId] = useState<string>(defaultFolderId || '__unfiled__');
-  const [creatingNewFolder, setCreatingNewFolder] = useState(false);
-  const [newFolderDraft, setNewFolderDraft] = useState('');
+  const [targetVolumeId, setTargetVolumeId] = useState<string>(defaultFolderId || '__standalone__');
+  const [targetCategoryId, setTargetCategoryId] = useState<string>(
+    defaultCategoryId || '__uncategorized__'
+  );
+  const [creatingNewVolume, setCreatingNewVolume] = useState(false);
+  const [newVolumeDraft, setNewVolumeDraft] = useState('');
+  const [creatingNewCategory, setCreatingNewCategory] = useState(false);
+  const [newCategoryDraft, setNewCategoryDraft] = useState('');
   const [generatePassageCards, setGeneratePassageCards] = useState(false);
   const [generateConceptCards, setGenerateConceptCards] = useState(false);
   const [dragActive, setDragActive] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const folders: ReaderFolder[] = db.readerFolders || [];
+  const categoryFolders = folders.filter((f) => f.kind === 'category');
+  const volumeFolders = folders.filter((f) => f.kind !== 'category');
 
   useEffect(() => {
     if (open) {
-      setTargetFolderId(defaultFolderId || '__unfiled__');
+      setTargetVolumeId(defaultFolderId || '__standalone__');
+      setTargetCategoryId(defaultCategoryId || '__uncategorized__');
+      setCreatingNewVolume(false);
+      setCreatingNewCategory(false);
       setErrorMsg(null);
     }
-  }, [open, defaultFolderId]);
+  }, [open, defaultFolderId, defaultCategoryId]);
 
   const ingestBrowserFileList = useCallback(async (rawFiles: File[]) => {
     if (rawFiles.length === 0) return;
@@ -171,21 +190,37 @@ export const BookImportModal: React.FC<BookImportModalProps> = ({
     }
   };
 
-  const handleCreateQuickFolder = () => {
-    const trimmed = newFolderDraft.trim();
+  const handleCreateQuickCategory = () => {
+    const trimmed = newCategoryDraft.trim();
     if (!trimmed || !onCreateFolder) return;
-    const id = onCreateFolder(trimmed);
+    const id = onCreateFolder(trimmed, 'category', null);
     if (typeof id === 'string' && id) {
-      setTargetFolderId(id);
+      setTargetCategoryId(id);
     }
-    setNewFolderDraft('');
-    setCreatingNewFolder(false);
+    setNewCategoryDraft('');
+    setCreatingNewCategory(false);
+  };
+
+  const handleCreateQuickVolume = () => {
+    const trimmed = newVolumeDraft.trim();
+    if (!trimmed || !onCreateFolder) return;
+    const resolvedCat =
+      targetCategoryId === '__uncategorized__' ? null : targetCategoryId;
+    const id = onCreateFolder(trimmed, 'volume', resolvedCat);
+    if (typeof id === 'string' && id) {
+      setTargetVolumeId(id);
+    }
+    setNewVolumeDraft('');
+    setCreatingNewVolume(false);
   };
 
   const handleConfirmImport = () => {
     if (books.length === 0) return;
-    const resolvedFolderId =
-      targetFolderId === '__unfiled__' ? null : targetFolderId;
+    const resolvedVolumeId =
+      targetVolumeId === '__standalone__' ? null : targetVolumeId;
+    const resolvedCategoryId =
+      targetCategoryId === '__uncategorized__' ? null : targetCategoryId;
+    const shouldCreateReviewDecks = generatePassageCards || generateConceptCards;
 
     const items: ImportSourceItem[] = books.map((b) => ({
       fileName: b.fileName,
@@ -199,7 +234,8 @@ export const BookImportModal: React.FC<BookImportModalProps> = ({
         sourceMediaUri: b.sourceMediaUri,
         pageCount: b.pageCount,
         preferredPdfMode: b.format === 'pdf' ? 'canvas' : undefined,
-        folderId: resolvedFolderId,
+        folderId: resolvedVolumeId,
+        categoryId: resolvedCategoryId,
       },
     }));
 
@@ -207,13 +243,14 @@ export const BookImportModal: React.FC<BookImportModalProps> = ({
       items,
       existingDecks: db.decks,
       mountParentId: null,
-      hierarchical: generatePassageCards || generateConceptCards,
+      hierarchical: shouldCreateReviewDecks,
       generatePassageCards,
       generateConceptCards,
+      createReviewDecks: shouldCreateReviewDecks,
       now: new Date(),
     });
 
-    onCommitBookshelfImport(plan, resolvedFolderId);
+    onCommitBookshelfImport(plan, resolvedVolumeId, resolvedCategoryId);
     setBooks([]);
     onOpenChange(false);
   };
@@ -402,81 +439,157 @@ export const BookImportModal: React.FC<BookImportModalProps> = ({
           </div>
         )}
 
-        {/* Target Folder & Optional Card Generation Settings */}
-        <div className="grid gap-3.5 rounded-xl border bg-card p-3.5 sm:grid-cols-2">
-          <Field className="gap-1.5">
-            <div className="flex items-center justify-between">
-              <FieldLabel htmlFor="book-import-folder">归入书架分类文件夹</FieldLabel>
-              {onCreateFolder && (
-                <button
-                  type="button"
-                  onClick={() => setCreatingNewFolder((v) => !v)}
-                  className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-primary hover:underline"
-                >
-                  <FolderPlus className="size-3" />
-                  <span>新建分类</span>
-                </button>
-              )}
-            </div>
-
-            {creatingNewFolder ? (
-              <div className="flex items-center gap-1.5">
-                <Input
-                  value={newFolderDraft}
-                  onChange={(e) => setNewFolderDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      e.preventDefault();
-                      handleCreateQuickFolder();
-                    }
-                  }}
-                  placeholder="输入文件夹名，如：经典名著 / 深度学习"
-                  className="h-8 text-xs"
-                />
-                <Button type="button" size="xs" onClick={handleCreateQuickFolder}>
-                  确定
-                </Button>
+        {/* Target Category Folder, Multi-Chapter Book Volume & Optional Card Generation Settings */}
+        <div className="flex flex-col gap-3 rounded-xl border bg-card p-3.5">
+          <div className="grid gap-3 sm:grid-cols-2">
+            {/* 1. Top-level Category Folder (收纳文件夹) */}
+            <Field className="gap-1.5">
+              <div className="flex items-center justify-between">
+                <FieldLabel htmlFor="book-import-category">
+                  归入收纳文件夹（分类收纳书籍）
+                </FieldLabel>
+                {onCreateFolder && (
+                  <button
+                    type="button"
+                    data-testid="book-import-new-category-toggle"
+                    onClick={() => setCreatingNewCategory((v) => !v)}
+                    className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-primary hover:underline"
+                  >
+                    <FolderPlus className="size-3" />
+                    <span>新建文件夹</span>
+                  </button>
+                )}
               </div>
-            ) : (
-              <NativeSelect
-                id="book-import-folder"
-                data-testid="book-import-folder-select"
-                className="select-field"
-                value={targetFolderId}
-                onChange={(e) => setTargetFolderId(e.target.value)}
-              >
-                <NativeSelectOption value="__unfiled__">
-                  未归档书籍（直接陈列于主书架）
-                </NativeSelectOption>
-                {folders.map((f) => (
-                  <NativeSelectOption key={f.id} value={f.id}>
-                    📁 {f.name}
-                  </NativeSelectOption>
-                ))}
-              </NativeSelect>
-            )}
-          </Field>
 
-          <div className="flex flex-col justify-center gap-2">
-            <span className="text-xs font-semibold text-muted-foreground">
-              间隔重复闪卡联动（可选，默认仅入驻书架）
+              {creatingNewCategory ? (
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    value={newCategoryDraft}
+                    onChange={(e) => setNewCategoryDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleCreateQuickCategory();
+                      } else if (e.key === 'Escape') {
+                        setCreatingNewCategory(false);
+                      }
+                    }}
+                    placeholder="如：考研408 / AI与深度学习"
+                    className="h-8 text-xs"
+                  />
+                  <Button type="button" size="xs" onClick={handleCreateQuickCategory}>
+                    新建
+                  </Button>
+                </div>
+              ) : (
+                <NativeSelect
+                  id="book-import-category"
+                  data-testid="book-import-category-select"
+                  className="select-field"
+                  value={targetCategoryId}
+                  onChange={(e) => setTargetCategoryId(e.target.value)}
+                >
+                  <NativeSelectOption value="__uncategorized__">
+                    未分类（陈列于全部藏书）
+                  </NativeSelectOption>
+                  {categoryFolders.map((f) => (
+                    <NativeSelectOption key={f.id} value={f.id}>
+                      📁 {f.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              )}
+            </Field>
+
+            {/* 2. Multi-chapter Book Volume (书卷) */}
+            <Field className="gap-1.5">
+              <div className="flex items-center justify-between">
+                <FieldLabel htmlFor="book-import-folder">
+                  合并至多章书卷（可选）
+                </FieldLabel>
+                {onCreateFolder && (
+                  <button
+                    type="button"
+                    data-testid="book-import-new-volume-toggle"
+                    onClick={() => setCreatingNewVolume((v) => !v)}
+                    className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-primary hover:underline"
+                  >
+                    <Library className="size-3" />
+                    <span>新建书卷</span>
+                  </button>
+                )}
+              </div>
+
+              {creatingNewVolume ? (
+                <div className="flex items-center gap-1.5">
+                  <Input
+                    data-testid="book-import-new-volume-input"
+                    value={newVolumeDraft}
+                    onChange={(e) => setNewVolumeDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        handleCreateQuickVolume();
+                      } else if (e.key === 'Escape') {
+                        setCreatingNewVolume(false);
+                      }
+                    }}
+                    placeholder="输入新书卷名，如：数据结构"
+                    className="h-8 text-xs"
+                  />
+                  <Button
+                    type="button"
+                    size="xs"
+                    data-testid="book-import-new-volume-confirm"
+                    onClick={handleCreateQuickVolume}
+                  >
+                    新建
+                  </Button>
+                </div>
+              ) : (
+                <NativeSelect
+                  id="book-import-folder"
+                  data-testid="book-import-folder-select"
+                  className="select-field"
+                  value={targetVolumeId}
+                  onChange={(e) => setTargetVolumeId(e.target.value)}
+                >
+                  <NativeSelectOption value="__standalone__">
+                    📕 作为独立单本藏书（推荐 PDF / EPUB）
+                  </NativeSelectOption>
+                  {volumeFolders.map((f) => (
+                    <NativeSelectOption key={f.id} value={f.id}>
+                      📘 书卷：《{f.name}》
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              )}
+            </Field>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5">
+            <span className="flex items-center gap-1 text-xs font-semibold text-muted-foreground">
+              <BookOpen className="size-3.5 text-primary" />
+              <span>复习牌组联动（默认不生成复习牌组，纯阅读书籍不会混入今日复习）：</span>
             </span>
-            <Label className="cursor-pointer text-xs font-normal">
-              <Checkbox
-                data-testid="book-import-gen-passage"
-                checked={generatePassageCards}
-                onCheckedChange={(c) => setGeneratePassageCards(c === true)}
-              />
-              <span>同步为章节生成「长文精读复习卡」</span>
-            </Label>
-            <Label className="cursor-pointer text-xs font-normal">
-              <Checkbox
-                data-testid="book-import-gen-concepts"
-                checked={generateConceptCards}
-                onCheckedChange={(c) => setGenerateConceptCards(c === true)}
-              />
-              <span>自动识别定义句生成「概念挖空闪卡」</span>
-            </Label>
+            <div className="flex flex-wrap items-center gap-4">
+              <Label className="cursor-pointer text-xs font-normal">
+                <Checkbox
+                  data-testid="book-import-gen-passage"
+                  checked={generatePassageCards}
+                  onCheckedChange={(c) => setGeneratePassageCards(c === true)}
+                />
+                <span>生成「长文精读复习卡」</span>
+              </Label>
+              <Label className="cursor-pointer text-xs font-normal">
+                <Checkbox
+                  data-testid="book-import-gen-concepts"
+                  checked={generateConceptCards}
+                  onCheckedChange={(c) => setGenerateConceptCards(c === true)}
+                />
+                <span>识别定义句生成「概念闪卡」</span>
+              </Label>
+            </div>
           </div>
         </div>
 

@@ -20,6 +20,7 @@ import { parseMarkdownToStudyPack, planHierarchicalImport } from '../src/core/im
 import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
 import { createInitialFSRSState, toLocalDateKey } from '../src/core/fsrs';
 import { sortTasksByPriority } from '../src/components/TaskPriority';
+import { storeMediaBlob } from '../src/core/mediaStorage';
 import { strToU8, zipSync } from 'fflate';
 import type { DMplanDesktopAPI, StudyCard } from '../src/types/models';
 
@@ -3891,5 +3892,296 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(
       JSON.parse(window.localStorage.getItem('dmplan_database_v1')!).settings.enable3DBookshelf
     ).toBe(false);
+  });
+
+  it('supports collapsible 64px sidebar rail, 3D bookshelf category folders + right-click book menu + chapter volume editor, and PDF mouse swipe page-turn + frosted Focus Mode', async () => {
+    const flushEffects = async () =>
+      act(async () => {
+        await new Promise((r) => setTimeout(r, 40));
+      });
+    const nowIso = new Date().toISOString();
+    const seedDb = createEmptyDatabase();
+    seedDb.settings.enable3DBookshelf = true;
+
+    // Seed 1 multi-chapter book volume ("操作系统") + 1 multi-page PDF standalone book
+    const pdfSaved = await storeMediaBlob(
+      new Blob(['%PDF-1.7\n1 0 obj<<>>endobj\n%%EOF'], { type: 'application/pdf' }),
+      'cpp-primer.pdf'
+    );
+    seedDb.readerFolders = [
+      { id: 'rf_os', name: '操作系统', kind: 'volume', createdAt: nowIso },
+      { id: 'rf_net', name: '计算机网络', kind: 'volume', createdAt: nowIso },
+    ];
+    seedDb.documents = [
+      {
+        id: 'doc_os_1',
+        title: '第1章 进程管理',
+        deckId: '',
+        folderId: 'rf_os',
+        format: 'md',
+        markdown: '# 第1章 进程管理\n\n## 1.1 进程控制块\n\nPCB 是进程存在的唯一标志。',
+        sections: [
+          {
+            id: 'sec_os_1',
+            heading: '1.1 进程控制块',
+            level: 2,
+            content: 'PCB 是进程存在的唯一标志。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_os_1',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'doc_cpp_pdf',
+        title: 'C++ Primer Plus 第6版',
+        deckId: '',
+        folderId: null,
+        format: 'pdf',
+        sourceMediaUri: pdfSaved.uri,
+        pageCount: 5,
+        lastPdfPage: 1,
+        preferredPdfMode: 'canvas',
+        markdown: '# C++ Primer Plus 第6版\n\n## 第 1–5 页\n\n<!-- dmplan-pdf-page: 1 -->\n\n正文',
+        sections: [
+          {
+            id: 'sec_cpp_1',
+            heading: '第 1–5 页',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 1 -->\n\n正文',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_cpp_1',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+    window.localStorage.setItem('dmplan_database_v1', JSON.stringify(seedDb));
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushEffects();
+
+    // 1. Collapsible Left Sidebar (256px <-> 64px icon rail) + persistence
+    const sidebar = container.querySelector<HTMLElement>('[data-testid="app-sidebar"]')!;
+    expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sidebar-collapse-btn"]')!.click();
+    });
+    expect(sidebar.getAttribute('data-collapsed')).toBe('true');
+    // Expand back via Ctrl+B shortcut
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, bubbles: true })
+      );
+    });
+    expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+
+    // 2. Navigate to 3D Bookshelf -> verify "+ 新建文件夹" creates a top-bar Category Folder (NOT a fake 3D book!)
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
+    });
+    await flushEffects();
+
+    const gallery = container.querySelector<HTMLElement>('[data-testid="bookshelf-3d-gallery"]')!;
+    expect(gallery).toBeTruthy();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-create-category-btn"]')!.click();
+    });
+    const catInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="shelf-3d-new-category-input"]'
+    )!;
+    const nativeInputSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'value'
+    )!.set!;
+    await act(async () => {
+      nativeInputSetter.call(catInput, '编程与系统');
+      catInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-new-category-confirm"]')!.click();
+    });
+    // Switch back to "全部藏书" to see all books
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-filter-all"]')!.click();
+    });
+
+    // 3. Right-click center 3D book -> blocks native browser menu & opens spring-animated DMplan context menu!
+    const centerCover = container.querySelector<HTMLElement>('[data-testid="shelf-3d-center-cover"]')!;
+    const ctxEv = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 320,
+      clientY: 260,
+    });
+    await act(async () => {
+      centerCover.dispatchEvent(ctxEv);
+    });
+    expect(ctxEv.defaultPrevented).toBe(true);
+    const ctxMenu = container.querySelector<HTMLElement>(
+      '[data-testid="shelf-3d-book-context-menu"]'
+    )!;
+    expect(ctxMenu).toBeTruthy();
+
+    // Click "编辑书籍信息..." in right-click menu -> rename book volume & save
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-ctx-edit-btn"]')!.click();
+    });
+    const editBookDialog = document.body.querySelector<HTMLElement>(
+      '[data-testid="shelf-book-edit-dialog"]'
+    )!;
+    expect(editBookDialog).toBeTruthy();
+    const bookTitleInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="shelf-book-edit-title-input"]'
+    )!;
+    await act(async () => {
+      nativeInputSetter.call(bookTitleInput, '操作系统精讲');
+      bookTitleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="shelf-book-edit-save-btn"]')!
+        .click();
+    });
+    expect(
+      container.querySelector('[data-testid="shelf-3d-center-cover"]')!.textContent
+    ).toContain('操作系统精讲');
+
+    // 4. Open "操作系统精讲" -> enter Chapter Detail -> click "编辑章节" -> move chapter to "计算机网络" volume!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-open-spread-btn"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="shelf-toc-chapter-doc_os_1"]')!.click();
+    });
+    expect(gallery.getAttribute('data-view-stage')).toBe('chapter-detail');
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-edit-chapter-btn"]')!.click();
+    });
+    const chDialog = document.body.querySelector<HTMLElement>(
+      '[data-testid="shelf-chapter-edit-dialog"]'
+    )!;
+    expect(chDialog).toBeTruthy();
+    const volSelect = document.body.querySelector<HTMLSelectElement>(
+      '[data-testid="shelf-chapter-edit-volume-select"]'
+    )!;
+    await act(async () => {
+      volSelect.value = 'rf_net';
+      volSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="shelf-chapter-edit-save-btn"]')!
+        .click();
+    });
+    // Back button inside Chapter Detail now reflects new parent book volume "计算机网络"!
+    expect(
+      container.querySelector('[data-testid="shelf-detail-back-toc-inline-btn"]')!.textContent
+    ).toContain('计算机网络');
+
+    // Close spread back to Level 1 shelf, focus PDF book "C++ Primer Plus 第6版", and enter PDF Reader!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-close-spread-btn"]')!.click();
+    });
+    const cppSpine = container.querySelector<HTMLButtonElement>(
+      '[data-testid="shelf-3d-spine-doc_cpp_pdf"]'
+    );
+    if (cppSpine) {
+      await act(async () => {
+        cppSpine.click();
+      });
+    }
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-open-spread-btn"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-enter-reader-btn"]')!.click();
+    });
+    for (let attempt = 0; attempt < 30; attempt++) {
+      if (container.querySelector('[data-testid="pdf-jsdom-stage"]')) break;
+      await flushEffects();
+    }
+
+    // 5. PDF Mouse Left/Right Swipe Page-Turning & Frosted-Glass Centered Focus Mode!
+    const pdfReader = container.querySelector<HTMLElement>('[data-testid="pdf-canvas-reader"]')!;
+    expect(pdfReader).toBeTruthy();
+    expect(pdfReader.getAttribute('data-current-page')).toBe('1');
+
+    const pdfNormalStage = container.querySelector<HTMLElement>('[data-testid="pdf-normal-stage"]')!;
+    // Swipe Left (-110px) -> flips from Page 1 to Page 2!
+    await act(async () => {
+      pdfNormalStage.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 420, clientY: 240 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 310, clientY: 242 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 310, clientY: 242 })
+      );
+    });
+    expect(pdfReader.getAttribute('data-current-page')).toBe('2');
+
+    // Swipe Right (+110px) -> flips back from Page 2 to Page 1!
+    await act(async () => {
+      pdfNormalStage.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 300, clientY: 240 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 410, clientY: 240 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 410, clientY: 240 })
+      );
+    });
+    expect(pdfReader.getAttribute('data-current-page')).toBe('1');
+
+    // Enter Frosted-Glass Centered Focus Mode -> swipe page inside Focus Mode -> toggle Quick Note drawer -> click blurred backdrop to exit!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="pdf-enter-focus-btn"]')!.click();
+    });
+    expect(pdfReader.getAttribute('data-focus-mode')).toBe('true');
+    const focusOverlay = document.body.querySelector<HTMLElement>(
+      '[data-testid="pdf-focus-mode-overlay"]'
+    )!;
+    expect(focusOverlay).toBeTruthy();
+
+    const focusStage = document.body.querySelector<HTMLElement>('[data-testid="pdf-focus-stage"]')!;
+    await act(async () => {
+      focusStage.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 500, clientY: 300 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 380, clientY: 302 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 380, clientY: 302 })
+      );
+    });
+    expect(pdfReader.getAttribute('data-current-page')).toBe('2');
+
+    // Open translucent Focus Quick-Note Drawer
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="pdf-focus-note-toggle-btn"]')!
+        .click();
+    });
+    expect(
+      document.body.querySelector('[data-testid="pdf-focus-note-drawer"]')
+    ).toBeTruthy();
+
+    // Click outside blurred backdrop -> exits Focus Mode smoothly!
+    await act(async () => {
+      focusOverlay.click();
+    });
+    expect(pdfReader.getAttribute('data-focus-mode')).toBe('false');
+    expect(document.body.querySelector('[data-testid="pdf-focus-mode-overlay"]')).toBeNull();
   });
 });

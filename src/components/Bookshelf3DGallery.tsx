@@ -4,14 +4,18 @@ import {
   ArrowRight,
   BookOpen,
   BookPlus,
+  Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Circle,
+  Folder,
   FolderPlus,
   ImagePlus,
   LayoutList,
+  Library,
   Palette,
+  Pencil,
   Play,
   Search,
   Sparkles,
@@ -36,11 +40,21 @@ import {
   BookFormat,
   DMplanDatabase,
   ReaderFolder,
+  ReaderFolderKind,
   ReadingDocument,
   StudySessionMode,
 } from '../types/models';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Field, FieldLabel } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
 import { Progress } from '@/components/ui/progress';
@@ -106,7 +120,9 @@ export interface ShelfVolume {
   volumeId: string;
   kind: 'folder' | 'standalone';
   folderId: string | null;
+  categoryId: string | null;
   title: string;
+  author?: string;
   subtitle: string;
   chapters: ReadingDocument[];
   primaryFormat: BookFormat;
@@ -124,18 +140,27 @@ interface Bookshelf3DGalleryProps {
   selectedDocId: string;
   getDocFolderId: (doc: ReadingDocument) => string | null;
   onSelectAndOpenBook: (docId: string, sectionId?: string) => void;
-  onOpenBookImportModal: (defaultFolderId?: string | null, droppedFiles?: File[]) => void;
+  onOpenBookImportModal: (
+    defaultFolderId?: string | null,
+    droppedFiles?: File[],
+    defaultCategoryId?: string | null
+  ) => void;
   onSwitchToClassicShelf: () => void;
-  onCreateFolder?: (name: string) => string | void;
+  onCreateFolder?: (
+    name: string,
+    kind?: ReaderFolderKind,
+    categoryId?: string | null
+  ) => string | void;
+  onRenameFolder?: (folderId: string, nextName: string) => void;
   onUpdateFolderMeta?: (
     folderId: string,
-    patch: Partial<Pick<ReaderFolder, 'coverImageUri' | 'spineColor'>>
+    patch: Partial<ReaderFolder>
   ) => void;
   onDeleteFolder?: (folderId: string) => void;
   onMoveDocumentToFolder?: (docId: string, folderId: string | null) => void;
   onUpdateDocumentMeta?: (
     docId: string,
-    patch: Partial<Pick<ReadingDocument, 'coverImageUri' | 'spineColor' | 'author'>>
+    patch: Partial<ReadingDocument>
   ) => void;
   onDeleteDocument?: (docId: string) => void;
   onStartPassageSession?: (deckId: string, mode: StudySessionMode) => void;
@@ -297,7 +322,8 @@ const VolumeSpineButton: React.FC<{
   volume: ShelfVolume;
   testId: string;
   onClick: () => void;
-}> = ({ volume, testId, onClick }) => {
+  onContextMenu?: (e: React.MouseEvent<HTMLButtonElement>) => void;
+}> = ({ volume, testId, onClick, onContextMenu }) => {
   const theme = resolveBookSpineTheme({
     id: volume.volumeId,
     title: volume.title,
@@ -317,7 +343,12 @@ const VolumeSpineButton: React.FC<{
         e.stopPropagation();
         onClick();
       }}
-      title={`${volume.title}（${volume.subtitle}）`}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        onContextMenu?.(e);
+      }}
+      title={`${volume.title}（${volume.subtitle} · 右键可编辑）`}
       style={{ background: theme.spineBg }}
       className="dmplan-book-spine flex h-[290px] w-[48px] shrink-0 cursor-pointer flex-col items-center justify-between overflow-hidden rounded-t-[5px] rounded-b-[2px] border-t border-white/25 pb-3 select-none sm:h-[318px] sm:w-[52px]"
     >
@@ -383,6 +414,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
   onOpenBookImportModal,
   onSwitchToClassicShelf,
   onCreateFolder,
+  onRenameFolder,
   onUpdateFolderMeta,
   onDeleteFolder,
   onMoveDocumentToFolder,
@@ -391,7 +423,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
   onStartPassageSession,
   onNotifyError,
 }) => {
-  const [kindFilter, setKindFilter] = useState<'all' | 'folders' | 'standalone'>('all');
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [formatFilter, setFormatFilter] = useState<'all' | 'md-mdx' | 'pdf' | 'epub'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
 
@@ -406,35 +438,112 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
   const [sheetTurnAnim, setSheetTurnAnim] = useState<'none' | 'next' | 'prev'>('none');
   const [sheetAnimKey, setSheetAnimKey] = useState<number>(0);
 
-  const [creatingFolder, setCreatingFolder] = useState<boolean>(false);
-  const [newFolderName, setNewFolderName] = useState<string>('');
+  const [creatingCategory, setCreatingCategory] = useState<boolean>(false);
+  const [newCategoryName, setNewCategoryName] = useState<string>('');
   const [dragDropOverlay, setDragDropOverlay] = useState<boolean>(false);
   const [localFolderMeta, setLocalFolderMeta] = useState<
-    Record<string, Partial<Pick<ReaderFolder, 'coverImageUri' | 'spineColor'>>>
+    Record<string, Partial<ReaderFolder>>
   >({});
+
+  // Custom Spring-Animated Right-Click Context Menu state (for 3D books OR top-bar category folders)
+  const [bookCtxMenu, setBookCtxMenu] = useState<{
+    volumeId: string;
+    x: number;
+    y: number;
+    origin: string;
+    animKey: number;
+  } | null>(null);
+  const [ctxNewCategoryOpen, setCtxNewCategoryOpen] = useState(false);
+  const [ctxNewCategoryDraft, setCtxNewCategoryDraft] = useState('');
+  const [ctxConfirmDelete, setCtxConfirmDelete] = useState(false);
+
+  const [catCtxMenu, setCatCtxMenu] = useState<{
+    categoryId: string;
+    x: number;
+    y: number;
+    animKey: number;
+  } | null>(null);
+  const [renamingCategoryId, setRenamingCategoryId] = useState<string | null>(null);
+  const [renameCategoryDraft, setRenameCategoryDraft] = useState<string>('');
+
+  // Book Volume Edit Dialog state (invoked from Right-Click Menu -> 编辑书籍信息)
+  const [editingVolumeId, setEditingVolumeId] = useState<string | null>(null);
+  const [editBookTitle, setEditBookTitle] = useState('');
+  const [editBookAuthor, setEditBookAuthor] = useState('');
+  const [editBookCategoryId, setEditBookCategoryId] = useState<string>('__uncategorized__');
+  const [editBookSpine, setEditBookSpine] = useState<string>('emerald');
+  const [editBookNewCatOpen, setEditBookNewCatOpen] = useState(false);
+  const [editBookNewCatDraft, setEditBookNewCatDraft] = useState('');
+
+  // Chapter Edit Dialog state (invoked from Level 3 Chapter Detail -> 编辑章节)
+  const [chapterEditOpen, setChapterEditOpen] = useState(false);
+  const [editChapterTitle, setEditChapterTitle] = useState('');
+  const [editChapterAuthor, setEditChapterAuthor] = useState('');
+  const [editChapterVolumeId, setEditChapterVolumeId] = useState<string>('__standalone__');
+  const [editChapterCategoryId, setEditChapterCategoryId] = useState<string>('__uncategorized__');
+  const [editChapterNewVolOpen, setEditChapterNewVolOpen] = useState(false);
+  const [editChapterNewVolDraft, setEditChapterNewVolDraft] = useState('');
+  const [editChapterConfirmDelete, setEditChapterConfirmDelete] = useState(false);
+
+  // Target volume ID when cover upload input is triggered from context menu / dialog
+  const coverUploadTargetVolIdRef = useRef<string | null>(null);
 
   const stageRootRef = useRef<HTMLDivElement | null>(null);
   const wheelCooldownRef = useRef<number>(0);
   const suppressClickAfterDragRef = useRef<boolean>(false);
+  const suppressClickTimerRef = useRef<number | null>(null);
   const filteredVolumesRef = useRef<ShelfVolume[]>([]);
   const focusedIndexRef = useRef<number>(0);
   const [isDraggingShelf, setIsDraggingShelf] = useState<boolean>(false);
   const [dragOffsetPx, setDragOffsetPx] = useState<number>(0);
   const coverUploadInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Build top-level Volumes:
-  // 1) Each ReaderFolder aggregates into 1 Book Volume (with chapters sorted naturally 第1章 -> 第N章)
-  // 2) Each unfiled standalone ReadingDocument stands as its own 1 Book Volume
+  const mergedFolders = useMemo<ReaderFolder[]>(
+    () =>
+      folders.map((f) =>
+        localFolderMeta[f.id] ? { ...f, ...localFolderMeta[f.id] } : f
+      ),
+    [folders, localFolderMeta]
+  );
+
+  // Separate top-level Category Folders (收纳文件夹) from Multi-Chapter Book Volumes (多章书卷)
+  const categoryFolders = useMemo(
+    () => mergedFolders.filter((f) => f.kind === 'category'),
+    [mergedFolders]
+  );
+  const volumeFolders = useMemo(
+    () => mergedFolders.filter((f) => f.kind !== 'category'),
+    [mergedFolders]
+  );
+  const validCategoryIds = useMemo(
+    () => new Set(categoryFolders.map((c) => c.id)),
+    [categoryFolders]
+  );
+
+  // Reset categoryFilter if the selected category folder was deleted
+  useEffect(() => {
+    if (
+      categoryFilter !== 'all' &&
+      categoryFilter !== '__uncategorized__' &&
+      !validCategoryIds.has(categoryFilter)
+    ) {
+      setCategoryFilter('all');
+    }
+  }, [categoryFilter, validCategoryIds]);
+
+  // Build 3D Shelf Volumes:
+  // 1) Each Volume ReaderFolder (`kind !== 'category'`) aggregates into 1 Multi-Chapter Book Volume
+  // 2) Each standalone ReadingDocument stands as its own 1 Book Volume
   const allVolumes = useMemo<ShelfVolume[]>(() => {
-    const docsByFolder = new Map<string, ReadingDocument[]>();
+    const docsByVolume = new Map<string, ReadingDocument[]>();
     const standaloneDocs: ReadingDocument[] = [];
-    for (const f of folders) {
-      docsByFolder.set(f.id, []);
+    for (const vf of volumeFolders) {
+      docsByVolume.set(vf.id, []);
     }
     for (const doc of db.documents) {
       const fId = getDocFolderId(doc);
-      if (fId && docsByFolder.has(fId)) {
-        docsByFolder.get(fId)!.push(doc);
+      if (fId && docsByVolume.has(fId)) {
+        docsByVolume.get(fId)!.push(doc);
       } else {
         standaloneDocs.push(doc);
       }
@@ -442,11 +551,8 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
 
     const vols: ShelfVolume[] = [];
 
-    for (const rawFolder of folders) {
-      const folder = localFolderMeta[rawFolder.id]
-        ? { ...rawFolder, ...localFolderMeta[rawFolder.id] }
-        : rawFolder;
-      const chapters = sortDocumentsAsChapters(docsByFolder.get(folder.id) || []);
+    for (const folder of volumeFolders) {
+      const chapters = sortDocumentsAsChapters(docsByVolume.get(folder.id) || []);
       let doneSec = 0;
       let totalSec = 0;
       for (const ch of chapters) {
@@ -456,18 +562,29 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
       const safeTotal = Math.max(1, totalSec);
       const pct = totalSec > 0 ? Math.round((doneSec / safeTotal) * 100) : 0;
       const firstCover =
-        folder.coverImageUri || chapters.find((c) => Boolean(c.coverImageUri))?.coverImageUri;
+        folder.coverImageUri ||
+        chapters.find((c) => Boolean(c.coverImageUri))?.coverImageUri;
       const fmt = chapters[0] ? inferBookFormat(chapters[0]) : 'md';
-      const selectedInside = chapters.find((c) => c.id === selectedDocId) || chapters[0] || null;
+      const selectedInside =
+        chapters.find((c) => c.id === selectedDocId) || chapters[0] || null;
+      const resolvedCatId =
+        folder.categoryId && validCategoryIds.has(folder.categoryId)
+          ? folder.categoryId
+          : chapters.find((c) => c.categoryId && validCategoryIds.has(c.categoryId))
+              ?.categoryId ?? null;
+      const resolvedAuthor =
+        folder.author || chapters.find((c) => Boolean(c.author))?.author;
 
       vols.push({
         volumeId: `vol_folder_${folder.id}`,
         kind: 'folder',
         folderId: folder.id,
+        categoryId: resolvedCatId,
         title: folder.name,
+        author: resolvedAuthor,
         subtitle:
           chapters.length > 0
-            ? `共 ${chapters.length} 章 · ${totalSec} 节`
+            ? `${resolvedAuthor ? `${resolvedAuthor} · ` : ''}共 ${chapters.length} 章 · ${totalSec} 节`
             : '空书卷（可导入章节）',
         chapters,
         primaryFormat: fmt,
@@ -485,11 +602,15 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
       const totalSec = Math.max(1, doc.sections.length);
       const pct = Math.round((doneSec / totalSec) * 100);
       const fmt = inferBookFormat(doc);
+      const resolvedCatId =
+        doc.categoryId && validCategoryIds.has(doc.categoryId) ? doc.categoryId : null;
       vols.push({
         volumeId: `vol_doc_${doc.id}`,
         kind: 'standalone',
         folderId: null,
+        categoryId: resolvedCatId,
         title: doc.title,
+        author: doc.author,
         subtitle: doc.pageCount
           ? `${doc.author ? `${doc.author} · ` : ''}${doc.pageCount} 页`
           : `${doc.author ? `${doc.author} · ` : ''}${totalSec} 节`,
@@ -505,7 +626,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
     }
 
     return vols;
-  }, [db.documents, folders, getDocFolderId, selectedDocId, localFolderMeta]);
+  }, [db.documents, volumeFolders, validCategoryIds, getDocFolderId, selectedDocId]);
 
   // Sync initial focusedVolumeId from selectedDocId
   useEffect(() => {
@@ -522,8 +643,16 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
   const filteredVolumes = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return allVolumes.filter((vol) => {
-      if (kindFilter === 'folders' && vol.kind !== 'folder') return false;
-      if (kindFilter === 'standalone' && vol.kind !== 'standalone') return false;
+      if (categoryFilter === '__uncategorized__' && vol.categoryId !== null) {
+        return false;
+      }
+      if (
+        categoryFilter !== 'all' &&
+        categoryFilter !== '__uncategorized__' &&
+        vol.categoryId !== categoryFilter
+      ) {
+        return false;
+      }
 
       if (formatFilter !== 'all') {
         if (vol.chapters.length === 0) return false;
@@ -537,16 +666,17 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
 
       if (q) {
         const matchVolTitle = vol.title.toLowerCase().includes(q);
+        const matchVolAuthor = (vol.author || '').toLowerCase().includes(q);
         const matchChapter = vol.chapters.some(
           (ch) =>
             ch.title.toLowerCase().includes(q) ||
             (ch.author || '').toLowerCase().includes(q)
         );
-        if (!matchVolTitle && !matchChapter) return false;
+        if (!matchVolTitle && !matchVolAuthor && !matchChapter) return false;
       }
       return true;
     });
-  }, [allVolumes, kindFilter, formatFilter, searchQuery]);
+  }, [allVolumes, categoryFilter, formatFilter, searchQuery]);
 
   const focusedIndex = useMemo(() => {
     if (filteredVolumes.length === 0) return -1;
@@ -689,6 +819,10 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
           const totalDx = ev.clientX - startX;
           if (!movedBeyondDeadzone && Math.abs(totalDx) >= DRAG_DEADZONE_PX) {
             movedBeyondDeadzone = true;
+            if (suppressClickTimerRef.current !== null) {
+              window.clearTimeout(suppressClickTimerRef.current);
+              suppressClickTimerRef.current = null;
+            }
             suppressClickAfterDragRef.current = true;
             setIsDraggingShelf(true);
             document.body.style.cursor = 'grabbing';
@@ -747,7 +881,11 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                 setFocusedVolumeId(vols[nextIdx].volumeId);
               }
             }
-            window.setTimeout(() => {
+            if (suppressClickTimerRef.current !== null) {
+              window.clearTimeout(suppressClickTimerRef.current);
+            }
+            suppressClickTimerRef.current = window.setTimeout(() => {
+              suppressClickTimerRef.current = null;
               suppressClickAfterDragRef.current = false;
             }, 80);
           }
@@ -772,7 +910,11 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
             if (Math.abs(dx) >= 56) {
               stepTocPage(dx < 0 ? 1 : -1);
             }
-            window.setTimeout(() => {
+            if (suppressClickTimerRef.current !== null) {
+              window.clearTimeout(suppressClickTimerRef.current);
+            }
+            suppressClickTimerRef.current = window.setTimeout(() => {
+              suppressClickTimerRef.current = null;
               suppressClickAfterDragRef.current = false;
             }, 80);
           }
@@ -875,50 +1017,245 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
     totalTocPages,
   ]);
 
-  const handleCreateQuickFolder = () => {
-    const trimmed = newFolderName.trim();
+  // Dismiss custom right-click menus on Escape, scroll, or window blur
+  useEffect(() => {
+    if (!bookCtxMenu && !catCtxMenu) return;
+    const dismiss = () => {
+      setBookCtxMenu(null);
+      setCatCtxMenu(null);
+      setCtxNewCategoryOpen(false);
+      setCtxConfirmDelete(false);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        dismiss();
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('blur', dismiss);
+    window.addEventListener('resize', dismiss);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('blur', dismiss);
+      window.removeEventListener('resize', dismiss);
+    };
+  }, [bookCtxMenu, catCtxMenu]);
+
+  const activeCategoryForImport =
+    categoryFilter !== 'all' && categoryFilter !== '__uncategorized__'
+      ? categoryFilter
+      : null;
+
+  const handleCreateQuickCategory = () => {
+    const trimmed = newCategoryName.trim();
     if (!trimmed || !onCreateFolder) return;
-    const newId = onCreateFolder(trimmed);
+    const newId = onCreateFolder(trimmed, 'category', null);
     if (typeof newId === 'string' && newId) {
-      setFocusedVolumeId(`vol_folder_${newId}`);
+      setCategoryFilter(newId);
     }
-    setNewFolderName('');
-    setCreatingFolder(false);
+    setNewCategoryName('');
+    setCreatingCategory(false);
   };
 
-  const handleUpdateVolumeAppearance = (
-    patch: { spineColor?: string; coverImageUri?: string }
-  ) => {
-    if (!activeVolume) return;
-    if (activeVolume.kind === 'folder' && activeVolume.folderId) {
-      if (onUpdateFolderMeta) {
-        onUpdateFolderMeta(activeVolume.folderId, patch);
-      } else {
-        setLocalFolderMeta((prev) => ({
-          ...prev,
-          [activeVolume.folderId!]: {
-            ...(prev[activeVolume.folderId!] || {}),
-            ...patch,
-          },
-        }));
+  const applyVolumePatch = useCallback(
+    (
+      vol: ShelfVolume,
+      patch: {
+        title?: string;
+        author?: string;
+        categoryId?: string | null;
+        spineColor?: string;
+        coverImageUri?: string;
       }
-    } else if (activeChapterDoc && onUpdateDocumentMeta) {
-      onUpdateDocumentMeta(activeChapterDoc.id, patch);
-    }
+    ) => {
+      if (vol.kind === 'folder' && vol.folderId) {
+        const folderPatch: Partial<ReaderFolder> = {};
+        if (patch.title !== undefined && patch.title.trim()) {
+          folderPatch.name = patch.title.trim();
+          onRenameFolder?.(vol.folderId, patch.title.trim());
+        }
+        if (patch.author !== undefined) folderPatch.author = patch.author;
+        if (patch.categoryId !== undefined) folderPatch.categoryId = patch.categoryId;
+        if (patch.spineColor !== undefined) folderPatch.spineColor = patch.spineColor;
+        if (patch.coverImageUri !== undefined) folderPatch.coverImageUri = patch.coverImageUri;
+
+        if (onUpdateFolderMeta) {
+          onUpdateFolderMeta(vol.folderId, folderPatch);
+        } else {
+          setLocalFolderMeta((prev) => ({
+            ...prev,
+            [vol.folderId!]: {
+              ...(prev[vol.folderId!] || {}),
+              ...folderPatch,
+            },
+          }));
+        }
+        if (patch.categoryId !== undefined && onUpdateDocumentMeta) {
+          for (const ch of vol.chapters) {
+            onUpdateDocumentMeta(ch.id, { categoryId: patch.categoryId });
+          }
+        }
+      } else if (vol.chapters[0] && onUpdateDocumentMeta) {
+        const docPatch: Partial<ReadingDocument> = {};
+        if (patch.title !== undefined && patch.title.trim()) {
+          docPatch.title = patch.title.trim();
+        }
+        if (patch.author !== undefined) docPatch.author = patch.author;
+        if (patch.categoryId !== undefined) docPatch.categoryId = patch.categoryId;
+        if (patch.spineColor !== undefined) docPatch.spineColor = patch.spineColor;
+        if (patch.coverImageUri !== undefined) docPatch.coverImageUri = patch.coverImageUri;
+        onUpdateDocumentMeta(vol.chapters[0].id, docPatch);
+      }
+    },
+    [onRenameFolder, onUpdateFolderMeta, onUpdateDocumentMeta]
+  );
+
+  const handleUpdateVolumeAppearance = (
+    patch: { spineColor?: string; coverImageUri?: string },
+    targetVol?: ShelfVolume | null
+  ) => {
+    const vol = targetVol || activeVolume;
+    if (!vol) return;
+    applyVolumePatch(vol, patch);
   };
 
   const handleUploadCustomCover = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || !activeVolume) return;
+    const targetVolId = coverUploadTargetVolIdRef.current;
+    coverUploadTargetVolIdRef.current = null;
+    const targetVol =
+      (targetVolId ? allVolumes.find((v) => v.volumeId === targetVolId) : null) ||
+      activeVolume;
+    if (!file || !targetVol) return;
     try {
       const saved = await storeMediaBlob(file, file.name);
-      handleUpdateVolumeAppearance({ coverImageUri: saved.uri });
+      handleUpdateVolumeAppearance({ coverImageUri: saved.uri }, targetVol);
     } catch (err) {
       onNotifyError?.(
         err instanceof Error ? err.message : '更换封面图片失败，请选择常见图片格式'
       );
     }
+  };
+
+  const openBookContextMenu = useCallback(
+    (e: React.MouseEvent, vol: ShelfVolume) => {
+      e.preventDefault();
+      e.stopPropagation();
+      setFocusedVolumeId(vol.volumeId);
+      setCatCtxMenu(null);
+      setCtxNewCategoryOpen(false);
+      setCtxNewCategoryDraft('');
+      setCtxConfirmDelete(false);
+
+      const menuW = 248;
+      const menuH = 336;
+      const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+      const vh = typeof window !== 'undefined' ? window.innerHeight : 820;
+      const flipX = e.clientX + menuW > vw - 12;
+      const flipY = e.clientY + menuH > vh - 12;
+      const clampedX = Math.max(12, flipX ? e.clientX - menuW : e.clientX);
+      const clampedY = Math.max(12, flipY ? e.clientY - menuH : e.clientY);
+      const origin = `${flipY ? 'bottom' : 'top'} ${flipX ? 'right' : 'left'}`;
+
+      setBookCtxMenu((prev) => ({
+        volumeId: vol.volumeId,
+        x: clampedX,
+        y: clampedY,
+        origin,
+        animKey: (prev?.animKey ?? 0) + 1,
+      }));
+    },
+    []
+  );
+
+  const openBookVolumeEditDialog = useCallback((vol: ShelfVolume) => {
+    const theme = resolveBookSpineTheme({
+      id: vol.volumeId,
+      title: vol.title,
+      spineColor: vol.spineColor,
+    });
+    setEditingVolumeId(vol.volumeId);
+    setEditBookTitle(vol.title);
+    setEditBookAuthor(vol.author || '');
+    setEditBookCategoryId(vol.categoryId || '__uncategorized__');
+    setEditBookSpine(theme.key);
+    setEditBookNewCatOpen(false);
+    setEditBookNewCatDraft('');
+    setBookCtxMenu(null);
+  }, []);
+
+  const handleDeleteVolumeOrBook = useCallback(
+    (vol: ShelfVolume) => {
+      setBookCtxMenu(null);
+      setEditingVolumeId(null);
+      if (vol.kind === 'folder' && vol.folderId) {
+        if (viewStage !== 'shelf') setViewStage('shelf');
+        if (onDeleteDocument) {
+          for (const ch of vol.chapters) {
+            onDeleteDocument(ch.id);
+          }
+        }
+        onDeleteFolder?.(vol.folderId);
+      } else if (vol.chapters[0] && onDeleteDocument) {
+        if (viewStage !== 'shelf') setViewStage('shelf');
+        onDeleteDocument(vol.chapters[0].id);
+      }
+    },
+    [onDeleteDocument, onDeleteFolder, viewStage]
+  );
+
+  const openChapterEditModal = useCallback(
+    (ch: ReadingDocument) => {
+      setEditChapterTitle(ch.title);
+      setEditChapterAuthor(ch.author || '');
+      const curVolId = getDocFolderId(ch);
+      setEditChapterVolumeId(curVolId || '__standalone__');
+      const curVol = curVolId ? volumeFolders.find((v) => v.id === curVolId) : null;
+      const curCat =
+        (curVol?.categoryId && validCategoryIds.has(curVol.categoryId)
+          ? curVol.categoryId
+          : null) ||
+        (ch.categoryId && validCategoryIds.has(ch.categoryId) ? ch.categoryId : null);
+      setEditChapterCategoryId(curCat || '__uncategorized__');
+      setEditChapterNewVolOpen(false);
+      setEditChapterNewVolDraft('');
+      setEditChapterConfirmDelete(false);
+      setChapterEditOpen(true);
+    },
+    [getDocFolderId, volumeFolders, validCategoryIds]
+  );
+
+  const handleSaveChapterEdit = () => {
+    if (!activeChapterDoc) return;
+    const trimmedTitle = editChapterTitle.trim() || activeChapterDoc.title;
+    const trimmedAuthor = editChapterAuthor.trim();
+    const nextVolId =
+      editChapterVolumeId === '__standalone__' ? null : editChapterVolumeId;
+    const nextCatId =
+      editChapterCategoryId === '__uncategorized__' ? null : editChapterCategoryId;
+
+    onUpdateDocumentMeta?.(activeChapterDoc.id, {
+      title: trimmedTitle,
+      author: trimmedAuthor || undefined,
+      categoryId: nextCatId,
+    });
+
+    const prevVolId = getDocFolderId(activeChapterDoc);
+    if (prevVolId !== nextVolId) {
+      onMoveDocumentToFolder?.(activeChapterDoc.id, nextVolId);
+      if (nextVolId) {
+        setFocusedVolumeId(`vol_folder_${nextVolId}`);
+      } else {
+        setFocusedVolumeId(`vol_doc_${activeChapterDoc.id}`);
+        setViewStage('chapter-detail');
+      }
+    }
+    if (nextVolId && onUpdateFolderMeta) {
+      onUpdateFolderMeta(nextVolId, { categoryId: nextCatId });
+    }
+    setChapterEditOpen(false);
   };
 
   const leftSpines =
@@ -938,8 +1275,43 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
       })
     : BOOK_SPINE_THEMES.emerald;
 
-  const folderVolumeCount = allVolumes.filter((v) => v.kind === 'folder').length;
-  const standaloneVolumeCount = allVolumes.filter((v) => v.kind === 'standalone').length;
+  const volumeCountByCategory = useMemo(() => {
+    const map = new Map<string, number>();
+    let uncategorized = 0;
+    for (const v of allVolumes) {
+      if (v.categoryId && validCategoryIds.has(v.categoryId)) {
+        map.set(v.categoryId, (map.get(v.categoryId) ?? 0) + 1);
+      } else {
+        uncategorized += 1;
+      }
+    }
+    return { byId: map, uncategorized };
+  }, [allVolumes, validCategoryIds]);
+
+  const ctxTargetVolume = useMemo(
+    () =>
+      bookCtxMenu
+        ? allVolumes.find((v) => v.volumeId === bookCtxMenu.volumeId) || null
+        : null,
+    [allVolumes, bookCtxMenu]
+  );
+
+  const editingTargetVolume = useMemo(
+    () =>
+      editingVolumeId
+        ? allVolumes.find((v) => v.volumeId === editingVolumeId) || null
+        : null,
+    [allVolumes, editingVolumeId]
+  );
+
+  const activeChapterHasReviewCards = useMemo(() => {
+    if (!activeChapterDoc || !activeChapterDoc.deckId) return false;
+    return db.cards.some(
+      (c) =>
+        c.sourceDocId === activeChapterDoc.id ||
+        (c.deckId === activeChapterDoc.deckId && c.cardType === 'passage')
+    );
+  }, [activeChapterDoc, db.cards]);
 
   // Slice chapters for the current two-page TOC spread (5 on left page + 5 on right page)
   const spreadStartIdx = safeTocPage * CHAPTERS_PER_SPREAD;
@@ -1033,7 +1405,20 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
       ref={stageRootRef}
       data-testid="bookshelf-3d-gallery"
       data-view-stage={viewStage}
+      onContextMenu={(e) => {
+        // Suppress native browser Back/Refresh/Save as/Print menu across the entire 3D Bookshelf stage
+        e.preventDefault();
+        if (bookCtxMenu || catCtxMenu) {
+          setBookCtxMenu(null);
+          setCatCtxMenu(null);
+        }
+      }}
       onClick={() => {
+        if (bookCtxMenu || catCtxMenu) {
+          setBookCtxMenu(null);
+          setCatCtxMenu(null);
+          return;
+        }
         if (viewStage !== 'shelf') {
           handleStepBackOutsideClick();
         }
@@ -1052,11 +1437,23 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
         setDragDropOverlay(false);
         const dropped = Array.from(e.dataTransfer?.files || []);
         if (dropped.length > 0) {
-          onOpenBookImportModal(activeVolume?.folderId ?? null, dropped);
+          onOpenBookImportModal(
+            viewStage === 'book-toc' ? activeVolume?.folderId ?? null : null,
+            dropped,
+            activeCategoryForImport
+          );
         }
       }}
       className="dmplan-shelf-stage relative flex h-[calc(100vh-112px)] min-h-[520px] w-full flex-col justify-between overflow-hidden rounded-2xl border px-4 py-4 shadow-card select-none sm:px-7 sm:py-5"
     >
+      {/* Hidden shared cover upload input */}
+      <input
+        ref={coverUploadInputRef}
+        type="file"
+        accept="image/*"
+        hidden
+        onChange={handleUploadCustomCover}
+      />
       {/* Drag-and-Drop Overlay */}
       {dragDropOverlay && (
         <div
@@ -1149,7 +1546,13 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
               type="button"
               size="sm"
               data-testid="shelf-3d-import-btn"
-              onClick={() => onOpenBookImportModal(activeVolume?.folderId ?? null)}
+              onClick={() =>
+                onOpenBookImportModal(
+                  viewStage === 'book-toc' ? activeVolume?.folderId ?? null : null,
+                  undefined,
+                  activeCategoryForImport
+                )
+              }
             >
               <BookPlus className="size-4" />
               <span>导入书籍</span>
@@ -1170,17 +1573,17 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
           </div>
         </div>
 
-        {/* Centered DMplan-Styled Filter Capsule Bar (visible on Level 1 Shelf) */}
+        {/* Centered DMplan-Styled Category Folder Capsule Bar (visible on Level 1 Shelf) */}
         {viewStage === 'shelf' && (
           <div className="flex flex-wrap items-center justify-center gap-2">
             <div className="inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl border bg-card/90 p-1 text-xs shadow-2xs">
               <button
                 type="button"
                 data-testid="shelf-3d-filter-all"
-                onClick={() => setKindFilter('all')}
+                onClick={() => setCategoryFilter('all')}
                 className={cn(
                   'cursor-pointer rounded-lg px-3 py-1 font-semibold transition-all',
-                  kindFilter === 'all'
+                  categoryFilter === 'all'
                     ? 'bg-primary text-primary-foreground shadow-2xs'
                     : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
                 )}
@@ -1188,66 +1591,123 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                 全部藏书 ({allVolumes.length})
               </button>
 
-              {folderVolumeCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => setKindFilter('folders')}
-                  className={cn(
-                    'cursor-pointer rounded-lg px-3 py-1 font-medium transition-all',
-                    kindFilter === 'folders'
-                      ? 'bg-primary text-primary-foreground font-semibold shadow-2xs'
-                      : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
-                  )}
-                >
-                  学科书卷 ({folderVolumeCount})
-                </button>
-              )}
+              {categoryFolders.map((cat) => {
+                const count = volumeCountByCategory.byId.get(cat.id) ?? 0;
+                const isRenaming = renamingCategoryId === cat.id;
+                if (isRenaming) {
+                  return (
+                    <div key={cat.id} className="flex items-center gap-1 px-1">
+                      <Input
+                        autoFocus
+                        value={renameCategoryDraft}
+                        onChange={(e) => setRenameCategoryDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            const t = renameCategoryDraft.trim();
+                            if (t) onRenameFolder?.(cat.id, t);
+                            setRenamingCategoryId(null);
+                          } else if (e.key === 'Escape') {
+                            setRenamingCategoryId(null);
+                          }
+                        }}
+                        onBlur={() => {
+                          const t = renameCategoryDraft.trim();
+                          if (t) onRenameFolder?.(cat.id, t);
+                          setRenamingCategoryId(null);
+                        }}
+                        className="h-6 w-28 px-2 text-xs"
+                      />
+                    </div>
+                  );
+                }
+                return (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    data-testid={`shelf-3d-category-${cat.id}`}
+                    onClick={() => setCategoryFilter(cat.id)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setBookCtxMenu(null);
+                      setCatCtxMenu((prev) => ({
+                        categoryId: cat.id,
+                        x: Math.min(e.clientX, window.innerWidth - 190),
+                        y: Math.min(e.clientY, window.innerHeight - 130),
+                        animKey: (prev?.animKey ?? 0) + 1,
+                      }));
+                    }}
+                    title={`收纳文件夹「${cat.name}」（右键可重命名或删除文件夹）`}
+                    className={cn(
+                      'inline-flex cursor-pointer items-center gap-1 rounded-lg px-2.5 py-1 font-medium transition-all',
+                      categoryFilter === cat.id
+                        ? 'bg-primary text-primary-foreground font-semibold shadow-2xs'
+                        : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
+                    )}
+                  >
+                    <Folder className="size-3" />
+                    <span>
+                      {cat.name} ({count})
+                    </span>
+                  </button>
+                );
+              })}
 
-              {standaloneVolumeCount > 0 && (
+              {categoryFolders.length > 0 && volumeCountByCategory.uncategorized > 0 && (
                 <button
                   type="button"
-                  onClick={() => setKindFilter('standalone')}
+                  data-testid="shelf-3d-category-uncategorized"
+                  onClick={() => setCategoryFilter('__uncategorized__')}
                   className={cn(
-                    'cursor-pointer rounded-lg px-3 py-1 font-medium transition-all',
-                    kindFilter === 'standalone'
+                    'cursor-pointer rounded-lg px-2.5 py-1 font-medium transition-all',
+                    categoryFilter === '__uncategorized__'
                       ? 'bg-primary text-primary-foreground font-semibold shadow-2xs'
                       : 'text-muted-foreground hover:bg-muted/70 hover:text-foreground'
                   )}
                 >
-                  独立单本 ({standaloneVolumeCount})
+                  未归类 ({volumeCountByCategory.uncategorized})
                 </button>
               )}
 
               {onCreateFolder &&
-                (creatingFolder ? (
+                (creatingCategory ? (
                   <div className="flex items-center gap-1 pl-1">
                     <Input
-                      value={newFolderName}
-                      onChange={(e) => setNewFolderName(e.target.value)}
+                      autoFocus
+                      data-testid="shelf-3d-new-category-input"
+                      value={newCategoryName}
+                      onChange={(e) => setNewCategoryName(e.target.value)}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter') {
                           e.preventDefault();
-                          handleCreateQuickFolder();
+                          handleCreateQuickCategory();
                         } else if (e.key === 'Escape') {
-                          setCreatingFolder(false);
+                          setCreatingCategory(false);
                         }
                       }}
-                      placeholder="新书卷名..."
+                      placeholder="新文件夹名..."
                       className="h-6 w-28 px-2 text-xs"
                     />
-                    <Button type="button" size="xs" onClick={handleCreateQuickFolder}>
+                    <Button
+                      type="button"
+                      size="xs"
+                      data-testid="shelf-3d-new-category-confirm"
+                      onClick={handleCreateQuickCategory}
+                    >
                       新建
                     </Button>
                   </div>
                 ) : (
                   <button
                     type="button"
-                    onClick={() => setCreatingFolder(true)}
-                    title="新建一本学科书卷（顶层文件夹）"
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-muted-foreground hover:bg-primary/10 hover:text-primary"
+                    data-testid="shelf-3d-create-category-btn"
+                    onClick={() => setCreatingCategory(true)}
+                    title="新建分类收纳文件夹（用于归类和筛选多本书籍；新建多章书卷请点击右上角「导入书籍」）"
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg px-2 py-1 text-muted-foreground transition-colors hover:bg-primary/10 hover:text-primary"
                   >
                     <FolderPlus className="size-3.5" />
-                    <span className="hidden sm:inline">新建书卷</span>
+                    <span className="hidden sm:inline">新建文件夹</span>
                   </button>
                 ))}
             </div>
@@ -1294,6 +1754,10 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
         }}
         onClickCapture={(e) => {
           if (suppressClickAfterDragRef.current) {
+            if (suppressClickTimerRef.current !== null) {
+              window.clearTimeout(suppressClickTimerRef.current);
+              suppressClickTimerRef.current = null;
+            }
             suppressClickAfterDragRef.current = false;
             e.preventDefault();
             e.stopPropagation();
@@ -1323,17 +1787,44 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
               </p>
             </div>
             {allVolumes.length === 0 ? (
-              <Button type="button" onClick={() => onOpenBookImportModal(null)}>
+              <Button
+                type="button"
+                onClick={() => onOpenBookImportModal(null, undefined, activeCategoryForImport)}
+              >
                 <BookPlus className="size-4" />
                 <span>导入第一本书籍</span>
               </Button>
+            ) : categoryFilter !== 'all' &&
+              categoryFilter !== '__uncategorized__' &&
+              formatFilter === 'all' &&
+              !searchQuery ? (
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() =>
+                    onOpenBookImportModal(null, undefined, activeCategoryForImport)
+                  }
+                >
+                  <BookPlus className="size-4" />
+                  <span>导入新书到此文件夹</span>
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setCategoryFilter('all')}
+                >
+                  返回全部藏书（右键任意书可移入此文件夹）
+                </Button>
+              </div>
             ) : (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 onClick={() => {
-                  setKindFilter('all');
+                  setCategoryFilter('all');
                   setFormatFilter('all');
                   setSearchQuery('');
                 }}
@@ -1367,6 +1858,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                     volume={vol}
                     testId={`shelf-3d-spine-${vol.folderId || vol.chapters[0]?.id || vol.volumeId}`}
                     onClick={() => setFocusedVolumeId(vol.volumeId)}
+                    onContextMenu={(e) => openBookContextMenu(e, vol)}
                   />
                 ))}
               </div>
@@ -1382,6 +1874,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                   tabIndex={0}
                   data-testid="shelf-3d-center-cover"
                   onClick={() => handleOpenVolumeFromShelf(activeVolume)}
+                  onContextMenu={(e) => openBookContextMenu(e, activeVolume)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
@@ -1462,6 +1955,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                     volume={vol}
                     testId={`shelf-3d-spine-${vol.folderId || vol.chapters[0]?.id || vol.volumeId}`}
                     onClick={() => setFocusedVolumeId(vol.volumeId)}
+                    onContextMenu={(e) => openBookContextMenu(e, vol)}
                   />
                 ))}
               </div>
@@ -1885,21 +2379,35 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                         </span>
                       </div>
 
-                      {onDeleteDocument && (
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => {
-                            const targetId = activeChapterDoc.id;
-                            handleStepBackOutsideClick();
-                            onDeleteDocument(targetId);
-                          }}
-                          title="移除本章节文档"
-                          className="inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                          data-testid="shelf-3d-edit-chapter-btn"
+                          onClick={() => openChapterEditModal(activeChapterDoc)}
+                          title="编辑本章节标题、所属书籍(书卷)或收纳文件夹"
+                          className="inline-flex cursor-pointer items-center gap-1 rounded-md border border-primary/25 bg-primary/8 px-2 py-0.5 text-xs font-semibold text-brand-ink transition-colors hover:bg-primary/15"
                         >
-                          <Trash2 className="size-3.5" />
-                          <span>移除</span>
+                          <Pencil className="size-3" />
+                          <span>编辑章节</span>
                         </button>
-                      )}
+
+                        {onDeleteDocument && (
+                          <button
+                            type="button"
+                            data-testid="shelf-3d-delete-chapter-btn"
+                            onClick={() => {
+                              const targetId = activeChapterDoc.id;
+                              handleStepBackOutsideClick();
+                              onDeleteDocument(targetId);
+                            }}
+                            title="删除本章节文档"
+                            className="inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive"
+                          >
+                            <Trash2 className="size-3.5" />
+                            <span>删除</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div>
@@ -1941,22 +2449,28 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       {onMoveDocumentToFolder && (
                         <NativeSelect
-                          aria-label="归属书架分类"
+                          aria-label="归属书籍（书卷）"
+                          data-testid="shelf-detail-volume-select"
                           value={getDocFolderId(activeChapterDoc) || '__unfiled__'}
-                          onChange={(e) =>
-                            onMoveDocumentToFolder(
-                              activeChapterDoc.id,
-                              e.target.value === '__unfiled__' ? null : e.target.value
-                            )
-                          }
-                          className="h-7 w-auto min-w-[128px] text-xs"
+                          onChange={(e) => {
+                            const nextVolId =
+                              e.target.value === '__unfiled__' ? null : e.target.value;
+                            onMoveDocumentToFolder(activeChapterDoc.id, nextVolId);
+                            if (nextVolId) {
+                              setFocusedVolumeId(`vol_folder_${nextVolId}`);
+                            } else {
+                              setFocusedVolumeId(`vol_doc_${activeChapterDoc.id}`);
+                              setViewStage('chapter-detail');
+                            }
+                          }}
+                          className="h-7 w-auto min-w-[144px] text-xs"
                         >
                           <NativeSelectOption value="__unfiled__">
-                            📁 独立单本藏书
+                            📕 独立单本藏书
                           </NativeSelectOption>
-                          {folders.map((f) => (
+                          {volumeFolders.map((f) => (
                             <NativeSelectOption key={f.id} value={f.id}>
-                              📁 {f.name}
+                              📘 书卷：《{f.name}》
                             </NativeSelectOption>
                           ))}
                         </NativeSelect>
@@ -1985,19 +2499,15 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                           })}
                           <button
                             type="button"
-                            onClick={() => coverUploadInputRef.current?.click()}
+                            onClick={() => {
+                              coverUploadTargetVolIdRef.current = activeVolume.volumeId;
+                              coverUploadInputRef.current?.click();
+                            }}
                             className="ml-1 inline-flex cursor-pointer items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-muted hover:text-foreground"
                           >
                             <ImagePlus className="size-3" />
                             <span>换封面</span>
                           </button>
-                          <input
-                            ref={coverUploadInputRef}
-                            type="file"
-                            accept="image/*"
-                            hidden
-                            onChange={handleUploadCustomCover}
-                          />
                         </div>
                       )}
                     </div>
@@ -2063,7 +2573,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                       <span>继续沉浸精读与随书笔记</span>
                     </Button>
 
-                    {onStartPassageSession && (
+                    {onStartPassageSession && activeChapterHasReviewCards && (
                       <Button
                         type="button"
                         variant="outline"
@@ -2177,10 +2687,10 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
           </button>
           <span className="ml-1 hidden sm:inline">
             {viewStage === 'shelf'
-              ? '滚轮、拖拽或方向键 ← / → 切换书卷 · 点击封面翻开全书目录'
+              ? '滚轮、拖拽或 ← / → 切换书籍 · 点击翻阅 · 右键书籍可编辑或归入文件夹'
               : viewStage === 'book-toc'
               ? '点击章节翻入本章详情 · 点击书页外空白处合上书本'
-              : '点击小节直达双栏精读 · 点击书页外空白处退回全书目录'}
+              : '点击小节直达双栏精读 · 点击「编辑章节」可换书卷 · 点击空白退回上一层'}
           </span>
         </div>
 
@@ -2190,6 +2700,677 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
             : '0 / 0'}
         </div>
       </footer>
+
+      {/* ================= SPRING-ANIMATED 3D BOOK RIGHT-CLICK CONTEXT MENU ================= */}
+      {bookCtxMenu && ctxTargetVolume && (
+        <div
+          key={`book-ctx-${bookCtxMenu.animKey}`}
+          role="menu"
+          data-testid="shelf-3d-book-context-menu"
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          style={
+            {
+              position: 'fixed',
+              left: `${bookCtxMenu.x}px`,
+              top: `${bookCtxMenu.y}px`,
+              '--ctx-origin': bookCtxMenu.origin,
+            } as React.CSSProperties
+          }
+          className="dmplan-context-menu-pop z-50 flex w-[244px] flex-col gap-1 rounded-xl border border-border/90 bg-popover/96 p-1.5 text-xs text-popover-foreground shadow-float backdrop-blur-md"
+        >
+          <div className="flex items-center justify-between gap-2 border-b px-2.5 pt-1 pb-1.5">
+            <span className="truncate font-bold text-foreground">
+              {ctxTargetVolume.title}
+            </span>
+            <span
+              className={cn(
+                'shrink-0 rounded border px-1.5 py-px font-mono text-[9.5px] font-bold',
+                BOOK_FORMAT_META[ctxTargetVolume.primaryFormat].badgeClass
+              )}
+            >
+              {ctxTargetVolume.kind === 'folder'
+                ? `${ctxTargetVolume.chapters.length}章`
+                : BOOK_FORMAT_META[ctxTargetVolume.primaryFormat].label}
+            </span>
+          </div>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="shelf-ctx-open-btn"
+            onClick={() => {
+              const target = ctxTargetVolume;
+              setBookCtxMenu(null);
+              handleOpenVolumeFromShelf(target);
+            }}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium transition-colors hover:bg-primary/12 hover:text-brand-ink"
+          >
+            <BookOpen className="size-3.5 text-primary" />
+            <span>
+              {ctxTargetVolume.kind === 'folder' ? '翻开全书章节目录' : '翻开书籍详情与阅读'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            data-testid="shelf-ctx-edit-btn"
+            onClick={() => openBookVolumeEditDialog(ctxTargetVolume)}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium transition-colors hover:bg-primary/12 hover:text-brand-ink"
+          >
+            <Pencil className="size-3.5 text-primary" />
+            <span>编辑书籍信息...</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              coverUploadTargetVolIdRef.current = ctxTargetVolume.volumeId;
+              setBookCtxMenu(null);
+              coverUploadInputRef.current?.click();
+            }}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium transition-colors hover:bg-muted"
+          >
+            <ImagePlus className="size-3.5 text-muted-foreground" />
+            <span>更换自定义封面图片...</span>
+          </button>
+
+          {/* Inline Category Folder Assignment */}
+          <div className="my-0.5 flex flex-col gap-1 border-y px-2 py-1.5">
+            <div className="flex items-center justify-between text-[10.5px] font-semibold text-muted-foreground">
+              <span>归入收纳文件夹</span>
+              {onCreateFolder && (
+                <button
+                  type="button"
+                  onClick={() => setCtxNewCategoryOpen((v) => !v)}
+                  className="cursor-pointer text-primary hover:underline"
+                >
+                  + 新建
+                </button>
+              )}
+            </div>
+
+            {ctxNewCategoryOpen && (
+              <div className="flex items-center gap-1">
+                <Input
+                  autoFocus
+                  value={ctxNewCategoryDraft}
+                  onChange={(e) => setCtxNewCategoryDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      const t = ctxNewCategoryDraft.trim();
+                      if (!t || !onCreateFolder) return;
+                      const createdId = onCreateFolder(t, 'category', null);
+                      if (typeof createdId === 'string' && createdId) {
+                        applyVolumePatch(ctxTargetVolume, { categoryId: createdId });
+                      }
+                      setCtxNewCategoryDraft('');
+                      setCtxNewCategoryOpen(false);
+                      setBookCtxMenu(null);
+                    }
+                  }}
+                  placeholder="新文件夹名..."
+                  className="h-6 flex-1 px-1.5 text-[11px]"
+                />
+                <Button
+                  type="button"
+                  size="xs"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => {
+                    const t = ctxNewCategoryDraft.trim();
+                    if (!t || !onCreateFolder) return;
+                    const createdId = onCreateFolder(t, 'category', null);
+                    if (typeof createdId === 'string' && createdId) {
+                      applyVolumePatch(ctxTargetVolume, { categoryId: createdId });
+                    }
+                    setCtxNewCategoryDraft('');
+                    setCtxNewCategoryOpen(false);
+                    setBookCtxMenu(null);
+                  }}
+                >
+                  确定
+                </Button>
+              </div>
+            )}
+
+            <div className="flex max-h-[84px] flex-wrap gap-1 overflow-y-auto">
+              <button
+                type="button"
+                onClick={() => {
+                  applyVolumePatch(ctxTargetVolume, { categoryId: null });
+                  setBookCtxMenu(null);
+                }}
+                className={cn(
+                  'cursor-pointer rounded-md border px-2 py-0.5 text-[11px] transition-colors',
+                  ctxTargetVolume.categoryId === null
+                    ? 'border-primary/45 bg-primary/14 font-semibold text-brand-ink'
+                    : 'bg-subtle/60 text-muted-foreground hover:text-foreground'
+                )}
+              >
+                未归类
+              </button>
+              {categoryFolders.map((cat) => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  data-testid={`shelf-ctx-move-cat-${cat.id}`}
+                  onClick={() => {
+                    applyVolumePatch(ctxTargetVolume, { categoryId: cat.id });
+                    setBookCtxMenu(null);
+                  }}
+                  className={cn(
+                    'inline-flex cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition-colors',
+                    ctxTargetVolume.categoryId === cat.id
+                      ? 'border-primary/45 bg-primary/14 font-semibold text-brand-ink'
+                      : 'bg-subtle/60 text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  <Folder className="size-2.5" />
+                  <span className="max-w-[96px] truncate">{cat.name}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Quick 8-color Spine Theme Dots */}
+          <div className="flex items-center justify-between px-2 py-1">
+            <span className="text-[10.5px] font-semibold text-muted-foreground">
+              书脊配色
+            </span>
+            <div className="flex items-center gap-1">
+              {SPINE_THEME_KEYS.map((key) => {
+                const palette = BOOK_SPINE_THEMES[key];
+                const curTheme = resolveBookSpineTheme({
+                  id: ctxTargetVolume.volumeId,
+                  title: ctxTargetVolume.title,
+                  spineColor: ctxTargetVolume.spineColor,
+                });
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() =>
+                      handleUpdateVolumeAppearance({ spineColor: key }, ctxTargetVolume)
+                    }
+                    title={palette.label}
+                    style={{ background: palette.badgeBg }}
+                    className={cn(
+                      'size-3.5 cursor-pointer rounded-full border border-white/60 transition-transform hover:scale-115',
+                      curTheme.key === key && 'ring-2 ring-primary ring-offset-1'
+                    )}
+                  />
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Delete Book / Volume with inline confirmation */}
+          {(onDeleteDocument || onDeleteFolder) &&
+            (ctxConfirmDelete ? (
+              <div className="flex items-center justify-between gap-1.5 rounded-lg bg-destructive/10 px-2.5 py-1.5">
+                <span className="text-[11px] font-semibold text-destructive">
+                  确认移除此书？
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setCtxConfirmDelete(false)}
+                    className="cursor-pointer rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-background"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="shelf-ctx-delete-confirm-btn"
+                    onClick={() => handleDeleteVolumeOrBook(ctxTargetVolume)}
+                    className="cursor-pointer rounded bg-destructive px-2 py-0.5 text-[11px] font-bold text-white"
+                  >
+                    确认移除
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <button
+                type="button"
+                role="menuitem"
+                data-testid="shelf-ctx-delete-btn"
+                onClick={() => setCtxConfirmDelete(true)}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-destructive transition-colors hover:bg-destructive/10"
+              >
+                <Trash2 className="size-3.5" />
+                <span>移除此书籍</span>
+              </button>
+            ))}
+        </div>
+      )}
+
+      {/* ================= CATEGORY FOLDER PILL RIGHT-CLICK MENU ================= */}
+      {catCtxMenu && (
+        <div
+          key={`cat-ctx-${catCtxMenu.animKey}`}
+          role="menu"
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          }}
+          style={{
+            position: 'fixed',
+            left: `${catCtxMenu.x}px`,
+            top: `${catCtxMenu.y}px`,
+          }}
+          className="dmplan-context-menu-pop z-50 flex w-[182px] flex-col gap-0.5 rounded-xl border bg-popover/96 p-1.5 text-xs text-popover-foreground shadow-float backdrop-blur-md"
+        >
+          <button
+            type="button"
+            onClick={() => {
+              const target = categoryFolders.find((c) => c.id === catCtxMenu.categoryId);
+              if (target) {
+                setRenamingCategoryId(target.id);
+                setRenameCategoryDraft(target.name);
+              }
+              setCatCtxMenu(null);
+            }}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium hover:bg-muted"
+          >
+            <Pencil className="size-3.5 text-primary" />
+            <span>重命名文件夹</span>
+          </button>
+          {onDeleteFolder && (
+            <button
+              type="button"
+              onClick={() => {
+                const delId = catCtxMenu.categoryId;
+                setCatCtxMenu(null);
+                if (categoryFilter === delId) setCategoryFilter('all');
+                onDeleteFolder(delId);
+              }}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-destructive hover:bg-destructive/10"
+            >
+              <Trash2 className="size-3.5" />
+              <span>删除文件夹（保留书籍）</span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* ================= BOOK VOLUME EDIT DIALOG ================= */}
+      <Dialog
+        open={Boolean(editingTargetVolume)}
+        onOpenChange={(open) => {
+          if (!open) setEditingVolumeId(null);
+        }}
+      >
+        <DialogContent
+          data-testid="shelf-book-edit-dialog"
+          onClick={(e) => e.stopPropagation()}
+          className="max-w-[460px] gap-4"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-bold">
+              <Pencil className="size-4 text-primary" />
+              <span>编辑书籍信息</span>
+            </DialogTitle>
+            <DialogDescription>
+              修改书名、作者、所属收纳文件夹，或个性化定制 3D 书脊配色与封面图片。
+            </DialogDescription>
+          </DialogHeader>
+
+          {editingTargetVolume && (
+            <div className="flex flex-col gap-3.5">
+              <Field className="gap-1.5">
+                <FieldLabel htmlFor="shelf-edit-book-title">书籍名称</FieldLabel>
+                <Input
+                  id="shelf-edit-book-title"
+                  data-testid="shelf-book-edit-title-input"
+                  value={editBookTitle}
+                  onChange={(e) => setEditBookTitle(e.target.value)}
+                  placeholder="输入书籍名称"
+                />
+              </Field>
+
+              <Field className="gap-1.5">
+                <FieldLabel htmlFor="shelf-edit-book-author">作者 / 编者（可选）</FieldLabel>
+                <Input
+                  id="shelf-edit-book-author"
+                  data-testid="shelf-book-edit-author-input"
+                  value={editBookAuthor}
+                  onChange={(e) => setEditBookAuthor(e.target.value)}
+                  placeholder="如：斋藤康毅 / Stephen Prata"
+                />
+              </Field>
+
+              <Field className="gap-1.5">
+                <div className="flex items-center justify-between">
+                  <FieldLabel htmlFor="shelf-edit-book-cat">所属收纳文件夹</FieldLabel>
+                  {onCreateFolder && (
+                    <button
+                      type="button"
+                      onClick={() => setEditBookNewCatOpen((v) => !v)}
+                      className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-primary hover:underline"
+                    >
+                      <FolderPlus className="size-3" />
+                      <span>新建文件夹</span>
+                    </button>
+                  )}
+                </div>
+
+                {editBookNewCatOpen ? (
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      value={editBookNewCatDraft}
+                      onChange={(e) => setEditBookNewCatDraft(e.target.value)}
+                      placeholder="输入新收纳文件夹名..."
+                      className="h-8 text-xs"
+                    />
+                    <Button
+                      type="button"
+                      size="xs"
+                      onClick={() => {
+                        const t = editBookNewCatDraft.trim();
+                        if (!t || !onCreateFolder) return;
+                        const id = onCreateFolder(t, 'category', null);
+                        if (typeof id === 'string' && id) {
+                          setEditBookCategoryId(id);
+                        }
+                        setEditBookNewCatDraft('');
+                        setEditBookNewCatOpen(false);
+                      }}
+                    >
+                      确定
+                    </Button>
+                  </div>
+                ) : (
+                  <NativeSelect
+                    id="shelf-edit-book-cat"
+                    data-testid="shelf-book-edit-category-select"
+                    value={editBookCategoryId}
+                    onChange={(e) => setEditBookCategoryId(e.target.value)}
+                  >
+                    <NativeSelectOption value="__uncategorized__">
+                      未分类（陈列于全部藏书）
+                    </NativeSelectOption>
+                    {categoryFolders.map((cat) => (
+                      <NativeSelectOption key={cat.id} value={cat.id}>
+                        📁 {cat.name}
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
+              </Field>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border bg-subtle/45 p-3">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-semibold text-muted-foreground">
+                    书脊配色：
+                  </span>
+                  {SPINE_THEME_KEYS.map((key) => {
+                    const palette = BOOK_SPINE_THEMES[key];
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setEditBookSpine(key)}
+                        title={palette.label}
+                        style={{ background: palette.badgeBg }}
+                        className={cn(
+                          'size-4 cursor-pointer rounded-full border border-white/60 transition-transform hover:scale-115',
+                          editBookSpine === key && 'ring-2 ring-primary ring-offset-1'
+                        )}
+                      />
+                    );
+                  })}
+                </div>
+
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    coverUploadTargetVolIdRef.current = editingTargetVolume.volumeId;
+                    coverUploadInputRef.current?.click();
+                  }}
+                >
+                  <ImagePlus className="size-3.5" />
+                  <span>上传封面图</span>
+                </Button>
+              </div>
+            </div>
+          )}
+
+          <DialogFooter>
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => setEditingVolumeId(null)}
+            >
+              取消
+            </Button>
+            <Button
+              type="button"
+              data-testid="shelf-book-edit-save-btn"
+              onClick={() => {
+                if (!editingTargetVolume) return;
+                applyVolumePatch(editingTargetVolume, {
+                  title: editBookTitle.trim() || editingTargetVolume.title,
+                  author: editBookAuthor.trim() || undefined,
+                  categoryId:
+                    editBookCategoryId === '__uncategorized__'
+                      ? null
+                      : editBookCategoryId,
+                  spineColor: editBookSpine,
+                });
+                setEditingVolumeId(null);
+              }}
+            >
+              <Check className="size-4" />
+              <span>保存更改</span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* ================= LEVEL 3 CHAPTER DETAIL EDIT DIALOG ================= */}
+      <Dialog open={chapterEditOpen} onOpenChange={setChapterEditOpen}>
+        <DialogContent
+          data-testid="shelf-chapter-edit-dialog"
+          onClick={(e) => e.stopPropagation()}
+          className="max-w-[480px] gap-4"
+        >
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-base font-bold">
+              <Pencil className="size-4 text-primary" />
+              <span>编辑章节与归属书籍</span>
+            </DialogTitle>
+            <DialogDescription>
+              修改章节名称、更换本章节所属的多章书卷（或拆为独立单本藏书），亦可调整所属收纳文件夹或删除本章节。
+            </DialogDescription>
+          </DialogHeader>
+
+          {activeChapterDoc && (
+            <div className="flex flex-col gap-3.5">
+              <Field className="gap-1.5">
+                <FieldLabel htmlFor="shelf-edit-ch-title">章节标题</FieldLabel>
+                <Input
+                  id="shelf-edit-ch-title"
+                  data-testid="shelf-chapter-edit-title-input"
+                  value={editChapterTitle}
+                  onChange={(e) => setEditChapterTitle(e.target.value)}
+                  placeholder="输入章节名称"
+                />
+              </Field>
+
+              <Field className="gap-1.5">
+                <FieldLabel htmlFor="shelf-edit-ch-author">作者（可选）</FieldLabel>
+                <Input
+                  id="shelf-edit-ch-author"
+                  data-testid="shelf-chapter-edit-author-input"
+                  value={editChapterAuthor}
+                  onChange={(e) => setEditChapterAuthor(e.target.value)}
+                  placeholder="输入作者名称"
+                />
+              </Field>
+
+              <Field className="gap-1.5">
+                <div className="flex items-center justify-between">
+                  <FieldLabel htmlFor="shelf-edit-ch-vol">
+                    所属书籍（多章书卷）
+                  </FieldLabel>
+                  {onCreateFolder && (
+                    <button
+                      type="button"
+                      data-testid="shelf-chapter-edit-new-vol-toggle"
+                      onClick={() => setEditChapterNewVolOpen((v) => !v)}
+                      className="inline-flex cursor-pointer items-center gap-1 text-xs font-medium text-primary hover:underline"
+                    >
+                      <Library className="size-3" />
+                      <span>新建书卷</span>
+                    </button>
+                  )}
+                </div>
+
+                {editChapterNewVolOpen ? (
+                  <div className="flex items-center gap-1.5">
+                    <Input
+                      value={editChapterNewVolDraft}
+                      onChange={(e) => setEditChapterNewVolDraft(e.target.value)}
+                      placeholder="输入新书卷名称，如：计算机网络"
+                      className="h-8 text-xs"
+                    />
+                    <Button
+                      type="button"
+                      size="xs"
+                      onClick={() => {
+                        const t = editChapterNewVolDraft.trim();
+                        if (!t || !onCreateFolder) return;
+                        const catId =
+                          editChapterCategoryId === '__uncategorized__'
+                            ? null
+                            : editChapterCategoryId;
+                        const id = onCreateFolder(t, 'volume', catId);
+                        if (typeof id === 'string' && id) {
+                          setEditChapterVolumeId(id);
+                        }
+                        setEditChapterNewVolDraft('');
+                        setEditChapterNewVolOpen(false);
+                      }}
+                    >
+                      新建
+                    </Button>
+                  </div>
+                ) : (
+                  <NativeSelect
+                    id="shelf-edit-ch-vol"
+                    data-testid="shelf-chapter-edit-volume-select"
+                    value={editChapterVolumeId}
+                    onChange={(e) => setEditChapterVolumeId(e.target.value)}
+                  >
+                    <NativeSelectOption value="__standalone__">
+                      📕 拆出为独立单本藏书
+                    </NativeSelectOption>
+                    {volumeFolders.map((vf) => (
+                      <NativeSelectOption key={vf.id} value={vf.id}>
+                        📘 书卷：《{vf.name}》
+                      </NativeSelectOption>
+                    ))}
+                  </NativeSelect>
+                )}
+              </Field>
+
+              <Field className="gap-1.5">
+                <FieldLabel htmlFor="shelf-edit-ch-cat">所属收纳文件夹</FieldLabel>
+                <NativeSelect
+                  id="shelf-edit-ch-cat"
+                  data-testid="shelf-chapter-edit-category-select"
+                  value={editChapterCategoryId}
+                  onChange={(e) => setEditChapterCategoryId(e.target.value)}
+                >
+                  <NativeSelectOption value="__uncategorized__">
+                    未分类（陈列于全部藏书）
+                  </NativeSelectOption>
+                  {categoryFolders.map((cat) => (
+                    <NativeSelectOption key={cat.id} value={cat.id}>
+                      📁 {cat.name}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </Field>
+            </div>
+          )}
+
+          <DialogFooter className="flex items-center justify-between sm:justify-between">
+            {onDeleteDocument && activeChapterDoc ? (
+              editChapterConfirmDelete ? (
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-semibold text-destructive">
+                    确定删除本章？
+                  </span>
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    size="xs"
+                    data-testid="shelf-chapter-edit-delete-confirm-btn"
+                    onClick={() => {
+                      const delId = activeChapterDoc.id;
+                      setChapterEditOpen(false);
+                      handleStepBackOutsideClick();
+                      onDeleteDocument(delId);
+                    }}
+                  >
+                    确认删除
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => setEditChapterConfirmDelete(false)}
+                  >
+                    取消
+                  </Button>
+                </div>
+              ) : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  data-testid="shelf-chapter-edit-delete-btn"
+                  onClick={() => setEditChapterConfirmDelete(true)}
+                  className="text-destructive hover:bg-destructive/10 hover:text-destructive"
+                >
+                  <Trash2 className="size-3.5" />
+                  <span>删除章节</span>
+                </Button>
+              )
+            ) : (
+              <span />
+            )}
+
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setChapterEditOpen(false)}
+              >
+                取消
+              </Button>
+              <Button
+                type="button"
+                data-testid="shelf-chapter-edit-save-btn"
+                onClick={handleSaveChapterEdit}
+              >
+                <Check className="size-4" />
+                <span>保存章节</span>
+              </Button>
+            </div>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 };

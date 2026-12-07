@@ -203,18 +203,107 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
           )
       )
     : [];
-  const validFolderIds = new Set(rawFolders.map((f) => f.id));
   const rawDocs = Array.isArray(db.documents) ? db.documents || [] : [];
-  const normalizedDocs = rawDocs.map((doc) => ({
-    ...doc,
-    folderId: doc.folderId && !validFolderIds.has(doc.folderId) ? null : doc.folderId,
-    sections: Array.isArray(doc.sections)
-      ? doc.sections.map((sec) => ({
-          ...sec,
-          highlights: Array.isArray(sec.highlights) ? sec.highlights : [],
-        }))
-      : [],
+  const docCountByFolder = new Map<string, number>();
+  for (const doc of rawDocs) {
+    if (doc && typeof doc.folderId === 'string' && doc.folderId) {
+      docCountByFolder.set(doc.folderId, (docCountByFolder.get(doc.folderId) ?? 0) + 1);
+    }
+  }
+
+  const normalizedFolders = rawFolders.map((f) => {
+    // If an empty folder was previously created on the 3D Bookshelf before category/volume separation,
+    // promote 0-document un-typed folders to 'category' (top-level收纳文件夹) instead of an empty fake book!
+    const inferredKind: 'volume' | 'category' =
+      f.kind === 'category' || f.kind === 'volume'
+        ? f.kind
+        : (docCountByFolder.get(f.id) ?? 0) === 0
+        ? 'category'
+        : 'volume';
+    return {
+      ...f,
+      kind: inferredKind,
+    };
+  });
+
+  const validVolumeIds = new Set(
+    normalizedFolders.filter((f) => f.kind !== 'category').map((f) => f.id)
+  );
+  const validCategoryIds = new Set(
+    normalizedFolders.filter((f) => f.kind === 'category').map((f) => f.id)
+  );
+
+  const sanitizedFolders = normalizedFolders.map((f) => ({
+    ...f,
+    categoryId:
+      f.kind !== 'category' && f.categoryId && validCategoryIds.has(f.categoryId)
+        ? f.categoryId
+        : null,
   }));
+
+  // Prune legacy 0-card auto-generated pure-reading book decks ("由文档《...》自动创建的知识牌组")
+  // so pure-reading PDF/EPUB/MD books never pollute TodayHub, Quick Deck Tree, or DecksView.
+  const rawCards = Array.isArray(db.cards) ? db.cards || [] : [];
+  const rawTasks = Array.isArray(db.tasks) ? db.tasks || [] : [];
+  const rawFocusSessions = Array.isArray(db.focusSessions) ? db.focusSessions || [] : [];
+  const deckIdsWithCards = new Set(rawCards.map((c) => c.deckId));
+  const deckIdsWithTasks = new Set(
+    rawTasks.map((t) => t.linkedDeckId).filter((v): v is string => Boolean(v))
+  );
+  const deckIdsWithFocus = new Set(
+    rawFocusSessions.map((f) => f.linkedDeckId).filter((v): v is string => Boolean(v))
+  );
+
+  const AUTO_BOOK_DECK_DESC_RE = /^由文档《[\s\S]+》自动创建的(?:知识牌组|章节目录)$/;
+  let survivingDecks = Array.isArray(db.decks) ? [...db.decks] : [];
+  let prunedAnyAutoDeck = true;
+  while (prunedAnyAutoDeck) {
+    prunedAnyAutoDeck = false;
+    const parentIdSet = new Set(
+      survivingDecks.map((d) => d.parentId).filter((v): v is string => Boolean(v))
+    );
+    const nextDecks = survivingDecks.filter((d) => {
+      const isAutoBookDeck = AUTO_BOOK_DECK_DESC_RE.test((d.description || '').trim());
+      if (!isAutoBookDeck) return true;
+      if (
+        deckIdsWithCards.has(d.id) ||
+        parentIdSet.has(d.id) ||
+        deckIdsWithTasks.has(d.id) ||
+        deckIdsWithFocus.has(d.id)
+      ) {
+        return true;
+      }
+      prunedAnyAutoDeck = true;
+      return false;
+    });
+    survivingDecks = nextDecks;
+  }
+  const survivingDeckIds = new Set(survivingDecks.map((d) => d.id));
+
+  const normalizedDocs = rawDocs.map((doc) => {
+    const rawFolderId = doc.folderId || null;
+    // If doc.folderId pointed to a 'category' folder, migrate it to categoryId cleanly
+    const migratedCategoryId =
+      doc.categoryId && validCategoryIds.has(doc.categoryId)
+        ? doc.categoryId
+        : rawFolderId && validCategoryIds.has(rawFolderId)
+        ? rawFolderId
+        : null;
+    const migratedVolumeId =
+      rawFolderId && validVolumeIds.has(rawFolderId) ? rawFolderId : null;
+    return {
+      ...doc,
+      deckId: doc.deckId && survivingDeckIds.has(doc.deckId) ? doc.deckId : '',
+      folderId: migratedVolumeId,
+      categoryId: migratedCategoryId,
+      sections: Array.isArray(doc.sections)
+        ? doc.sections.map((sec) => ({
+            ...sec,
+            highlights: Array.isArray(sec.highlights) ? sec.highlights : [],
+          }))
+        : [],
+    };
+  });
 
   return {
     schemaVersion:
@@ -223,13 +312,13 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
       db.schemaVersion > 0
         ? db.schemaVersion
         : 1,
-    decks: Array.isArray(db.decks) ? db.decks || [] : [],
-    cards: Array.isArray(db.cards) ? db.cards || [] : [],
+    decks: survivingDecks,
+    cards: rawCards,
     documents: normalizedDocs,
-    readerFolders: rawFolders,
+    readerFolders: sanitizedFolders,
     reviewLogs: Array.isArray(db.reviewLogs) ? db.reviewLogs || [] : [],
-    tasks: Array.isArray(db.tasks) ? db.tasks || [] : [],
-    focusSessions: Array.isArray(db.focusSessions) ? db.focusSessions || [] : [],
+    tasks: rawTasks,
+    focusSessions: rawFocusSessions,
     settings: {
       theme:
         rawSettings.theme === 'dark' || rawSettings.theme === 'light'
@@ -273,6 +362,10 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
       hideTutorialInSidebar:
         typeof rawSettings.hideTutorialInSidebar === 'boolean'
           ? rawSettings.hideTutorialInSidebar
+          : false,
+      sidebarCollapsed:
+        typeof rawSettings.sidebarCollapsed === 'boolean'
+          ? rawSettings.sidebarCollapsed
           : false,
       enable3DBookshelf:
         typeof rawSettings.enable3DBookshelf === 'boolean'

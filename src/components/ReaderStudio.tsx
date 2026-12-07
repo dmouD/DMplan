@@ -36,6 +36,7 @@ import {
   HighlightColor,
   PassageHighlight,
   ReaderFolder,
+  ReaderFolderKind,
   ReadingDocument,
   ReadingSection,
   StudySessionMode,
@@ -119,7 +120,11 @@ interface ReaderStudioProps {
   onDeleteDocument: (docId: string) => void;
   onOpenMarkdownImporter: () => void;
   onStartPassageSession: (deckId: string, mode: StudySessionMode) => void;
-  onCreateFolder?: (name: string) => string | void;
+  onCreateFolder?: (
+    name: string,
+    kind?: ReaderFolderKind,
+    categoryId?: string | null
+  ) => string | void;
   onRenameFolder?: (folderId: string, name: string) => void;
   onDeleteFolder?: (folderId: string) => void;
   onMoveDocumentToFolder?: (docId: string, folderId: string | null) => void;
@@ -127,7 +132,8 @@ interface ReaderStudioProps {
   onToggle3DBookshelf?: (enabled: boolean) => void;
   onCommitBookshelfImport?: (
     plan: PlannedBatchImportResult,
-    targetFolderId: string | null
+    targetFolderId: string | null,
+    targetCategoryId?: string | null
   ) => void;
   onUpdateDocumentMeta?: (
     docId: string,
@@ -135,7 +141,7 @@ interface ReaderStudioProps {
   ) => void;
   onUpdateFolderMeta?: (
     folderId: string,
-    patch: Partial<Pick<ReaderFolder, 'coverImageUri' | 'spineColor'>>
+    patch: Partial<ReaderFolder>
   ) => void;
 }
 
@@ -251,6 +257,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   // Dedicated Bookshelf Import Modal & Drag-and-Drop state
   const [bookImportOpen, setBookImportOpen] = useState<boolean>(false);
   const [importDefaultFolderId, setImportDefaultFolderId] = useState<string | null>(null);
+  const [importDefaultCategoryId, setImportDefaultCategoryId] = useState<string | null>(null);
   const [droppedImportFiles, setDroppedImportFiles] = useState<File[]>([]);
   const [classicFormatFilter, setClassicFormatFilter] = useState<
     'all' | 'md-mdx' | 'pdf' | 'epub'
@@ -258,9 +265,11 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
   const openBookImportModal = (
     folderId: string | null = null,
-    droppedFiles?: File[]
+    droppedFiles?: File[],
+    categoryId: string | null = null
   ) => {
     setImportDefaultFolderId(folderId);
+    setImportDefaultCategoryId(categoryId);
     if (droppedFiles && droppedFiles.length > 0) {
       setDroppedImportFiles(droppedFiles);
     }
@@ -301,14 +310,16 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
   const handleCommitBookshelfImportInternal = (
     plan: PlannedBatchImportResult,
-    targetFolderId: string | null
+    targetFolderId: string | null,
+    targetCategoryId: string | null = null
   ) => {
     if (onCommitBookshelfImport) {
-      onCommitBookshelfImport(plan, targetFolderId);
+      onCommitBookshelfImport(plan, targetFolderId, targetCategoryId);
     } else {
       const filed = plan.documents.map((d) => ({
         ...d,
         folderId: targetFolderId ?? d.folderId ?? null,
+        categoryId: targetCategoryId ?? d.categoryId ?? null,
       }));
       setLocalImportedDocs((prev) => [...filed, ...prev]);
     }
@@ -597,11 +608,18 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     }
   };
 
-  const createFolderInternal = (rawName: string): string | null => {
+  const createFolderInternal = (
+    rawName: string,
+    kind: ReaderFolderKind = 'volume',
+    categoryId: string | null = null
+  ): string | null => {
     const trimmed = rawName.trim();
     if (!trimmed) return null;
+    const targetKind: ReaderFolderKind = kind === 'category' ? 'category' : 'volume';
     const existing = folders.find(
-      (f) => f.name.trim().toLowerCase() === trimmed.toLowerCase()
+      (f) =>
+        (f.kind || 'volume') === targetKind &&
+        f.name.trim().toLowerCase() === trimmed.toLowerCase()
     );
     if (existing) {
       setExpandedFolderIds((prev) => {
@@ -613,7 +631,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
       return existing.id;
     }
     if (onCreateFolder) {
-      const createdId = onCreateFolder(trimmed);
+      const createdId = onCreateFolder(trimmed, targetKind, categoryId);
       if (typeof createdId === 'string' && createdId) {
         setExpandedFolderIds((prev) => {
           const next = new Set(prev);
@@ -627,7 +645,13 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     const id = `rf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
     setLocalFolders((prev) => [
       ...prev,
-      { id, name: trimmed, createdAt: new Date().toISOString() },
+      {
+        id,
+        name: trimmed,
+        kind: targetKind,
+        categoryId: targetKind === 'volume' ? categoryId : null,
+        createdAt: new Date().toISOString(),
+      },
     ]);
     setExpandedFolderIds((prev) => {
       const next = new Set(prev);
@@ -635,6 +659,31 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
       return next;
     });
     return id;
+  };
+
+  const handleRenameFolderDirect = (folderId: string, nextName: string) => {
+    const trimmed = nextName.trim();
+    if (!trimmed) return;
+    if (onRenameFolder) {
+      onRenameFolder(folderId, trimmed);
+    } else {
+      setLocalFolders((prev) =>
+        prev.map((f) => (f.id === folderId ? { ...f, name: trimmed } : f))
+      );
+    }
+  };
+
+  const handleUpdateFolderMetaInternal = (
+    folderId: string,
+    patch: Partial<ReaderFolder>
+  ) => {
+    if (onUpdateFolderMeta) {
+      onUpdateFolderMeta(folderId, patch);
+    } else {
+      setLocalFolders((prev) =>
+        prev.map((f) => (f.id === folderId ? { ...f, ...patch } : f))
+      );
+    }
   };
 
   const handleSubmitNewFolder = (e: React.FormEvent) => {
@@ -779,8 +828,11 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           }}
           onOpenBookImportModal={openBookImportModal}
           onSwitchToClassicShelf={() => handleSet3DBookshelf(false)}
-          onCreateFolder={(name) => createFolderInternal(name) || ''}
-          onUpdateFolderMeta={onUpdateFolderMeta}
+          onCreateFolder={(name, kind, catId) =>
+            createFolderInternal(name, kind, catId) || ''
+          }
+          onRenameFolder={handleRenameFolderDirect}
+          onUpdateFolderMeta={handleUpdateFolderMetaInternal}
           onDeleteFolder={handleDeleteFolderInternal}
           onMoveDocumentToFolder={moveDocToFolder}
           onUpdateDocumentMeta={updateDocMetaInternal}
@@ -794,9 +846,12 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           onOpenChange={setBookImportOpen}
           db={effectiveDbForShelf}
           defaultFolderId={importDefaultFolderId}
+          defaultCategoryId={importDefaultCategoryId}
           initialDroppedFiles={droppedImportFiles}
           onClearDroppedFiles={() => setDroppedImportFiles([])}
-          onCreateFolder={(name) => createFolderInternal(name) || ''}
+          onCreateFolder={(name, kind, catId) =>
+            createFolderInternal(name, kind, catId) || ''
+          }
           onCommitBookshelfImport={handleCommitBookshelfImportInternal}
         />
       </div>
@@ -857,9 +912,12 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           onOpenChange={setBookImportOpen}
           db={effectiveDbForShelf}
           defaultFolderId={importDefaultFolderId}
+          defaultCategoryId={importDefaultCategoryId}
           initialDroppedFiles={droppedImportFiles}
           onClearDroppedFiles={() => setDroppedImportFiles([])}
-          onCreateFolder={(name) => createFolderInternal(name) || ''}
+          onCreateFolder={(name, kind, catId) =>
+            createFolderInternal(name, kind, catId) || ''
+          }
           onCommitBookshelfImport={handleCommitBookshelfImportInternal}
         />
       </div>
@@ -867,10 +925,14 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   }
 
   const doneCount = activeDoc.sections.filter((s) => s.completed).length;
-  const deckName =
-    db.decks.find((d) => d.id === activeDoc.deckId)?.name || '默认牌组';
+  const boundDeck = activeDoc.deckId
+    ? db.decks.find((d) => d.id === activeDoc.deckId) || null
+    : null;
+  const deckName = boundDeck?.name || '';
   const linkedCardsCount = db.cards.filter(
-    (c) => c.sourceDocId === activeDoc.id
+    (c) =>
+      c.sourceDocId === activeDoc.id ||
+      (Boolean(boundDeck) && c.deckId === activeDoc.deckId && c.cardType === 'passage')
   ).length;
   const sectionPct =
     activeDoc.sections.length > 0
@@ -1306,7 +1368,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
             </span>
             <span className="text-[12.5px] text-muted-foreground">
               {activeDoc.author ? `作者：${activeDoc.author} · ` : ''}
-              归属牌组：{deckName} · 已关联 {linkedCardsCount} 张卡片
+              {boundDeck
+                ? `归属牌组：${deckName} · 已关联 ${linkedCardsCount} 张卡片`
+                : '纯阅读藏书（不计入复习任务 · 划词转闪卡时按需建组）'}
             </span>
           </div>
           <h2 className="mt-1.5 text-xl font-extrabold tracking-tight">{activeDoc.title}</h2>
@@ -1395,13 +1459,15 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           >
             <span>{viewWholeDoc ? '切换分章节专注精读' : '切换全文通览模式'}</span>
           </Button>
-          <Button
-            type="button"
-            onClick={() => onStartPassageSession(activeDoc.deckId, 'passage')}
-          >
-            <Play className="size-3.5" fill="currentColor" />
-            <span>进入精读复习专场</span>
-          </Button>
+          {boundDeck && linkedCardsCount > 0 && (
+            <Button
+              type="button"
+              onClick={() => onStartPassageSession(activeDoc.deckId, 'passage')}
+            >
+              <Play className="size-3.5" fill="currentColor" />
+              <span>进入精读复习专场</span>
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -1998,6 +2064,23 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
               initialPage={activeDoc.lastPdfPage || 1}
               targetPage={targetPdfPage}
               fallbackPageCount={activeDoc.pageCount || 1}
+              noteValue={
+                noteScope === 'section' && activeSection
+                  ? getEffectiveSectionNote(activeSection)
+                  : getEffectiveDocNote(activeDoc)
+              }
+              noteTitleHint={
+                noteScope === 'section' && activeSection
+                  ? `随章笔记 · ${activeSection.heading}`
+                  : `全书笔记 · 《${activeDoc.title}》`
+              }
+              onChangeNote={(nextText) => {
+                if (noteScope === 'section' && activeSection) {
+                  handleChangeSectionNote(nextText);
+                } else {
+                  handleChangeDocNote(nextText);
+                }
+              }}
               onPageChange={(page) =>
                 updateDocMetaInternal(activeDoc.id, { lastPdfPage: page })
               }
@@ -2498,9 +2581,12 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
         onOpenChange={setBookImportOpen}
         db={effectiveDbForShelf}
         defaultFolderId={importDefaultFolderId}
+        defaultCategoryId={importDefaultCategoryId}
         initialDroppedFiles={droppedImportFiles}
         onClearDroppedFiles={() => setDroppedImportFiles([])}
-        onCreateFolder={(name) => createFolderInternal(name) || ''}
+        onCreateFolder={(name, kind, catId) =>
+          createFolderInternal(name, kind, catId) || ''
+        }
         onCommitBookshelfImport={handleCommitBookshelfImportInternal}
       />
     </div>

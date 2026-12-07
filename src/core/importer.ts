@@ -133,6 +133,7 @@ export function parseMarkdownToStudyPack(params: {
   deckId: string;
   generatePassageCards?: boolean;
   generateConceptCards?: boolean;
+  allowExplicitClozeCards?: boolean;
   resolveSectionDeckId?: (
     section: ReadingSection,
     index: number,
@@ -147,6 +148,7 @@ export function parseMarkdownToStudyPack(params: {
     deckId,
     generatePassageCards = true,
     generateConceptCards = true,
+    allowExplicitClozeCards = true,
     resolveSectionDeckId,
     now = new Date(),
   } = params;
@@ -269,8 +271,8 @@ export function parseMarkdownToStudyPack(params: {
         })
       : deckId;
 
-    // 1. If section already contains explicit {{...}} cloze syntax, create a Cloze card
-    if (/\{\{.+?\}\}/.test(sec.content)) {
+    // 1. If section already contains explicit {{...}} cloze syntax (and review cards are enabled), create a Cloze card
+    if (allowExplicitClozeCards && /\{\{.+?\}\}/.test(sec.content)) {
       generatedCards.push({
         id: uid('card'),
         deckId: targetSecDeckId,
@@ -458,6 +460,7 @@ export interface ImportSourceItem {
       | 'pageCount'
       | 'preferredPdfMode'
       | 'folderId'
+      | 'categoryId'
     >
   >;
 }
@@ -499,6 +502,7 @@ export function planHierarchicalImport(params: {
   hierarchical?: boolean;
   generatePassageCards?: boolean;
   generateConceptCards?: boolean;
+  createReviewDecks?: boolean;
   now?: Date;
 }): PlannedBatchImportResult {
   const {
@@ -508,6 +512,7 @@ export function planHierarchicalImport(params: {
     hierarchical = true,
     generatePassageCards = true,
     generateConceptCards = true,
+    createReviewDecks = true,
     now = new Date(),
   } = params;
 
@@ -634,42 +639,46 @@ export function planHierarchicalImport(params: {
       const docTitle =
         h1Title || preNormalized.title || stripFileExt(item.fileName) || '导入知识牌组';
 
-      let docBaseDeckId: string;
-      if (!hierarchical) {
-        if (mountParentId && getDeck(mountParentId)) {
-          docBaseDeckId = mountParentId;
-          markAncestorsTouched(docBaseDeckId);
+      let docBaseDeckId = '';
+      if (createReviewDecks) {
+        if (!hierarchical) {
+          if (mountParentId && getDeck(mountParentId)) {
+            docBaseDeckId = mountParentId;
+            markAncestorsTouched(docBaseDeckId);
+          } else {
+            docBaseDeckId = ensureDeckChild(
+              docTitle.slice(0, 40),
+              null,
+              `由文档《${docTitle}》自动创建的知识牌组`
+            );
+          }
         } else {
-          docBaseDeckId = ensureDeckChild(
-            docTitle.slice(0, 40),
-            null,
-            `由文档《${docTitle}》自动创建的知识牌组`
+          const baseSegments = declaredDeckPath
+            ? splitDeckPath(declaredDeckPath)
+            : splitDeckPath(docTitle);
+          docBaseDeckId = ensurePath(
+            baseSegments,
+            mountParentId,
+            `由文档《${docTitle}》自动创建的章节目录`
           );
         }
-      } else {
-        const baseSegments = declaredDeckPath
-          ? splitDeckPath(declaredDeckPath)
-          : splitDeckPath(docTitle);
-        docBaseDeckId = ensurePath(
-          baseSegments,
-          mountParentId,
-          `由文档《${docTitle}》自动创建的章节目录`
-        );
-      }
 
-      if (!firstDocFocusDeckId) {
-        firstDocFocusDeckId = docBaseDeckId;
+        if (!firstDocFocusDeckId) {
+          firstDocFocusDeckId = docBaseDeckId;
+        }
       }
 
       const parsed = parseMarkdownToStudyPack({
         markdown: item.content,
         fileName: item.fileName,
         deckId: docBaseDeckId,
-        generatePassageCards,
-        generateConceptCards,
+        generatePassageCards: createReviewDecks && generatePassageCards,
+        generateConceptCards: createReviewDecks && generateConceptCards,
+        allowExplicitClozeCards: createReviewDecks,
         now,
         resolveSectionDeckId: (_sec, _idx, _allSections, meta) => {
           if (
+            !createReviewDecks ||
             !hierarchical ||
             !meta.hasH2 ||
             (!generatePassageCards && !generateConceptCards)

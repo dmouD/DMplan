@@ -1384,6 +1384,50 @@ html.theme-switching *::after {
   animation: book-sheet-turn-prev 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+@keyframes dmplan-ctx-menu-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.92) translateY(-5px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.dmplan-context-menu-pop {
+  transform-origin: var(--ctx-origin, top left);
+  animation: dmplan-ctx-menu-pop 0.19s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes dmplan-pdf-focus-backdrop-in {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes dmplan-pdf-focus-sheet-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.96) translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.dmplan-pdf-focus-backdrop {
+  animation: dmplan-pdf-focus-backdrop-in 0.22s ease-out both;
+}
+
+.dmplan-pdf-focus-sheet {
+  animation: dmplan-pdf-focus-sheet-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 /* ---------- Respect reduced-motion preference ---------- */
 @media (prefers-reduced-motion: reduce) {
   *,
