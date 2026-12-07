@@ -37,7 +37,10 @@ import {
   escapeMarkdownHeadingsInPdfBody,
   extractPdfPageMarker,
   isGarbledPdfTextFragment,
+  isJunkPdfMetadataAuthor,
+  isJunkPdfMetadataTitle,
   normalizeMdxToMarkdown,
+  parseCleanBookFilenameMeta,
   parseEpubBytesToBook,
   parsePdfBytesToBook,
   sanitizePdfExtractedText,
@@ -1714,5 +1717,110 @@ deck: 操作系统 / 第2章 进程与线程
     expect(healedDoc.sections[0].note).toContain('注意 np.dot 的维度匹配规则');
     expect(healedDoc.sections[0].highlights?.length).toBe(1);
     expect(healedDoc.sections[0].highlights?.[0].sectionId).toBe('sec_ch1');
+  });
+
+  it('rejects printer-spooler PDF /Info metadata ("Microsoft Word - titlepage.doc", "user"), extracts clean title & author from watermarked filenames, and skips cover OCR fragments in preview', () => {
+    // 1. Spooler title & OS account author rejection
+    expect(isJunkPdfMetadataTitle('Microsoft Word - titlepage.doc')).toBe(true);
+    expect(isJunkPdfMetadataTitle('cover.indd')).toBe(true);
+    expect(isJunkPdfMetadataTitle('C:\\Documents and Settings\\user\\book.doc')).toBe(true);
+    expect(isJunkPdfMetadataTitle('C++ Primer Plus 第6版 中文版')).toBe(false);
+
+    expect(isJunkPdfMetadataAuthor('user')).toBe(true);
+    expect(isJunkPdfMetadataAuthor('Administrator')).toBe(true);
+    expect(isJunkPdfMetadataAuthor('Microsoft Office User')).toBe(true);
+    expect(isJunkPdfMetadataAuthor('侯捷')).toBe(false);
+    expect(isJunkPdfMetadataAuthor('（美）普拉达著')).toBe(false);
+
+    // 2. Clean title & author extraction from mirror-watermarked filenames (preserving edition markers)
+    expect(
+      parseCleanBookFilenameMeta(
+        'STL源码剖析 (侯捷) (z-library.sk, 1lib.sk, z-lib.sk).pdf',
+        { isFileName: true, extractAuthor: true }
+      )
+    ).toEqual({
+      title: 'STL源码剖析',
+      author: '侯捷',
+      hadMirrorWatermark: true,
+    });
+
+    expect(
+      parseCleanBookFilenameMeta(
+        'C++ Primer Plus：中文版（第六版） (Stephen Prata) (z-library.sk, 1lib.sk, z-lib.sk).pdf',
+        { isFileName: true, extractAuthor: true }
+      )
+    ).toEqual({
+      title: 'C++ Primer Plus：中文版（第六版）',
+      author: 'Stephen Prata',
+      hadMirrorWatermark: true,
+    });
+
+    expect(
+      parseCleanBookFilenameMeta('离散数学 (第2版).pdf', {
+        isFileName: true,
+        extractAuthor: true,
+      })
+    ).toEqual({
+      title: '离散数学 (第2版)',
+      author: undefined,
+      hadMirrorWatermark: false,
+    });
+
+    // 3. Automatic migration healing of already-imported `STL源码剖析` + skipping `封面`/`扉頁` OCR fragments in preview
+    const nowIso = '2026-12-07T14:55:00Z';
+    const rawDb = createEmptyDatabase();
+    rawDb.documents = [
+      {
+        id: 'doc_stl_legacy',
+        title: 'Microsoft Word - titlepage.doc',
+        author: 'user',
+        deckId: '',
+        format: 'pdf',
+        sourceFileName: 'STL源码剖析 (侯捷) (z-library.sk, 1lib.sk, z-lib.sk).pdf',
+        pageCount: 512,
+        markdown: '# Microsoft Word - titlepage.doc',
+        sections: [
+          {
+            id: 'sec_cover',
+            heading: '封面',
+            level: 2,
+            content:
+              '<!-- dmplan-pdf-page: 1 -->\n\n庖ᵀ 解牛 恢恢乎游刃有餘 碁峰腦圖書資料股份有限公司 源碼剖析侯捷碁峰',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_titlepage',
+            heading: '扉頁',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 2 -->\n\nThe Annotated STL Source using SGI STL',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_preface',
+            heading: '庖丁解牛（侯捷自序）',
+            level: 2,
+            content:
+              '<!-- dmplan-pdf-page: 6 -->\n\n源码之前，了无秘密。深入剖析 SGI STL 空间配置器、迭代器、容器与泛型算法的设计哲学。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_cover',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    const migrated = migrateDatabaseIfNeeded(rawDb);
+    const healedStl = migrated.documents[0];
+    expect(healedStl.title).toBe('STL源码剖析');
+    expect(healedStl.author).toBe('侯捷');
+    expect(healedStl.markdown.startsWith('# STL源码剖析')).toBe(true);
+
+    const summary = buildCleanDocumentSummaryPreview(healedStl);
+    expect(summary).toContain('源码之前，了无秘密');
+    expect(summary).not.toContain('碁峰腦圖書資料股份有限公司');
   });
 });

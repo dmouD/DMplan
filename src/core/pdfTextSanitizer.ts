@@ -54,7 +54,7 @@ export function decodePdfPossibleMojibake(raw: string): string {
     for (let i = 0; i < asciiTrimmed.length; i++) {
       bytes[i] = asciiTrimmed.charCodeAt(i) & 0xff;
     }
-    for (const enc of ['utf-8', 'gb18030'] as const) {
+    for (const enc of ['utf-8', 'gb18030', 'big5'] as const) {
       try {
         const decoded = new TextDecoder(enc, { fatal: true }).decode(bytes).trim();
         if (decoded && /[\u4e00-\u9fff\u3040-\u30ff]/.test(decoded)) {
@@ -200,6 +200,156 @@ export function extractPdfPageMarker(sectionContent: string): number | null {
   return Number.isFinite(page) && page >= 1 ? page : null;
 }
 
+const FRONT_MATTER_BOILERPLATE_HEADING_RE =
+  /^(?:封面|扉页|扉頁|书名页?|書名頁?|版权(?:页|声明)?|版權(?:頁|聲明)?|数字版权声明|目录|目錄|contents|table\s+of\s+contents|cover(?:\s+page)?|title\s*page|copyright)$/i;
+
+const MIRROR_DOMAIN_WATERMARK_TRAIL_RE =
+  /\s*[(\[（【][^)\]）】]*(?:z-lib(?:rary)?|1lib|singlelogin|annas-archive|libgen|b-ok|zlib|zlibrary|ebookee|it-ebooks|allitebooks)[^)\]）】]*[)\]）】]\s*$/i;
+
+const EDITION_OR_VOLUME_DESCRIPTOR_RE =
+  /(?:第[一二三四五六七八九十百零\d]+\s*[版册卷季部篇辑印]|(?:\d+(?:st|nd|rd|th)?\s*)?ed(?:ition)?\.?\b|vol(?:ume)?\.?\s*\d+|part\s*\d+|上册|下册|中册|全[一二三四五六七八九十\d]*册|中文版|英文版|双语版|影印版|修订版|珍藏版|典藏版|彩图版|全彩版|高清版|扫描版|文字版|完整版|精校版|译本|原书第|\b(?:19|20)\d{2}\b|pdf|epub|mobi|azw3)/i;
+
+/**
+ * Returns true when a PDF `/Info` `Title` is printer-spooler / typesetting garbage
+ * (such as `Microsoft Word - titlepage.doc`, `cover.indd`, `C:\book\ch1.doc`, or `Untitled`).
+ */
+export function isJunkPdfMetadataTitle(rawTitle: string): boolean {
+  const t = String(rawTitle || '')
+    .replace(/[\u3000\s]+/g, ' ')
+    .trim();
+  if (!t || t.length < 2) return true;
+  if (isGarbledPdfTextFragment(t)) return true;
+
+  // Virtual PDF printer & Office / DTP spooler job names (e.g. "Microsoft Word - titlepage.doc")
+  if (
+    /^(?:microsoft\s+(?:word|powerpoint|excel|visio|office|outlook|publisher)|acrobat\s+distiller|adobe\s+(?:indesign|illustrator|photoshop|acrobat|framemaker)|quarkxpress|wps\s*(?:文字|演示|表格|文档|office)|foxit|camscanner|扫描全能王|pdf\s*(?:creator|factory|print|maker)|pscript5?\.dll)\b/i.test(
+      t
+    )
+  ) {
+    return true;
+  }
+
+  // Raw source / typesetting filenames with file extensions (e.g. "titlepage.doc", "book.dvi", "cover.indd")
+  if (
+    /\.(?:docx?|pptx?|xlsx?|rtf|odt|indd|qxd|fm|dvi|tex|ps|eps|prn|plt|tmp|bak|bmp|jpe?g|png|tiff?|pdf|html?|xml|md|txt)$/i.test(
+      t
+    )
+  ) {
+    return true;
+  }
+
+  // Local filesystem paths embedded by legacy PostScript drivers
+  if (
+    /^[A-Za-z]:[\\/]/.test(t) ||
+    /(?:^|[\s"'])(?:\/Users\/|\/home\/|\\Users\\|\\Documents and Settings\\)/i.test(t)
+  ) {
+    return true;
+  }
+
+  // Generic placeholder titles
+  if (
+    /^(?:untitled(?:\s*[-_]?\s*\d+)?|noname|no\s*title|document\s*\d*|doc\s*\d*|book\s*\d*|slide\s*\d+|presentation\s*\d*|page\s*\d+|title\s*page|titlepage|front\s*matter|cover(?:\s*page)?|未知(?:书名|标题)?|未命名(?:文档)?|新建\s*(?:microsoft|wps|文本文档|文档).*|演示文稿\s*\d*|工作簿\s*\d*|封面|扉页|扉頁|目录|目錄|版权页|版權頁)$/i.test(
+      t
+    )
+  ) {
+    return true;
+  }
+
+  // Pure numbers/punctuation or opaque hex hash strings without readable letters/CJK
+  if (!/[A-Za-z\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]/.test(t)) {
+    return true;
+  }
+  if (/^[0-9a-f_-]{12,}$/i.test(t)) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Returns true when a PDF `/Info` `Author` is a generic OS login / OEM account placeholder
+ * (such as `user`, `Administrator`, `Windows 用户`, `Microsoft Office User`, or `DESKTOP-XXXX`).
+ */
+export function isJunkPdfMetadataAuthor(rawAuthor: string): boolean {
+  const a = String(rawAuthor || '')
+    .replace(/[\u3000\s]+/g, ' ')
+    .trim();
+  if (!a) return true;
+  if (/^[A-Za-z0-9_.-]$/.test(a)) return true;
+  if (isGarbledPdfTextFragment(a)) return true;
+
+  if (
+    /^(?:user|users|admin|administrator|owner|guest|root|system|default|pc|my\s*pc|mypc|laptop|desktop|computer|workstation|windows\s*用户|windows\s*user|microsoft\s*(?:office\s*)?user|office\s*user|wps\s*user|adobe\s*user|acrobat|distiller|hp|dell|lenovo|thinkpad|asus|acer|msi|huawei|xiaomi|macbook|imac|apple|unknown|unnamed|anonymous|none|null|nil|n\/a|na|author|creator|editor|test|temp)$/i.test(
+      a
+    )
+  ) {
+    return true;
+  }
+
+  if (/^(?:win|desktop|laptop|user|admin|pc)-[a-z0-9_-]{3,}$/i.test(a)) {
+    return true;
+  }
+
+  if (
+    /\.(?:docx?|pptx?|xlsx?|indd|pdf|exe|dll)$/i.test(a) ||
+    /^microsoft\s+/i.test(a)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Extracts a clean book title and optional author from an ebook filename (or mirror-watermarked title),
+ * stripping trailing mirror domain watermarks like `(z-library.sk, 1lib.sk, z-lib.sk)` and separating
+ * trailing `(作者)` (e.g. `STL源码剖析 (侯捷)`) while keeping edition markers like `（第六版）` in the title.
+ */
+export function parseCleanBookFilenameMeta(
+  rawName: string,
+  options?: { isFileName?: boolean; extractAuthor?: boolean }
+): { title: string; author?: string; hadMirrorWatermark: boolean } {
+  const isFileName = options?.isFileName ?? true;
+  let working = String(rawName || '').trim();
+  if (isFileName) {
+    working = working.replace(/\.(?:mdx|md|markdown|pdf|epub|txt)$/i, '').trim();
+  }
+
+  let hadMirrorWatermark = false;
+  while (MIRROR_DOMAIN_WATERMARK_TRAIL_RE.test(working)) {
+    hadMirrorWatermark = true;
+    working = working.replace(MIRROR_DOMAIN_WATERMARK_TRAIL_RE, '').trim();
+  }
+
+  let extractedAuthor: string | undefined;
+  if (options?.extractAuthor || hadMirrorWatermark) {
+    const trailingParenMatch = working.match(
+      /^(.+?)\s*[(\uff08]([^()\uff08\uff09]{2,64})[)\uff09]\s*$/
+    );
+    if (trailingParenMatch) {
+      const candidateTitle = trailingParenMatch[1].trim();
+      const candidateAuthor = trailingParenMatch[2]
+        .replace(/\s*,\s*/g, ', ')
+        .trim();
+      if (
+        candidateTitle.length >= 2 &&
+        /[A-Za-z\u3040-\u30FF\u3400-\u9FFF\uAC00-\uD7AF]/.test(candidateAuthor) &&
+        !EDITION_OR_VOLUME_DESCRIPTOR_RE.test(candidateAuthor) &&
+        !isJunkPdfMetadataAuthor(candidateAuthor)
+      ) {
+        working = candidateTitle;
+        extractedAuthor = candidateAuthor;
+      }
+    }
+  }
+
+  return {
+    title: working,
+    author: extractedAuthor,
+    hadMirrorWatermark,
+  };
+}
+
 function isPdfDocumentLike(doc: Pick<ReadingDocument, 'format' | 'sourceFileName'>): boolean {
   if (doc.format === 'pdf') return true;
   return /\.pdf$/i.test((doc.sourceFileName || '').trim());
@@ -214,16 +364,29 @@ export function buildCleanDocumentSummaryPreview(doc: ReadingDocument): string {
     return doc.docNote.trim();
   }
   const isPdf = isPdfDocumentLike(doc);
-  for (let i = 0; i < Math.min(doc.sections.length, 8); i++) {
-    const rawContent = doc.sections[i]?.content || '';
-    const cleaned = isPdf ? sanitizePdfExtractedText(rawContent) : rawContent;
-    const plain = cleaned
+  const extractSectionProse = (secContent: string): string => {
+    const cleaned = isPdf ? sanitizePdfExtractedText(secContent) : secContent;
+    return cleaned
       .replace(/<!--[\s\S]*?-->/g, '')
       .replace(/\*\*\[第\s*\d+\s*页\]\*\*/g, '')
       .replace(/^>\s*(?:当前页段|本节位于|本章起始于|已离线载入)[^\n]*$/gm, '')
       .replace(/[#>*`[\]()!\\-]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
+  };
+
+  // Skip front-cover / title-page / copyright / TOC OCR fragments when real preface/chapter sections exist
+  const skipFrontBoilerplate = doc.sections.length > 2;
+  for (let i = 0; i < Math.min(doc.sections.length, 12); i++) {
+    const sec = doc.sections[i];
+    if (!sec) continue;
+    const normHeading = decodePdfPossibleMojibake(sec.heading || '')
+      .replace(/[\u3000\s]+/g, '')
+      .trim();
+    if (skipFrontBoilerplate && FRONT_MATTER_BOILERPLATE_HEADING_RE.test(normHeading)) {
+      continue;
+    }
+    const plain = extractSectionProse(sec.content || '');
     if (plain.length >= 10 && !isGarbledPdfTextFragment(plain)) {
       return plain.slice(0, 140);
     }
@@ -254,20 +417,28 @@ export function sanitizeLegacyPdfDocument(doc: ReadingDocument): ReadingDocument
     return doc;
   }
 
-  const fallbackName = (doc.sourceFileName || '')
-    .replace(/\.pdf$/i, '')
-    .trim();
+  const fileMeta = parseCleanBookFilenameMeta(doc.sourceFileName || '', {
+    isFileName: true,
+    extractAuthor: true,
+  });
   const decodedTitle = decodePdfPossibleMojibake(doc.title || '');
+  const titleMeta = parseCleanBookFilenameMeta(decodedTitle, {
+    isFileName: false,
+    extractAuthor: false,
+  });
+
   const cleanTitle =
-    decodedTitle && !isGarbledPdfTextFragment(decodedTitle)
-      ? decodedTitle
-      : fallbackName || doc.title || '未命名 PDF 文档';
+    decodedTitle && !isJunkPdfMetadataTitle(decodedTitle)
+      ? titleMeta.hadMirrorWatermark && titleMeta.title
+        ? titleMeta.title
+        : decodedTitle
+      : fileMeta.title || doc.title || '未命名 PDF 文档';
 
   const decodedAuthor = doc.author ? decodePdfPossibleMojibake(doc.author) : '';
   const cleanAuthor =
-    decodedAuthor && !isGarbledPdfTextFragment(decodedAuthor)
+    decodedAuthor && !isJunkPdfMetadataAuthor(decodedAuthor)
       ? decodedAuthor
-      : undefined;
+      : titleMeta.author || fileMeta.author || undefined;
 
   let changed = cleanTitle !== doc.title || cleanAuthor !== doc.author;
   let remappedLastSectionId = doc.lastSectionId;
