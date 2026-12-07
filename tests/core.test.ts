@@ -44,6 +44,7 @@ import {
   parseEpubBytesToBook,
   parsePdfBytesToBook,
   sanitizePdfExtractedText,
+  shouldPreferFilenameTitleOverPdfMeta,
 } from '../src/core/bookParsers';
 import {
   MAX_PDF_MEDIA_BYTES,
@@ -1720,11 +1721,27 @@ deck: 操作系统 / 第2章 进程与线程
   });
 
   it('rejects printer-spooler PDF /Info metadata ("Microsoft Word - titlepage.doc", "user"), extracts clean title & author from watermarked filenames, and skips cover OCR fragments in preview', () => {
-    // 1. Spooler title & OS account author rejection
+    // 1. Spooler title, Calibre/GitBook TOC title, CJK-filename priority & OS account author rejection
     expect(isJunkPdfMetadataTitle('Microsoft Word - titlepage.doc')).toBe(true);
+    expect(isJunkPdfMetadataTitle('Table of Contents')).toBe(true);
+    expect(isJunkPdfMetadataTitle('Contents')).toBe(true);
+    expect(isJunkPdfMetadataTitle('SUMMARY')).toBe(true);
     expect(isJunkPdfMetadataTitle('cover.indd')).toBe(true);
     expect(isJunkPdfMetadataTitle('C:\\Documents and Settings\\user\\book.doc')).toBe(true);
     expect(isJunkPdfMetadataTitle('C++ Primer Plus 第6版 中文版')).toBe(false);
+
+    expect(
+      shouldPreferFilenameTitleOverPdfMeta(
+        '利用Python进行数据分析 原书第2版',
+        'Python for Data Analysis'
+      )
+    ).toBe(true);
+    expect(
+      shouldPreferFilenameTitleOverPdfMeta(
+        'C++ Primer Plus：中文版（第六版）',
+        'C++ Primer Plus 第6版 中文版'
+      )
+    ).toBe(false);
 
     expect(isJunkPdfMetadataAuthor('user')).toBe(true);
     expect(isJunkPdfMetadataAuthor('Administrator')).toBe(true);
@@ -1822,5 +1839,58 @@ deck: 操作系统 / 第2章 进程与线程
     const summary = buildCleanDocumentSummaryPreview(healedStl);
     expect(summary).toContain('源码之前，了无秘密');
     expect(summary).not.toContain('碁峰腦圖書資料股份有限公司');
+
+    // 4. Automatic migration healing of Calibre PDF (`Title: "Table of Contents"`, synthetic `前言与导读 (第 1–2 页)`)
+    const pyDb = createEmptyDatabase();
+    pyDb.documents = [
+      {
+        id: 'doc_py_data',
+        title: 'Table of Contents',
+        author: 'Wes McKinney',
+        deckId: '',
+        format: 'pdf',
+        sourceFileName:
+          '利用Python进行数据分析 原书第2版 (Wes McKinney) (z-library.sk, 1lib.sk, z-lib.sk).pdf',
+        pageCount: 540,
+        markdown: '# Table of Contents',
+        sections: [
+          {
+            id: 'sec_py_front',
+            heading: '前言与导读 (第 1–2 页)',
+            level: 2,
+            content:
+              '<!-- dmplan-pdf-page: 1 -->\n\npowered by Wes McKinney DATA WRANGLING WITH PANDAS 1.1 1.2 1.3',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_py_ch1',
+            heading: '第01章 准备工作',
+            level: 2,
+            content:
+              '<!-- dmplan-pdf-page: 3 -->\n\n本书讲的是利用 Python 进行数据控制、处理、整理、分析等方面的具体细节和基本要点。',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_py_ch2',
+            heading: '第02章 Python语法基础',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 13 -->\n\nIPython 与 Jupyter Notebooks 基础交互。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_py_front',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+    const migratedPy = migrateDatabaseIfNeeded(pyDb).documents[0];
+    expect(migratedPy.title).toBe('利用Python进行数据分析 原书第2版');
+    expect(migratedPy.author).toBe('Wes McKinney');
+    const pySummary = buildCleanDocumentSummaryPreview(migratedPy);
+    expect(pySummary).toContain('本书讲的是利用 Python 进行数据控制');
+    expect(pySummary).not.toContain('powered by Wes McKinney');
   });
 });

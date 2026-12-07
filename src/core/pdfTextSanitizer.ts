@@ -201,7 +201,7 @@ export function extractPdfPageMarker(sectionContent: string): number | null {
 }
 
 const FRONT_MATTER_BOILERPLATE_HEADING_RE =
-  /^(?:封面|扉页|扉頁|书名页?|書名頁?|版权(?:页|声明)?|版權(?:頁|聲明)?|数字版权声明|目录|目錄|contents|table\s+of\s+contents|cover(?:\s+page)?|title\s*page|copyright)$/i;
+  /^(?:封面|扉页|扉頁|书名页?|書名頁?|版权(?:页|声明|信息)?|版權(?:頁|聲明|信息)?|数字版权声明|目录|目錄|总目录|目录及概述|简介|簡介|作译者介绍|本书附赠资源兑换方法|contents|table\s+of\s+contents|toc|cover(?:\s+page)?|title\s*page|copyright|(?:封面与扉页|前言与导读)\s*[(\uff08]第\s*1[^)\uff09]*页[)\uff09])$/i;
 
 const MIRROR_DOMAIN_WATERMARK_TRAIL_RE =
   /\s*[(\[（【][^)\]）】]*(?:z-lib(?:rary)?|1lib|singlelogin|annas-archive|libgen|b-ok|zlib|zlibrary|ebookee|it-ebooks|allitebooks)[^)\]）】]*[)\]）】]\s*$/i;
@@ -246,9 +246,9 @@ export function isJunkPdfMetadataTitle(rawTitle: string): boolean {
     return true;
   }
 
-  // Generic placeholder titles
+  // Generic placeholder, TOC, or front-matter section titles (e.g. Calibre/GitBook "Table of Contents", "SUMMARY", "README")
   if (
-    /^(?:untitled(?:\s*[-_]?\s*\d+)?|noname|no\s*title|document\s*\d*|doc\s*\d*|book\s*\d*|slide\s*\d+|presentation\s*\d*|page\s*\d+|title\s*page|titlepage|front\s*matter|cover(?:\s*page)?|未知(?:书名|标题)?|未命名(?:文档)?|新建\s*(?:microsoft|wps|文本文档|文档).*|演示文稿\s*\d*|工作簿\s*\d*|封面|扉页|扉頁|目录|目錄|版权页|版權頁)$/i.test(
+    /^(?:untitled(?:\s*[-_]?\s*\d+)?|noname|no\s*title|document\s*\d*|doc\s*\d*|book\s*\d*|slide\s*\d+|presentation\s*\d*|page\s*\d+|title\s*page|titlepage|front\s*matter|cover(?:\s*page)?|table\s+of\s+contents|contents|toc|summary|index|readme|introduction|preface|foreword|acknowledg(?:e)?ments?|appendix|bibliography|references|glossary|colophon|copyright(?:\s+page|\s+notice)?|dedication|about\s+the\s+authors?|(?:chapter|part|section|unit|lecture)\s+\d+|gitbook|calibre|sphinx|jupyter(?:\s+notebook)?|未知(?:书名|标题)?|未命名(?:文档)?|新建\s*(?:microsoft|wps|文本文档|文档).*|演示文稿\s*\d*|工作簿\s*\d*|封面|扉页|扉頁|书名页?|書名頁?|目录|目錄|总目录|简介|簡介|前言|序|序言|导读|導讀|概述|索引|附录|参考文献|致谢|版权(?:页|声明|信息)?|版權(?:頁|聲明|信息)?)$/i.test(
       t
     )
   ) {
@@ -350,6 +350,34 @@ export function parseCleanBookFilenameMeta(
   };
 }
 
+const HAS_CJK_OR_KANA_HANGUL_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF]/u;
+
+/**
+ * Returns true when the cleaned filename title should win over the PDF internal `/Info` `Title`:
+ * - `pdfMetaTitle` is missing or flagged as spooler/TOC/placeholder junk; OR
+ * - `fileTitle` is a descriptive CJK book name (e.g. `利用Python进行数据分析 原书第2版`) whereas
+ *   `pdfMetaTitle` has zero CJK characters (pure ASCII template/English string).
+ */
+export function shouldPreferFilenameTitleOverPdfMeta(
+  fileTitle: string,
+  pdfMetaTitle: string
+): boolean {
+  const cleanMeta = String(pdfMetaTitle || '').trim();
+  const cleanFile = String(fileTitle || '').trim();
+  if (!cleanMeta || isJunkPdfMetadataTitle(cleanMeta)) {
+    return true;
+  }
+  if (
+    cleanFile &&
+    !isJunkPdfMetadataTitle(cleanFile) &&
+    HAS_CJK_OR_KANA_HANGUL_RE.test(cleanFile) &&
+    !HAS_CJK_OR_KANA_HANGUL_RE.test(cleanMeta)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function isPdfDocumentLike(doc: Pick<ReadingDocument, 'format' | 'sourceFileName'>): boolean {
   if (doc.format === 'pdf') return true;
   return /\.pdf$/i.test((doc.sourceFileName || '').trim());
@@ -427,12 +455,14 @@ export function sanitizeLegacyPdfDocument(doc: ReadingDocument): ReadingDocument
     extractAuthor: false,
   });
 
-  const cleanTitle =
-    decodedTitle && !isJunkPdfMetadataTitle(decodedTitle)
-      ? titleMeta.hadMirrorWatermark && titleMeta.title
-        ? titleMeta.title
-        : decodedTitle
-      : fileMeta.title || doc.title || '未命名 PDF 文档';
+  const cleanTitle = !shouldPreferFilenameTitleOverPdfMeta(
+    fileMeta.title,
+    decodedTitle
+  )
+    ? titleMeta.hadMirrorWatermark && titleMeta.title
+      ? titleMeta.title
+      : decodedTitle
+    : fileMeta.title || doc.title || '未命名 PDF 文档';
 
   const decodedAuthor = doc.author ? decodePdfPossibleMojibake(doc.author) : '';
   const cleanAuthor =

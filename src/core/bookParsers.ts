@@ -30,6 +30,7 @@ import {
   parseCleanBookFilenameMeta,
   sanitizeLegacyPdfDocument,
   sanitizePdfExtractedText,
+  shouldPreferFilenameTitleOverPdfMeta,
 } from './pdfTextSanitizer';
 
 export {
@@ -45,6 +46,7 @@ export {
   parseCleanBookFilenameMeta,
   sanitizeLegacyPdfDocument,
   sanitizePdfExtractedText,
+  shouldPreferFilenameTitleOverPdfMeta,
 };
 
 export interface SpineThemePalette {
@@ -1165,8 +1167,53 @@ async function renderPdfFirstPageCover(
 
     await page.render({ canvasContext: ctx, canvas, viewport }).promise;
 
+    // Trim excessive blank white bottom margin (common in Calibre/GitBook A4 PDFs where the cover banner sits at the top)
+    let exportCanvas = canvas;
+    try {
+      const { width: cw, height: ch } = canvas;
+      const imgData = ctx.getImageData(0, 0, cw, ch).data;
+      let lastNonWhiteRow = -1;
+      let firstNonWhiteRow = ch;
+      for (let y = 0; y < ch; y++) {
+        const rowOffset = y * cw * 4;
+        for (let x = 4; x < cw - 4; x += 2) {
+          const idx = rowOffset + x * 4;
+          if (imgData[idx] < 248 || imgData[idx + 1] < 248 || imgData[idx + 2] < 248) {
+            if (y < firstNonWhiteRow) firstNonWhiteRow = y;
+            lastNonWhiteRow = y;
+            break;
+          }
+        }
+      }
+      const contentH = lastNonWhiteRow - firstNonWhiteRow + 1;
+      const bottomBlankRatio = (ch - 1 - lastNonWhiteRow) / Math.max(1, ch);
+      if (
+        lastNonWhiteRow > 0 &&
+        contentH >= ch * 0.22 &&
+        bottomBlankRatio >= 0.24
+      ) {
+        const cropTop = Math.max(0, firstNonWhiteRow - 10);
+        const cropBottom = Math.min(ch, lastNonWhiteRow + 12);
+        const cropH = cropBottom - cropTop;
+        if (cropH >= 120 && cropH < ch * 0.85) {
+          const cropped = document.createElement('canvas');
+          cropped.width = cw;
+          cropped.height = cropH;
+          const cctx = cropped.getContext('2d');
+          if (cctx) {
+            cctx.fillStyle = '#ffffff';
+            cctx.fillRect(0, 0, cw, cropH);
+            cctx.drawImage(canvas, 0, cropTop, cw, cropH, 0, 0, cw, cropH);
+            exportCanvas = cropped;
+          }
+        }
+      }
+    } catch {
+      // Fall back to full uncropped page canvas
+    }
+
     const blob: Blob | null = await new Promise((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.86)
+      exportCanvas.toBlob((b) => resolve(b), 'image/jpeg', 0.86)
     );
     if (!blob) return undefined;
     const saved = await storeMediaBlob(blob, `${stripBookExt(fileName)}-cover.jpg`);
@@ -1518,7 +1565,10 @@ async function extractNormalizedBookFromPdfDoc(
       typeof info.Title === 'string' ? decodePdfPossibleMojibake(info.Title) : '';
     const rawAuthor =
       typeof info.Author === 'string' ? decodePdfPossibleMojibake(info.Author) : '';
-    if (rawTitle && !isJunkPdfMetadataTitle(rawTitle)) {
+    if (
+      rawTitle &&
+      !shouldPreferFilenameTitleOverPdfMeta(fileMeta.title, rawTitle)
+    ) {
       const cleanedMetaTitle = parseCleanBookFilenameMeta(rawTitle, {
         isFileName: false,
         extractAuthor: false,
