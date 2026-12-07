@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  BookOpen,
   CheckCircle2,
   Compass,
   Database,
@@ -347,6 +348,37 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
                 <NativeSelectOption value="no">隐藏快捷键提示（极简沉浸）</NativeSelectOption>
               </NativeSelect>
             </Field>
+          </div>
+
+          {/* Interactive 3D Bookshelf Switch */}
+          <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border bg-subtle px-4 py-3.5">
+            <div className="space-y-0.5">
+              <label
+                htmlFor="setting-enable-3d-bookshelf"
+                className="flex cursor-pointer items-center gap-2 text-sm font-semibold text-foreground"
+              >
+                <BookOpen className="size-4 text-primary" />
+                <span>开启交互式 3D 藏书架（精读工作台）</span>
+              </label>
+              <p className="text-xs text-muted-foreground">
+                关闭时保持经典文件夹树效率书架；开启后进入「精读工作台」将展现立式布纹书脊长廊、3D 立体封面与双页扉页展开动效。
+              </p>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <Badge variant={db.settings.enable3DBookshelf ? 'soft' : 'outline'}>
+                {db.settings.enable3DBookshelf ? '已开启 3D 藏书阁' : '当前为经典书架'}
+              </Badge>
+              <Switch
+                id="setting-enable-3d-bookshelf"
+                data-testid="setting-enable-3d-bookshelf"
+                checked={Boolean(db.settings.enable3DBookshelf)}
+                onCheckedChange={(checked) =>
+                  onUpdateSettings({ enable3DBookshelf: checked })
+                }
+                aria-label="开启交互式 3D 藏书架"
+              />
+            </div>
           </div>
 
           {/* Sidebar Tutorial Visibility Switch */}

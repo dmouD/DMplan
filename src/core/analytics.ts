@@ -80,8 +80,11 @@ export function buildDeckTree(decks: Deck[]): DeckNode[] {
 }
 
 export function getDescendantDeckIds(decks: Deck[], rootDeckId: string | null): Set<string> {
-  if (!rootDeckId) {
+  if (rootDeckId === null) {
     return new Set(decks.map((d) => d.id));
+  }
+  if (!rootDeckId.trim() || !decks.some((d) => d.id === rootDeckId)) {
+    return new Set<string>();
   }
   const result = new Set<string>([rootDeckId]);
   let added = true;
@@ -115,78 +118,29 @@ export function canReparentDeck(
 }
 
 export function computeDeckStats(
-  db: DMplanDatabase,
+  db: Pick<DMplanDatabase, 'decks' | 'cards' | 'reviewLogs'>,
   deckId: string | null,
   now: Date = new Date()
 ): DeckDailyStats {
-  const scopeIds = getDescendantDeckIds(db.decks, deckId);
-  const todayKey = toLocalDateKey(now);
-
-  const cards = db.cards.filter((c) => scopeIds.has(c.deckId) && !c.fsrs.suspended);
-  const todayLogs = db.reviewLogs.filter(
-    (l) => l.dateKey === todayKey && scopeIds.has(l.deckId)
-  );
-
-  const newCardsSeenToday = new Set(
-    todayLogs.filter((l) => l.stateBefore === 'new').map((l) => l.cardId)
-  ).size;
-  const reviewsToday = todayLogs.filter((l) => l.stateBefore !== 'new').length;
-
-  // Aggregate daily limits across leaf/target decks
-  const rootDeck = deckId ? db.decks.find((d) => d.id === deckId) : null;
-  const topDecks = db.decks.filter((d) => !d.parentId);
-  const dailyNewLimit = rootDeck
-    ? rootDeck.dailyNewLimit
-    : topDecks.length > 0
-    ? topDecks.reduce((acc, d) => acc + d.dailyNewLimit, 0)
-    : 30;
-  const dailyReviewLimit = rootDeck
-    ? rootDeck.dailyReviewLimit
-    : topDecks.length > 0
-    ? topDecks.reduce((acc, d) => acc + d.dailyReviewLimit, 0)
-    : 200;
-
-  const unseenCards = cards.filter((c) => c.fsrs.state === 'new' && !c.fsrs.mastered);
-  const dueCards = cards.filter((c) => isCardDue(c.fsrs, now));
-  const learningCount = cards.filter(
-    (c) =>
-      !c.fsrs.mastered &&
-      (c.fsrs.state === 'learning' || c.fsrs.state === 'relearning')
-  ).length;
-  const masteredCount = cards.filter(
-    (c) => Boolean(c.fsrs.mastered) || c.fsrs.stability >= 21
-  ).length;
-  const passageCount = cards.filter((c) => c.cardType === 'passage').length;
-
-  const remainingNewQuota = Math.max(0, dailyNewLimit - newCardsSeenToday);
-  const remainingReviewQuota = Math.max(0, dailyReviewLimit - reviewsToday);
-
-  // Average predicted retrievability across active learned cards
-  const activeLearned = cards.filter(
-    (c) => c.fsrs.state !== 'new' && c.fsrs.stability > 0
-  );
-  let avgRetention = 100;
-  if (activeLearned.length > 0) {
-    const sum = activeLearned.reduce((acc, c) => {
-      const elapsed = c.fsrs.lastReview
-        ? Math.max(0, (now.getTime() - new Date(c.fsrs.lastReview).getTime()) / 86_400_000)
-        : 0;
-      return acc + computeRetrievability(elapsed, c.fsrs.stability);
-    }, 0);
-    avgRetention = Math.round((sum / activeLearned.length) * 100);
+  if (deckId === null) {
+    return computeAllDeckStatsMap(db, now).globalStats;
   }
-
+  const snap = computeAllDeckStatsMap(db, now);
+  const exact = snap.statsByDeckId.get(deckId);
+  if (exact) {
+    return exact;
+  }
   return {
-    deckId: deckId || 'all',
-    totalCards: cards.length,
-    dueCount: Math.min(dueCards.length, remainingReviewQuota),
-    newAvailableCount: Math.min(unseenCards.length, remainingNewQuota),
-    learningCount,
-    masteredCount,
-    passageCount,
-    studiedTodayNew: newCardsSeenToday,
-    studiedTodayReview: reviewsToday,
-    averageRetention: avgRetention,
+    deckId: deckId || 'none',
+    totalCards: 0,
+    dueCount: 0,
+    newAvailableCount: 0,
+    learningCount: 0,
+    masteredCount: 0,
+    passageCount: 0,
+    studiedTodayNew: 0,
+    studiedTodayReview: 0,
+    averageRetention: 100,
   };
 }
 
@@ -365,27 +319,40 @@ export function computeAllDeckStatsMap(
   };
 
   const globalAcc = createRawDeckAcc();
+  let globalDueCapped = 0;
+  let globalNewCapped = 0;
   for (const root of deckTree) {
     const rootAcc = rollupNode(root);
     mergeRawDeckAcc(globalAcc, rootAcc);
+    const rootSt = statsByDeckId.get(root.id);
+    if (rootSt) {
+      globalDueCapped += rootSt.dueCount;
+      globalNewCapped += rootSt.newAvailableCount;
+    }
   }
 
-  const topDecks = db.decks.filter((d) => !d.parentId);
-  const globalNewLimit =
-    topDecks.length > 0
-      ? topDecks.reduce((sum, d) => sum + d.dailyNewLimit, 0)
-      : 30;
-  const globalReviewLimit =
-    topDecks.length > 0
-      ? topDecks.reduce((sum, d) => sum + d.dailyReviewLimit, 0)
-      : 200;
+  const globalNewSeenToday = globalAcc.seenNewCardIds
+    ? globalAcc.seenNewCardIds.size
+    : 0;
+  const globalAvgRetention =
+    globalAcc.activeLearnedCount > 0
+      ? Math.round((globalAcc.retentionSum / globalAcc.activeLearnedCount) * 100)
+      : 100;
 
-  const globalStats = finalizeDeckStatsFromAcc(
-    'all',
-    globalAcc,
-    globalNewLimit,
-    globalReviewLimit
-  );
+  // Global dueCount & newAvailableCount strictly sum each root deck's own quota-capped actionable count
+  // so 0-card or low-card decks can NEVER leak unused dailyNewLimit quota into other subjects!
+  const globalStats: DeckDailyStats = {
+    deckId: 'all',
+    totalCards: globalAcc.activeTotal,
+    dueCount: globalDueCapped,
+    newAvailableCount: globalNewCapped,
+    learningCount: globalAcc.learningCount,
+    masteredCount: globalAcc.masteredCount,
+    passageCount: globalAcc.passageCount,
+    studiedTodayNew: globalNewSeenToday,
+    studiedTodayReview: globalAcc.reviewsToday,
+    averageRetention: globalAvgRetention,
+  };
 
   return {
     deckTree,
@@ -428,20 +395,72 @@ export function buildStudyQueue(
     });
   }
 
-  const stats = computeDeckStats(db, deckId, now);
-  const dueCards = eligible
-    .filter((c) => isCardDue(c.fsrs, now))
-    .sort((a, b) => {
-      const aUrgent = a.fsrs.state === 'relearning' || a.fsrs.state === 'learning' ? 0 : 1;
-      const bUrgent = b.fsrs.state === 'relearning' || b.fsrs.state === 'learning' ? 0 : 1;
-      if (aUrgent !== bUrgent) return aUrgent - bUrgent;
-      return new Date(a.fsrs.due).getTime() - new Date(b.fsrs.due).getTime();
-    })
-    .slice(0, stats.dueCount);
+  const sortDueUrgency = (a: StudyCard, b: StudyCard) => {
+    const aUrgent = a.fsrs.state === 'relearning' || a.fsrs.state === 'learning' ? 0 : 1;
+    const bUrgent = b.fsrs.state === 'relearning' || b.fsrs.state === 'learning' ? 0 : 1;
+    if (aUrgent !== bUrgent) return aUrgent - bUrgent;
+    return new Date(a.fsrs.due).getTime() - new Date(b.fsrs.due).getTime();
+  };
 
-  const newCards = eligible
-    .filter((c) => c.fsrs.state === 'new')
-    .slice(0, stats.newAvailableCount);
+  let dueCards: StudyCard[];
+  let newCards: StudyCard[];
+
+  if (deckId === null) {
+    // Enforce each root deck's own daily quota independently so global sessions match TodayHub per-deck counts 1-to-1
+    const snap = computeAllDeckStatsMap(db, now);
+    const collectSubtreeIds = (node: DeckNode, out: Set<string>) => {
+      out.add(node.id);
+      for (const ch of node.children) collectSubtreeIds(ch, out);
+    };
+    const rootDuePool: StudyCard[] = [];
+    const rootNewBuckets: StudyCard[][] = [];
+    for (const root of snap.deckTree) {
+      const rootSt = snap.statsByDeckId.get(root.id);
+      if (!rootSt || (rootSt.dueCount === 0 && rootSt.newAvailableCount === 0)) {
+        continue;
+      }
+      const subIds = new Set<string>();
+      collectSubtreeIds(root, subIds);
+      const rootEligible = eligible.filter((c) => subIds.has(c.deckId));
+      if (rootSt.dueCount > 0) {
+        const rDue = rootEligible
+          .filter((c) => isCardDue(c.fsrs, now))
+          .sort(sortDueUrgency)
+          .slice(0, rootSt.dueCount);
+        rootDuePool.push(...rDue);
+      }
+      if (rootSt.newAvailableCount > 0) {
+        const rNew = rootEligible
+          .filter((c) => c.fsrs.state === 'new')
+          .slice(0, rootSt.newAvailableCount);
+        if (rNew.length > 0) rootNewBuckets.push(rNew);
+      }
+    }
+    dueCards = rootDuePool.sort(sortDueUrgency);
+    // Round-robin new cards across active subjects so learners study a balanced mix
+    newCards = [];
+    let cursor = 0;
+    let addedAny = true;
+    while (addedAny) {
+      addedAny = false;
+      for (const bucket of rootNewBuckets) {
+        if (cursor < bucket.length) {
+          newCards.push(bucket[cursor]);
+          addedAny = true;
+        }
+      }
+      cursor += 1;
+    }
+  } else {
+    const stats = computeDeckStats(db, deckId, now);
+    dueCards = eligible
+      .filter((c) => isCardDue(c.fsrs, now))
+      .sort(sortDueUrgency)
+      .slice(0, stats.dueCount);
+    newCards = eligible
+      .filter((c) => c.fsrs.state === 'new')
+      .slice(0, stats.newAvailableCount);
+  }
 
   if (mode === 'review-only') return dueCards;
   if (mode === 'new-only') return newCards;

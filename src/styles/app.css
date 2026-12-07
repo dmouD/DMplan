@@ -1050,6 +1050,384 @@ html.theme-switching *::after {
   padding: 5px 8px;
 }
 
+/* ---------- Persistent 4-color passage highlights & note badges ---------- */
+.dmplan-hl {
+  color: inherit;
+  border-radius: 4px;
+  padding: 1px 2px;
+  margin: 0 -1px;
+  cursor: pointer;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+  transition: background-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.dmplan-hl-emerald {
+  background-color: rgba(16, 185, 129, 0.22);
+  border-bottom: 2px solid rgba(16, 185, 129, 0.58);
+}
+.dmplan-hl-emerald:hover {
+  background-color: rgba(16, 185, 129, 0.32);
+}
+
+.dmplan-hl-amber {
+  background-color: rgba(245, 158, 11, 0.24);
+  border-bottom: 2px solid rgba(245, 158, 11, 0.65);
+}
+.dmplan-hl-amber:hover {
+  background-color: rgba(245, 158, 11, 0.35);
+}
+
+.dmplan-hl-sky {
+  background-color: rgba(14, 165, 233, 0.2);
+  border-bottom: 2px solid rgba(14, 165, 233, 0.6);
+}
+.dmplan-hl-sky:hover {
+  background-color: rgba(14, 165, 233, 0.32);
+}
+
+.dmplan-hl-rose {
+  background-color: rgba(244, 63, 94, 0.19);
+  border-bottom: 2px solid rgba(244, 63, 94, 0.58);
+}
+.dmplan-hl-rose:hover {
+  background-color: rgba(244, 63, 94, 0.3);
+}
+
+[data-theme='dark'] .dmplan-hl-emerald {
+  background-color: rgba(16, 185, 129, 0.26);
+}
+[data-theme='dark'] .dmplan-hl-amber {
+  background-color: rgba(245, 158, 11, 0.27);
+}
+[data-theme='dark'] .dmplan-hl-sky {
+  background-color: rgba(14, 165, 233, 0.27);
+}
+[data-theme='dark'] .dmplan-hl-rose {
+  background-color: rgba(244, 63, 94, 0.26);
+}
+
+.dmplan-hl.has-note {
+  border-bottom-style: dashed;
+}
+
+.dmplan-hl-note-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  vertical-align: super;
+  margin-left: 2px;
+  margin-right: 2px;
+  padding: 0 4px;
+  height: 15px;
+  border-radius: 999px;
+  font-size: 9.5px;
+  font-weight: 700;
+  line-height: 1;
+  cursor: pointer;
+  user-select: none;
+  color: #ffffff;
+  transition: transform 0.15s ease;
+}
+
+.dmplan-hl-note-dot:hover {
+  transform: scale(1.14);
+}
+
+.dmplan-hl-dot-emerald {
+  background-color: #10b981;
+}
+.dmplan-hl-dot-amber {
+  background-color: #f59e0b;
+}
+.dmplan-hl-dot-sky {
+  background-color: #0ea5e9;
+}
+.dmplan-hl-dot-rose {
+  background-color: #f43f5e;
+}
+
+@keyframes hl-locate-pulse {
+  0% {
+    box-shadow: 0 0 0 0 rgba(20, 184, 134, 0.55);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(20, 184, 134, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(20, 184, 134, 0);
+  }
+}
+
+.dmplan-hl-pulse {
+  animation: hl-locate-pulse 0.65s ease-out 2;
+}
+
+/* =========================================================
+   PDF.JS SELECTABLE TEXT LAYER OVERLAY
+   ========================================================= */
+.dmplan-pdf-text-layer {
+  line-height: 1;
+  text-size-adjust: none;
+  forced-color-adjust: none;
+  transform-origin: 0 0;
+  z-index: 2;
+}
+
+.dmplan-pdf-text-layer :is(span, br) {
+  color: transparent;
+  position: absolute;
+  white-space: pre;
+  cursor: text;
+  transform-origin: 0% 0%;
+}
+
+.dmplan-pdf-text-layer ::selection {
+  background: rgba(20, 184, 134, 0.28);
+  color: transparent;
+}
+
+/* =========================================================
+   INTERACTIVE 3D HARDCOVER BOOKSHELF & TWO-PAGE SPREAD
+   (DMplan Mint-Emerald & Cool Ice-Slate Palette)
+   ========================================================= */
+.dmplan-shelf-stage {
+  background:
+    radial-gradient(ellipse at 50% 22%, #ffffff 0%, #f4faf7 56%, #eaf4f0 100%);
+}
+
+[data-theme='dark'] .dmplan-shelf-stage {
+  background:
+    radial-gradient(ellipse at 50% 22%, rgba(28, 45, 64, 0.94) 0%, rgba(18, 26, 38, 0.98) 65%, #0d131c 100%);
+}
+
+.dmplan-book-spine {
+  position: relative;
+  box-shadow:
+    inset 3px 0 5px rgba(255, 255, 255, 0.19),
+    inset 7px 0 1px rgba(0, 0, 0, 0.16),
+    inset -5px 0 9px rgba(0, 0, 0, 0.34),
+    0 12px 22px -8px rgba(15, 23, 42, 0.24);
+  transition:
+    transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+    filter 0.25s ease;
+}
+
+.dmplan-book-spine::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: repeating-linear-gradient(
+    0deg,
+    rgba(255, 255, 255, 0.025) 0px,
+    rgba(255, 255, 255, 0.025) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+}
+
+.dmplan-book-spine:hover {
+  transform: translateY(-10px);
+  filter: brightness(1.07);
+  box-shadow:
+    inset 3px 0 6px rgba(255, 255, 255, 0.24),
+    inset 7px 0 1px rgba(0, 0, 0, 0.16),
+    inset -5px 0 9px rgba(0, 0, 0, 0.32),
+    0 20px 28px -10px rgba(15, 23, 42, 0.32);
+}
+
+.dmplan-spine-vertical-title {
+  writing-mode: vertical-rl;
+  text-orientation: mixed;
+  letter-spacing: 0.12em;
+}
+
+.dmplan-center-3d-book {
+  transform-style: preserve-3d;
+  transform: perspective(1400px) rotateY(-7deg);
+  transition: transform 0.45s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+  box-shadow:
+    -8px 18px 34px -10px rgba(15, 23, 42, 0.2),
+    0 4px 12px rgba(18, 173, 127, 0.08);
+}
+
+.dmplan-center-3d-book:hover {
+  transform: perspective(1400px) rotateY(-2deg) translateY(-4px);
+  box-shadow:
+    -10px 24px 42px -10px rgba(15, 23, 42, 0.26),
+    0 6px 18px rgba(18, 173, 127, 0.14);
+}
+
+/* Crisp cool-white page-block fore-edge thickness on the right side */
+.dmplan-center-3d-book::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  right: -9px;
+  width: 9px;
+  border-radius: 0 3px 3px 0;
+  background: repeating-linear-gradient(
+    90deg,
+    #f8fafc 0px,
+    #e2e8f0 2px,
+    #ffffff 4px
+  );
+  box-shadow: inset -1px 0 3px rgba(15, 23, 42, 0.14);
+}
+
+/* Spine groove crease on the left side of the front cover */
+.dmplan-center-3d-book::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 10px;
+  width: 3px;
+  z-index: 3;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(15, 23, 42, 0.09),
+    rgba(255, 255, 255, 0.6)
+  );
+}
+
+@keyframes shelf-cover-enter {
+  from {
+    opacity: 0;
+    transform: perspective(1400px) rotateY(-38deg) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: perspective(1400px) rotateY(-7deg) scale(1);
+  }
+}
+
+.dmplan-cover-morph {
+  animation: shelf-cover-enter 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* 3D Hardcover Book Opening Animation (front cover swings open around left spine) */
+@keyframes book-cover-flip-open {
+  0% {
+    opacity: 0;
+    transform: perspective(1600px) rotateY(-54deg) scaleX(0.84) scaleY(0.95);
+  }
+  65% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1600px) rotateY(0deg) scaleX(1) scaleY(1);
+  }
+}
+
+@keyframes book-front-leaf-swing {
+  0% {
+    opacity: 0.92;
+    transform: perspective(1600px) rotateY(0deg);
+  }
+  100% {
+    opacity: 0;
+    transform: perspective(1600px) rotateY(-155deg);
+  }
+}
+
+.dmplan-book-spread {
+  transform-style: preserve-3d;
+  transform-origin: left center;
+  animation: book-cover-flip-open 0.48s cubic-bezier(0.22, 1, 0.36, 1) both;
+  box-shadow:
+    0 24px 52px -16px rgba(15, 23, 42, 0.22),
+    0 4px 16px rgba(18, 173, 127, 0.08);
+}
+
+.dmplan-cover-swing-overlay {
+  transform-origin: left center;
+  pointer-events: none;
+  animation: book-front-leaf-swing 0.46s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Inner Page Turn Animations (TOC pagination & TOC <-> Chapter Detail transitions) */
+@keyframes book-sheet-turn-next {
+  0% {
+    opacity: 0.25;
+    transform: perspective(1500px) rotateY(-22deg) translateX(16px);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1500px) rotateY(0deg) translateX(0);
+  }
+}
+
+@keyframes book-sheet-turn-prev {
+  0% {
+    opacity: 0.25;
+    transform: perspective(1500px) rotateY(22deg) translateX(-16px);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1500px) rotateY(0deg) translateX(0);
+  }
+}
+
+.dmplan-sheet-turn-next {
+  transform-origin: center center;
+  animation: book-sheet-turn-next 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.dmplan-sheet-turn-prev {
+  transform-origin: center center;
+  animation: book-sheet-turn-prev 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes dmplan-ctx-menu-pop {
+  0% {
+    opacity: 0;
+    transform: scale(0.92) translateY(-5px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.dmplan-context-menu-pop {
+  transform-origin: var(--ctx-origin, top left);
+  animation: dmplan-ctx-menu-pop 0.19s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes dmplan-pdf-focus-backdrop-in {
+  0% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes dmplan-pdf-focus-sheet-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.96) translateY(10px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+.dmplan-pdf-focus-backdrop {
+  animation: dmplan-pdf-focus-backdrop-in 0.22s ease-out both;
+}
+
+.dmplan-pdf-focus-sheet {
+  animation: dmplan-pdf-focus-sheet-in 0.26s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 /* ---------- Respect reduced-motion preference ---------- */
 @media (prefers-reduced-motion: reduce) {
   *,

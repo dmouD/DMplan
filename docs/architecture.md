@@ -1,6 +1,6 @@
 # DMplan 仓库架构与模块职责指南
 
-本文档面向 **DMplan (`v1.0.7`)** 开发者与维护者，基于当前仓库源码梳理整体系统架构、双模运行拓扑、目录布局、Go 桌面宿主与后端模块、React/TypeScript 前端核心引擎与 UI 组件边界、样式与安全策略，以及测试与打包基础设施的职责分工。
+本文档面向 **DMplan (`v1.1.0`)** 开发者与维护者，基于当前仓库源码梳理整体系统架构、双模运行拓扑、目录布局、Go 桌面宿主与后端模块、React/TypeScript 前端核心引擎与 UI 组件边界、样式与安全策略，以及测试与打包基础设施的职责分工。
 
 > 相关文档：
 > - 构建、交叉编译、签名与安装说明：[`build-and-packaging.md`](./build-and-packaging.md)
@@ -54,7 +54,7 @@
 +------------------------------------------------------------------------------+
 | 前端工作台 (React 19 + Vite, 运行于 WebView / 浏览器 / jsdom)                |
 |                                                                              |
-|  [18 个视图/组件 src/components/*.tsx] <---> [src/App.tsx 中央 db 状态 & 路由]  |
+|  [24 个视图/组件 src/components/*.tsx] <---> [src/App.tsx 中央 db 状态 & 路由]  |
 |             |                                     |           ^              |
 |             v                                     | 180ms防抖 | 初始化/事件   |
 |  [src/core/ 领域引擎]                              v           |              |
@@ -164,9 +164,11 @@ studyplan_app/
 │   │   ├── globals.css                 # Tailwind v4 入口、@custom-variant dark、明暗主题与语义色 token
 │   │   └── app.css                     # 30 个命名 @keyframes 动效（22 个核心由 E2E 校验）、.dmplan-prose 排版、KaTeX/遮罩/热力图样式
 │   ├── core/
-│   │   ├── analytics.ts                # 牌组树（含环检测）、每日统计、5 模式队列、连续打卡、24 周热力图、预测
+│   │   ├── analytics.ts                # 牌组树（含环检测）、单遍聚合统计、5 模式队列、连续打卡、24 周热力图、预测
+│   │   ├── bookParsers.ts              # MDX / EPUB / PDF 多格式离线解析、封面提取与布纹书脊主题配色引擎
+│   │   ├── domHighlighter.ts           # 非侵入式 DOM 文本节点/内联公式 4 色荧光染色、上下文锚点定位与滚动闪烁
 │   │   ├── fsrs.ts                     # FSRS v4.5/v5 调度引擎、遗忘曲线、假期顺延与日期键工具
-│   │   ├── importer.ts                 # Markdown 拆节抽卡、CSV/TSV 导入导出、牌组导出与备份校验
+│   │   ├── importer.ts                 # Markdown 拆节抽卡、长文笔记导出、CSV/TSV 导入导出与备份校验
 │   │   ├── markdown.ts                 # 离线富文本渲染管道（代码/公式/SVG 保护、KaTeX、挖空、Callout、TOC、DOMPurify、LRU 缓存）
 │   │   ├── mediaStorage.ts             # 双模本地媒体仓库（桌面端 media/ + 浏览器端 IndexedDB）、SVG 安全净化与 dmplan-media:// 解析
 │   │   ├── seedData.ts                 # createEmptyDatabase() 与含 SVG 遮罩图的演示牌组 createSeedDatabase()
@@ -178,17 +180,23 @@ studyplan_app/
 │       ├── AboutStarfieldView.tsx      # 60fps Canvas 深空银河关于页（旋转天穹、光谱恒星、星座连线、流星）
 │       ├── AgentOrganizePanel.tsx      # 网页 AI 与本地 Coding Agent 深链启动器（?raw 嵌入制卡 Skill）
 │       ├── AnimatedNumber.tsx          # 数值平滑递增动效组件
+│       ├── BookImportModal.tsx         # 书架专属多格式书籍导入弹窗与拖拽上传（.md/.mdx/.pdf/.epub）
+│       ├── Bookshelf3DGallery.tsx      # 交互式 3D 立式书脊长廊与双页扉页导读展开组件
 │       ├── CardEditorStudio.tsx        # 5 题型制卡工作台、图片遮罩绘制、批量导入与 AI 整理宿主
 │       ├── CheckInCalendarView.tsx     # 坚持打卡月历与每日详情检查器
-│       ├── DecksView.tsx               # 多级牌组树、卡片检索筛选、标熟/暂停/导出管理
+│       ├── DecksView.tsx               # 多级牌组树、分批渐进挂载卡片浏览、标熟/暂停/导出管理
+│       ├── PassageHighlightOverlay.tsx # 划词上方悬浮 4 色荧光笔/想法气泡条与点击染色区编辑气泡
+│       ├── PassageNoteEditor.tsx       # 随章/全书离线 Markdown 笔记编辑器（公式栏、SVG、Ctrl+V 贴图与同屏预览）
+│       ├── PassageResizableSplit.tsx   # 长文左读右记可拖拽调宽分隔条与宽度记忆 Hook
+│       ├── PdfCanvasReader.tsx         # 离线高清原版 PDF 页面画布与可选文字层阅读器
 │       ├── PlannerDatePicker.tsx       # 视口自适应悬浮完整月历选择器（含快捷日期与当日计划状态点）
 │       ├── PlannerFocusView.tsx        # 当日学习任务清单、番茄钟严格锁全屏遮罩与假期顺延
-│       ├── ReaderStudio.tsx            # 三栏式渐进精读工作台与划词制卡
-│       ├── RichContent.tsx             # 封装 renderRichMarkdown 与交互式挖空点击展开
+│       ├── ReaderStudio.tsx            # 渐进精读工作台（书架收纳、4 色荧光染色、对开分屏笔记本与 .md 笔记导出）
+│       ├── RichContent.tsx             # 封装 renderRichMarkdown、非侵入式高亮染色与 Lightbox 放大预览
 │       ├── SettingsDataView.tsx        # 外观/调度/更新配置、数据目录打开、备份导出导入与清理
 │       ├── Sidebar.tsx                 # 左侧导航栏（NavTab）、滑动指示器、牌组快捷过滤与主题切换
 │       ├── StatsView.tsx               # 核心 KPI、24 周热力图、DHP/FSRS 曲线对比与 14 天负荷预测
-│       ├── StudySessionModal.tsx       # 全屏沉浸式复习与宽屏精读弹窗（支持 Ctrl+Z 撤销与当日重现巩固）
+│       ├── StudySessionModal.tsx       # 全屏沉浸式复习与宽屏精读弹窗（共享随章笔记/划线与防剧透折叠）
 │       ├── TaskPriority.tsx            # 任务优先级元数据、排序、彩色徽章/左侧色条与分段选择器（共享组件）
 │       ├── TodayHub.tsx                # 今日学习总览、学习模式选择、完成度圆环与今日任务
 │       └── TutorialView.tsx            # 6 步交互式图形新手教程

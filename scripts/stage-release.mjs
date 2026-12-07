@@ -22,7 +22,7 @@ import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const version = pkg.version || '1.0.7';
+const version = pkg.version || '1.1.0';
 const shouldBuild = process.argv.includes('--build');
 
 function findDefaultUpdateKeyPath() {

@@ -20,6 +20,8 @@ import { parseMarkdownToStudyPack, planHierarchicalImport } from '../src/core/im
 import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
 import { createInitialFSRSState, toLocalDateKey } from '../src/core/fsrs';
 import { sortTasksByPriority } from '../src/components/TaskPriority';
+import { storeMediaBlob } from '../src/core/mediaStorage';
+import { strToU8, zipSync } from 'fflate';
 import type { DMplanDesktopAPI, StudyCard } from '../src/types/models';
 
 // Enable React 19 act environment
@@ -3273,5 +3275,1139 @@ describe('DMplan End-to-End UI Integration', () => {
     });
     expect(rootToggleBtn.getAttribute('aria-expanded')).toBe('true');
     expect(rootChildrenWrap.getAttribute('data-expanded')).toBe('true');
+  });
+
+  it('supports 4-color floating passage highlights, Split-View Markdown notebook, .md note export, and spoiler-safe bidirectional sync with StudySessionModal', async () => {
+    const now = new Date('2026-12-06T10:00:00Z');
+    const pack = parseMarkdownToStudyPack({
+      markdown: [
+        '# 马尔可夫精读专刊',
+        '',
+        '## 1.1 状态价值与贝尔曼递推',
+        '',
+        '贝尔曼方程揭示了当前状态价值与后继状态期望价值之间的自洽关系，是动态规划与时序差分算法的共同基石。',
+      ].join('\n'),
+      deckId: 'd_mdp',
+      now,
+    });
+
+    const db = createEmptyDatabase();
+    db.decks.push({
+      id: 'd_mdp',
+      name: '强化学习精读组',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 20,
+      dailyReviewLimit: 120,
+      desiredRetention: 0.9,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+    db.documents.push(pack.document);
+    db.cards.push(...pack.generatedCards);
+
+    let exportedPayload: { defaultName: string; content: string } | null = null;
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.0.7',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => JSON.stringify(db)),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async (opts) => {
+        exportedPayload = { defaultName: opts.defaultName, content: opts.content };
+        return { canceled: false, filePath: `C:\\DMplan\\${opts.defaultName}` };
+      }),
+      importFile: vi.fn(async () => ({ canceled: true, files: [] })),
+    };
+
+    await act(async () => {
+      root.render(<App />);
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    // 1. Enter 精读工作台
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
+    });
+
+    // Simulate selecting "当前状态价值与后继状态期望价值" inside reader-section-pane
+    const sectionPane = container.querySelector<HTMLElement>('[data-testid="reader-section-pane"]')!;
+    const pNode = Array.from(sectionPane.querySelectorAll('p')).find((p) =>
+      p.textContent?.includes('当前状态价值与后继状态期望价值')
+    )!;
+    expect(pNode).toBeTruthy();
+    const textNode = pNode.firstChild as Text;
+    const startIdx = textNode.nodeValue!.indexOf('当前状态价值与后继状态期望价值');
+    const endIdx = startIdx + '当前状态价值与后继状态期望价值'.length;
+
+    const selRange = document.createRange();
+    selRange.setStart(textNode, startIdx);
+    selRange.setEnd(textNode, endIdx);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(selRange);
+
+    await act(async () => {
+      sectionPane.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+
+    // Floating toolbar pops up -> open note composer, pick amber color, write thought & save
+    const floatingBar = document.body.querySelector('[data-testid="passage-selection-toolbar"]')!;
+    expect(floatingBar).toBeTruthy();
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="hl-open-note-btn"]')!.click();
+    });
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="hl-color-btn-amber"]')!.click();
+    });
+    const hlNoteTextarea = document.body.querySelector<HTMLTextAreaElement>(
+      '[data-testid="hl-note-textarea"]'
+    )!;
+    const textareaSetter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value'
+    )?.set;
+    await act(async () => {
+      textareaSetter?.call(hlNoteTextarea, '自洽递推是 DP 与 TD 的共同灵魂');
+      hlNoteTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="hl-save-note-btn"]')!.click();
+    });
+
+    // Verify persistent <mark data-hl-color="amber"> + note dot painted in article!
+    const paintedMark = sectionPane.querySelector<HTMLElement>('mark[data-hl-id]')!;
+    expect(paintedMark).toBeTruthy();
+    expect(paintedMark.getAttribute('data-hl-color')).toBe('amber');
+    expect(sectionPane.querySelector('.dmplan-hl-note-dot')).toBeTruthy();
+
+    // Click painted <mark> -> opens ActiveHighlightPopover -> switch color to 'rose'
+    sel.removeAllRanges();
+    await act(async () => {
+      paintedMark.click();
+    });
+    expect(document.body.querySelector('[data-testid="passage-highlight-popover"]')).toBeTruthy();
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="hl-pop-color-rose"]')!.click();
+    });
+    expect(
+      sectionPane.querySelector<HTMLElement>('mark[data-hl-id]')!.getAttribute('data-hl-color')
+    ).toBe('rose');
+
+    // 2. Verify ReaderStudio right sticky companion layout, toggle Split-View notebook, write section note & export .md study notes
+    const readerGrid = container.querySelector<HTMLElement>('[data-testid="reader-studio-grid"]')!;
+    const readerRightDrawer = container.querySelector<HTMLElement>('[data-testid="reader-right-drawer"]')!;
+    expect(readerGrid.className).toContain('lg:flex-row');
+    expect(readerGrid.className).toContain('lg:items-start');
+    expect(readerRightDrawer.className).toContain('lg:sticky');
+    expect(readerRightDrawer.className).toContain('lg:top-0');
+    expect(readerRightDrawer.className).not.toContain('lg:col-span-full');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-split-note-btn"]')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="reader-studio-grid"]')?.getAttribute('data-split-mode')
+    ).toBe('true');
+
+    const secNoteBox = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="reader-section-note-textarea"]'
+    )!;
+    await act(async () => {
+      textareaSetter?.call(secNoteBox, '核心矩阵形式：$V^\\pi = (I - \\gamma P^\\pi)^{-1} R^\\pi$');
+      secNoteBox.dispatchEvent(new Event('input', { bubbles: true }));
+      secNoteBox.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+    });
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-export-notes-btn"]')!.click();
+      await new Promise((r) => setTimeout(r, 20));
+    });
+    expect(exportedPayload).not.toBeNull();
+    expect(exportedPayload!.defaultName).toContain('马尔可夫精读专刊-精读笔记.md');
+    expect(exportedPayload!.content).toContain('核心矩阵形式');
+    expect(exportedPayload!.content).toContain('🔴 易错');
+    expect(exportedPayload!.content).toContain('自洽递推是 DP 与 TD 的共同灵魂');
+
+    // 3. Enter 长文精读复习专场 -> verify right sticky companion layout, draggable splitter, collapse/reopen, spoiler-safe folded note, then edit & sync back!
+    const startPassageBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('进入精读复习专场')
+    )!;
+    await act(async () => {
+      startPassageBtn.click();
+    });
+
+    const sessionSplitRow = container.querySelector<HTMLElement>(
+      '[data-testid="session-passage-split-row"]'
+    )!;
+    const sessionRightPanel = container.querySelector<HTMLElement>(
+      '[data-testid="session-right-sticky-panel"]'
+    )!;
+    expect(sessionSplitRow).toBeTruthy();
+    expect(sessionSplitRow.className).toContain('lg:flex-row');
+    expect(sessionSplitRow.className).toContain('lg:items-start');
+    // Outer split row must NOT carry study-card-enter (transform breaks sticky); left article card carries it instead
+    expect(sessionSplitRow.className).not.toContain('study-card-enter');
+    expect(sessionRightPanel).toBeTruthy();
+    expect(sessionRightPanel.className).toContain('lg:sticky');
+    expect(sessionRightPanel.className).toContain('lg:top-0');
+    // Note panel lives INSIDE right sticky panel, NOT at the bottom of the left article card!
+    expect(sessionRightPanel.querySelector('[data-testid="session-passage-note-panel"]')).toBeTruthy();
+    const leftArticleCard = sessionSplitRow.firstElementChild as HTMLElement;
+    expect(leftArticleCard.querySelector('[data-testid="session-passage-note-panel"]')).toBeNull();
+
+    // Drag vertical resize handle left by 80px -> widens right panel from 380px to 460px & persists in localStorage; double-click resets to 380px
+    const resizeHandle = sessionSplitRow.querySelector<HTMLElement>(
+      '[data-testid="passage-resize-handle"]'
+    )!;
+    expect(resizeHandle).toBeTruthy();
+    expect(sessionRightPanel.style.getPropertyValue('--session-right-w')).toBe('380px');
+    await act(async () => {
+      resizeHandle.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 900 }));
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 820 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    expect(sessionRightPanel.style.getPropertyValue('--session-right-w')).toBe('460px');
+    expect(window.localStorage.getItem('dmplan_passage_right_width_v1')).toBe('460');
+    await act(async () => {
+      resizeHandle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    expect(sessionRightPanel.style.getPropertyValue('--session-right-w')).toBe('380px');
+    expect(window.localStorage.getItem('dmplan_passage_right_width_v1')).toBe('380');
+
+    // Collapse right sticky panel for full-width reading, then reopen from header
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="session-collapse-right-panel-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="session-right-sticky-panel"]')).toBeNull();
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="session-reopen-right-panel-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="session-right-sticky-panel"]')).toBeTruthy();
+
+    // Switch to 批注 tab in right sticky panel -> verify synced highlight quote & note, then switch back to 笔记 tab
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="session-tab-highlights"]')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="session-right-sticky-panel"]')!.textContent
+    ).toContain('自洽递推是 DP 与 TD 的共同灵魂');
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="session-tab-note"]')!.click();
+    });
+
+    // Before reveal: spoiler guard folds the note inside right sticky panel, while highlight <mark> is painted in session prose
+    expect(container.querySelector('[data-testid="session-note-spoiler-guard"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="session-note-revealed-body"]')).toBeNull();
+    expect(container.querySelector('mark[data-hl-color="rose"]')).toBeTruthy();
+
+    // Reveal answer -> automatically unfolds synced section note!
+    const revealBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('显示答案与解析')
+    )!;
+    await act(async () => {
+      revealBtn.click();
+    });
+    const revealedNoteBody = container.querySelector(
+      '[data-testid="session-note-revealed-body"]'
+    )!;
+    expect(revealedNoteBody).toBeTruthy();
+    expect(revealedNoteBody.textContent).toContain('核心矩阵形式');
+
+    // Edit note inside StudySessionModal -> verify real-time sync back to ReaderStudio!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="session-edit-note-btn"]')!.click();
+    });
+    const sessionNoteTextarea = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="session-passage-note-textarea"]'
+    )!;
+    await act(async () => {
+      textareaSetter?.call(
+        sessionNoteTextarea,
+        '核心矩阵形式：$V^\\pi = (I - \\gamma P^\\pi)^{-1} R^\\pi$\n\n复习补充：算子压缩系数为 $\\gamma$。'
+      );
+      sessionNoteTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+      sessionNoteTextarea.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+    });
+
+    // Exit StudySessionModal and check ReaderStudio note textarea reflects the session edit!
+    const exitBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('退出')
+    )!;
+    await act(async () => {
+      exitBtn.click();
+      await new Promise((r) => setTimeout(r, 240));
+    });
+    const updatedReaderNote = container.querySelector<HTMLTextAreaElement>(
+      '[data-testid="reader-section-note-textarea"]'
+    )!;
+    expect(updatedReaderNote.value).toContain('复习补充：算子压缩系数为');
+  });
+
+  it('supports importing MDX/PDF/EPUB onto the bookshelf, dual-mode PDF canvas/reflow reading, and toggling the interactive 3D Bookshelf in Settings & header', async () => {
+    const seed = createSeedDatabase(new Date('2026-12-06T10:00:00Z'));
+    // Add a multi-chapter top-level folder ("计算机组成原理") with 12 chapters (unsorted on disk to verify natural chapter sorting & 2-page TOC pagination)
+    seed.readerFolders = [
+      {
+        id: 'rf_coa',
+        name: '计算机组成原理',
+        createdAt: '2026-12-06T09:00:00Z',
+      },
+    ];
+    for (const chNum of [11, 2, 1, 3, 4, 5, 6, 7, 8, 9, 10, 12]) {
+      seed.documents.push({
+        id: `doc_coa_${chNum}`,
+        title: `第${chNum}章 计算机组成核心专题 ${chNum}`,
+        deckId: seed.decks[0]?.id || 'deck_default',
+        folderId: 'rf_coa',
+        format: 'md',
+        markdown: `# 第${chNum}章 计算机组成核心专题 ${chNum}\n\n## ${chNum}.1 体系结构导论\n\n第 ${chNum} 章核心原理详解。`,
+        sections: [
+          {
+            id: `sec_coa_${chNum}_1`,
+            heading: `${chNum}.1 体系结构导论`,
+            level: 2,
+            content: `第 ${chNum} 章核心原理详解。`,
+            completed: chNum <= 3,
+            highlights: [],
+          },
+        ],
+        lastSectionId: `sec_coa_${chNum}_1`,
+        createdAt: '2026-12-06T09:00:00Z',
+        updatedAt: '2026-12-06T09:00:00Z',
+      });
+    }
+    window.localStorage.setItem('dmplan_database_v1', JSON.stringify(seed));
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // 1. Default enable3DBookshelf is OFF -> clicking 精读工作台 enters upgraded Classic Bookshelf + Reader
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
+    });
+
+    expect(container.querySelector('[data-testid="bookshelf-3d-gallery"]')).toBeNull();
+    expect(container.querySelector('[data-testid="reader-continue-reading-card"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="reader-format-filter-bar"]')).toBeTruthy();
+
+    const cardsBeforeBookImport = JSON.parse(
+      window.localStorage.getItem('dmplan_database_v1')!
+    ).cards.length;
+
+    // 2. Open BookImportModal and import .mdx + .epub + .pdf (default: 0 auto-cards generated!)
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-open-book-import-btn"]')!.click();
+    });
+    expect(document.body.querySelector('[data-testid="book-import-modal"]')).toBeTruthy();
+
+    const mdxFile = new File(
+      [
+        [
+          '---',
+          'title: 深度学习矩阵微积分',
+          'author: Goodfellow',
+          '---',
+          '<Callout type="tip" title="雅可比矩阵">',
+          '链式法则在向量值函数下表现为雅可比矩阵乘积。',
+          '</Callout>',
+        ].join('\n'),
+      ],
+      'matrix-calculus.mdx',
+      { type: 'text/markdown' }
+    );
+
+    const epubBytes = zipSync({
+      mimetype: strToU8('application/epub+zip'),
+      'META-INF/container.xml': strToU8(
+        `<?xml version="1.0"?><container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="content.opf" media-type="application/oebps-package+xml"/></rootfiles></container>`
+      ),
+      'content.opf': strToU8(
+        `<?xml version="1.0"?><package xmlns="http://www.idpf.org/2007/opf" version="2.0"><metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>傲慢与偏见</dc:title><dc:creator>简·奥斯丁</dc:creator></metadata><manifest><item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="c1"/></spine></package>`
+      ),
+      'c1.xhtml': strToU8(
+        `<html xmlns="http://www.w3.org/1999/xhtml"><body><h1>第一章 班纳特庄园</h1><p>凡是有财产的单身汉，必定需要娶位太太，这已经成了一条举世公认的真理。</p></body></html>`
+      ),
+    });
+    const epubFile = new File([epubBytes.slice().buffer], 'pride-and-prejudice.epub', {
+      type: 'application/epub+zip',
+    });
+
+    const pdfBytes = strToU8('%PDF-1.7\n1 0 obj<< /Type /Catalog >>endobj\n%%EOF');
+    const pdfFile = new File([pdfBytes.slice().buffer], 'linear-algebra-notes.pdf', {
+      type: 'application/pdf',
+    });
+
+    const modalInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="book-import-file-input"]'
+    )!;
+    await act(async () => {
+      Object.defineProperty(modalInput, 'files', {
+        value: [mdxFile, epubFile, pdfFile],
+        configurable: true,
+      });
+      modalInput.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    // Wait for lazy pdfjs-dist module load + EPUB/PDF parsing to populate queue
+    for (let attempt = 0; attempt < 30; attempt++) {
+      if (document.body.querySelector('[data-testid="book-import-queue"]')) break;
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 50));
+      });
+    }
+
+    const queueEl = document.body.querySelector('[data-testid="book-import-queue"]')!;
+    expect(queueEl).toBeTruthy();
+    expect(queueEl.textContent).toContain('MDX');
+    expect(queueEl.textContent).toContain('EPUB');
+    expect(queueEl.textContent).toContain('PDF');
+    expect(queueEl.textContent).toContain('傲慢与偏见');
+
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="book-import-confirm-btn"]')!.click();
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event('beforeunload'));
+      await new Promise((r) => setTimeout(r, 30));
+    });
+
+    // Review queue was NOT bloated because BookImportModal defaults to bookshelf-only import
+    const savedAfterImport = JSON.parse(window.localStorage.getItem('dmplan_database_v1')!);
+    expect(savedAfterImport.cards.length).toBe(cardsBeforeBookImport);
+
+    // 3. Switch to imported PDF in Classic Shelf -> verify Dual-Mode PDF Canvas <-> Reflow toggle alongside sticky notebook
+    const pdfDoc = savedAfterImport.documents.find((d: { format?: string }) => d.format === 'pdf')!;
+    expect(pdfDoc).toBeTruthy();
+    await act(async () => {
+      container
+        .querySelector<HTMLElement>(`[data-testid="reader-doc-item-${pdfDoc.id}"] button`)!
+        .click();
+    });
+    expect(container.querySelector('[data-testid="reader-pdf-mode-switcher"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="pdf-canvas-reader"]')).toBeTruthy();
+    expect(container.querySelector('[data-testid="reader-right-drawer"]')).toBeTruthy();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-pdf-mode-reflow"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="pdf-canvas-reader"]')).toBeNull();
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="reader-section-pane"]')!.hidden
+    ).toBe(false);
+
+    // 4. Enable 3D Bookshelf in Settings -> return to 精读工作台 -> verify full 3D Spine Gallery -> Two-Page Spread -> Reader -> Return!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="settings"]')!.click();
+    });
+    const shelfSwitch = container.querySelector<HTMLButtonElement>(
+      '[data-testid="setting-enable-3d-bookshelf"]'
+    )!;
+    expect(shelfSwitch).toBeTruthy();
+    expect(shelfSwitch.getAttribute('data-state')).toBe('unchecked');
+    await act(async () => {
+      shelfSwitch.click();
+    });
+    expect(shelfSwitch.getAttribute('data-state')).toBe('checked');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
+    });
+
+    // Full-stage 3D Spine Gallery is now active (Level 1: 'shelf')!
+    const gallery = container.querySelector<HTMLElement>('[data-testid="bookshelf-3d-gallery"]')!;
+    expect(gallery).toBeTruthy();
+    expect(gallery.getAttribute('data-view-stage')).toBe('shelf');
+    expect(container.querySelector('[data-testid="shelf-3d-center-cover"]')).toBeTruthy();
+
+    // Verify wheel event calls preventDefault() so outer page NEVER pulls down while browsing spines!
+    const wheelEv = new WheelEvent('wheel', {
+      deltaY: 120,
+      bubbles: true,
+      cancelable: true,
+    });
+    await act(async () => {
+      gallery.dispatchEvent(wheelEv);
+    });
+    expect(wheelEv.defaultPrevented).toBe(true);
+
+    // Verify continuous mouse-drag sliding right on the center 3D book:
+    // Dragging left by 130px (> 2 * 58px) slides across 2 books live during mousemove,
+    // and releasing + firing synthetic click does NOT accidentally open the book!
+    const backdropStage = container.querySelector<HTMLElement>(
+      '[data-testid="shelf-3d-backdrop-area"]'
+    )!;
+    const centerCoverBeforeDrag = container.querySelector<HTMLElement>(
+      '[data-testid="shelf-3d-center-cover"]'
+    )!;
+    const titleBeforeDrag = centerCoverBeforeDrag.querySelector('h2')!.textContent;
+
+    await act(async () => {
+      // First reset to index 0 by dragging far right
+      centerCoverBeforeDrag.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 200 })
+      );
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 650 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 650 }));
+    });
+    const firstVolTitle = container
+      .querySelector<HTMLElement>('[data-testid="shelf-3d-center-cover"] h2')!
+      .textContent;
+    expect(firstVolTitle).toBeTruthy();
+
+    // Start mouse-drag on center cover and drag left continuously by 135px (2 steps + 19px elastic remainder)
+    const activeCoverForDrag = container.querySelector<HTMLElement>(
+      '[data-testid="shelf-3d-center-cover"]'
+    )!;
+    await act(async () => {
+      activeCoverForDrag.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 600 })
+      );
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 465 }));
+    });
+    expect(backdropStage.getAttribute('data-dragging')).toBe('true');
+    const titleMidDrag = container
+      .querySelector<HTMLElement>('[data-testid="shelf-3d-center-cover"] h2')!
+      .textContent;
+    expect(titleMidDrag).not.toBe(firstVolTitle);
+    expect(titleBeforeDrag).toBeTruthy();
+
+    // Release mouse and fire browser's post-drag click -> click must be suppressed so viewStage remains 'shelf'!
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 465 }));
+      container
+        .querySelector<HTMLElement>('[data-testid="shelf-3d-center-cover"]')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    expect(backdropStage.getAttribute('data-dragging')).toBe('false');
+    expect(gallery.getAttribute('data-view-stage')).toBe('shelf');
+
+    // Focus top-level folder book "计算机组成原理" -> flip open cover into Level 2 ('book-toc') two-page TOC!
+    const coaSpine = container.querySelector<HTMLButtonElement>(
+      '[data-testid="shelf-3d-spine-rf_coa"]'
+    );
+    if (coaSpine) {
+      await act(async () => {
+        coaSpine.click();
+      });
+    }
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-open-spread-btn"]')!.click();
+    });
+    expect(gallery.getAttribute('data-view-stage')).toBe('book-toc');
+    const tocSpread = container.querySelector('[data-testid="shelf-3d-book-toc-spread"]')!;
+    expect(tocSpread).toBeTruthy();
+    expect(tocSpread.textContent).toContain('《计算机组成原理》全书目录');
+    // Page 1/2 contains naturally sorted 第1章..第10章
+    expect(tocSpread.textContent).toContain('第1章 计算机组成核心专题 1');
+    expect(tocSpread.textContent).toContain('第10章 计算机组成核心专题 10');
+    expect(
+      container.querySelector('[data-testid="shelf-toc-page-indicator"]')!.textContent
+    ).toContain('1 / 2 页');
+
+    // Flip to Page 2/2 of TOC -> verify 第11章 & 第12章 appear -> click 第11章 to enter Level 3 ('chapter-detail')!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-toc-next-page-btn"]')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="shelf-toc-page-indicator"]')!.textContent
+    ).toContain('2 / 2 页');
+    expect(
+      container.querySelector('[data-testid="shelf-toc-chapter-doc_coa_11"]')
+    ).toBeTruthy();
+
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="shelf-toc-chapter-doc_coa_11"]')!.click();
+    });
+    expect(gallery.getAttribute('data-view-stage')).toBe('chapter-detail');
+    expect(
+      container.querySelector('[data-testid="shelf-3d-open-spread"]')!.textContent
+    ).toContain('第11章 计算机组成核心专题 11');
+
+    // Click outside chapter window on 3D shelf backdrop -> steps back from Level 3 ('chapter-detail') to Level 2 ('book-toc')!
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="shelf-3d-backdrop-area"]')!.click();
+    });
+    expect(gallery.getAttribute('data-view-stage')).toBe('book-toc');
+
+    // Click outside TOC window on 3D shelf backdrop again -> closes book back to Level 1 ('shelf')!
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="shelf-3d-backdrop-area"]')!.click();
+    });
+    expect(gallery.getAttribute('data-view-stage')).toBe('shelf');
+
+    // Also verify standalone unfiled EPUB book ("傲慢与偏见") opens & enters Dual-Column Reading!
+    const epubDoc = savedAfterImport.documents.find((d: { format?: string }) => d.format === 'epub')!;
+    const epubSpine = container.querySelector<HTMLButtonElement>(
+      `[data-testid="shelf-3d-spine-${epubDoc.id}"]`
+    );
+    if (epubSpine) {
+      await act(async () => {
+        epubSpine.click();
+      });
+    }
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-open-spread-btn"]')!.click();
+    });
+    const openSpread = container.querySelector('[data-testid="shelf-3d-open-spread"]')!;
+    expect(openSpread).toBeTruthy();
+    expect(openSpread.textContent).toContain('傲慢与偏见');
+    expect(openSpread.textContent).toContain('简·奥斯丁');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-enter-reader-btn"]')!.click();
+    });
+    // Now inside Dual-Column Reader with sticky right notebook and "返回 3D 书架" button!
+    expect(container.querySelector('[data-testid="bookshelf-3d-gallery"]')).toBeNull();
+    expect(
+      container.querySelector('[data-testid="reader-section-pane"]')!.textContent
+    ).toContain('举世公认的真理');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-back-to-3d-shelf-btn"]')!.click();
+    });
+    expect(container.querySelector('[data-testid="bookshelf-3d-gallery"]')).toBeTruthy();
+
+    // One-click switch back to Classic Shelf syncs setting back to false
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-switch-classic-btn"]')!.click();
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event('beforeunload'));
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(container.querySelector('[data-testid="bookshelf-3d-gallery"]')).toBeNull();
+    expect(
+      JSON.parse(window.localStorage.getItem('dmplan_database_v1')!).settings.enable3DBookshelf
+    ).toBe(false);
+  });
+
+  it('supports collapsible 64px sidebar rail, 3D bookshelf category folders + right-click book menu + chapter volume editor, and PDF mouse swipe page-turn + frosted Focus Mode', async () => {
+    const flushEffects = async () =>
+      act(async () => {
+        await new Promise((r) => setTimeout(r, 40));
+      });
+    const nowIso = new Date().toISOString();
+    const seedDb = createEmptyDatabase();
+    seedDb.settings.enable3DBookshelf = true;
+
+    // Seed 1 multi-chapter book volume ("操作系统") + 1 multi-page PDF standalone book
+    const pdfSaved = await storeMediaBlob(
+      new Blob(['%PDF-1.7\n1 0 obj<<>>endobj\n%%EOF'], { type: 'application/pdf' }),
+      'cpp-primer.pdf'
+    );
+    seedDb.readerFolders = [
+      { id: 'rf_os', name: '操作系统', kind: 'volume', createdAt: nowIso },
+      { id: 'rf_net', name: '计算机网络', kind: 'volume', createdAt: nowIso },
+    ];
+    seedDb.documents = [
+      {
+        id: 'doc_os_1',
+        title: '第1章 进程管理',
+        deckId: '',
+        folderId: 'rf_os',
+        format: 'md',
+        markdown: '# 第1章 进程管理\n\n## 1.1 进程控制块\n\nPCB 是进程存在的唯一标志。',
+        sections: [
+          {
+            id: 'sec_os_1',
+            heading: '1.1 进程控制块',
+            level: 2,
+            content: 'PCB 是进程存在的唯一标志。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_os_1',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'doc_cpp_pdf',
+        title: 'C++ Primer Plus 第6版',
+        deckId: '',
+        folderId: null,
+        format: 'pdf',
+        sourceMediaUri: pdfSaved.uri,
+        pageCount: 5,
+        lastPdfPage: 1,
+        preferredPdfMode: 'canvas',
+        markdown: '# C++ Primer Plus 第6版\n\n## 第 1–5 页\n\n<!-- dmplan-pdf-page: 1 -->\n\n正文',
+        sections: [
+          {
+            id: 'sec_cpp_1',
+            heading: '第 1–5 页',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 1 -->\n\n正文',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_cpp_1',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+    window.localStorage.setItem('dmplan_database_v1', JSON.stringify(seedDb));
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushEffects();
+
+    // 1. Collapsible Left Sidebar (256px <-> 64px icon rail) + persistence
+    const sidebar = container.querySelector<HTMLElement>('[data-testid="app-sidebar"]')!;
+    expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="sidebar-collapse-btn"]')!.click();
+    });
+    expect(sidebar.getAttribute('data-collapsed')).toBe('true');
+    // Expand back via Ctrl+B shortcut
+    await act(async () => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'b', ctrlKey: true, bubbles: true })
+      );
+    });
+    expect(sidebar.getAttribute('data-collapsed')).toBe('false');
+
+    // 2. Navigate to 3D Bookshelf -> verify "+ 新建文件夹" creates a top-bar Category Folder (NOT a fake 3D book!)
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
+    });
+    await flushEffects();
+
+    const gallery = container.querySelector<HTMLElement>('[data-testid="bookshelf-3d-gallery"]')!;
+    expect(gallery).toBeTruthy();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-create-category-btn"]')!.click();
+    });
+    const catInput = container.querySelector<HTMLInputElement>(
+      '[data-testid="shelf-3d-new-category-input"]'
+    )!;
+    const nativeInputSetter = Object.getOwnPropertyDescriptor(
+      window.HTMLInputElement.prototype,
+      'value'
+    )!.set!;
+    await act(async () => {
+      nativeInputSetter.call(catInput, '编程与系统');
+      catInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-new-category-confirm"]')!.click();
+    });
+    // Switch back to "全部藏书" to see all books
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-filter-all"]')!.click();
+    });
+
+    // 3. Right-click center 3D book -> blocks native browser menu & opens spring-animated DMplan context menu!
+    const centerCover = container.querySelector<HTMLElement>('[data-testid="shelf-3d-center-cover"]')!;
+    const ctxEv = new MouseEvent('contextmenu', {
+      bubbles: true,
+      cancelable: true,
+      clientX: 320,
+      clientY: 260,
+    });
+    await act(async () => {
+      centerCover.dispatchEvent(ctxEv);
+    });
+    expect(ctxEv.defaultPrevented).toBe(true);
+    const ctxMenu = container.querySelector<HTMLElement>(
+      '[data-testid="shelf-3d-book-context-menu"]'
+    )!;
+    expect(ctxMenu).toBeTruthy();
+
+    // Click "编辑书籍信息..." in right-click menu -> rename book volume & save
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-ctx-edit-btn"]')!.click();
+    });
+    const editBookDialog = document.body.querySelector<HTMLElement>(
+      '[data-testid="shelf-book-edit-dialog"]'
+    )!;
+    expect(editBookDialog).toBeTruthy();
+    const bookTitleInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="shelf-book-edit-title-input"]'
+    )!;
+    await act(async () => {
+      nativeInputSetter.call(bookTitleInput, '操作系统精讲');
+      bookTitleInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="shelf-book-edit-save-btn"]')!
+        .click();
+    });
+    expect(
+      container.querySelector('[data-testid="shelf-3d-center-cover"]')!.textContent
+    ).toContain('操作系统精讲');
+
+    // 4. Open "操作系统精讲" -> enter Chapter Detail -> click "编辑章节" -> move chapter to "计算机网络" volume!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-open-spread-btn"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLElement>('[data-testid="shelf-toc-chapter-doc_os_1"]')!.click();
+    });
+    expect(gallery.getAttribute('data-view-stage')).toBe('chapter-detail');
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-edit-chapter-btn"]')!.click();
+    });
+    const chDialog = document.body.querySelector<HTMLElement>(
+      '[data-testid="shelf-chapter-edit-dialog"]'
+    )!;
+    expect(chDialog).toBeTruthy();
+    const volSelect = document.body.querySelector<HTMLSelectElement>(
+      '[data-testid="shelf-chapter-edit-volume-select"]'
+    )!;
+    await act(async () => {
+      volSelect.value = 'rf_net';
+      volSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="shelf-chapter-edit-save-btn"]')!
+        .click();
+    });
+    // Back button inside Chapter Detail now reflects new parent book volume "计算机网络"!
+    expect(
+      container.querySelector('[data-testid="shelf-detail-back-toc-inline-btn"]')!.textContent
+    ).toContain('计算机网络');
+
+    // Close spread back to Level 1 shelf, focus PDF book "C++ Primer Plus 第6版", and enter PDF Reader!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-close-spread-btn"]')!.click();
+    });
+    const cppSpine = container.querySelector<HTMLButtonElement>(
+      '[data-testid="shelf-3d-spine-doc_cpp_pdf"]'
+    );
+    if (cppSpine) {
+      await act(async () => {
+        cppSpine.click();
+      });
+    }
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-open-spread-btn"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-enter-reader-btn"]')!.click();
+    });
+    for (let attempt = 0; attempt < 30; attempt++) {
+      if (container.querySelector('[data-testid="pdf-jsdom-stage"]')) break;
+      await flushEffects();
+    }
+
+    // 5. PDF Mouse Left/Right Swipe Page-Turning & Frosted-Glass Centered Focus Mode!
+    const pdfReader = container.querySelector<HTMLElement>('[data-testid="pdf-canvas-reader"]')!;
+    expect(pdfReader).toBeTruthy();
+    expect(pdfReader.getAttribute('data-current-page')).toBe('1');
+
+    const pdfNormalStage = container.querySelector<HTMLElement>('[data-testid="pdf-normal-stage"]')!;
+    // Swipe Left (-110px) -> flips from Page 1 to Page 2!
+    await act(async () => {
+      pdfNormalStage.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 420, clientY: 240 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 310, clientY: 242 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 310, clientY: 242 })
+      );
+    });
+    expect(pdfReader.getAttribute('data-current-page')).toBe('2');
+
+    // Swipe Right (+110px) -> flips back from Page 2 to Page 1!
+    await act(async () => {
+      pdfNormalStage.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 300, clientY: 240 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 410, clientY: 240 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 410, clientY: 240 })
+      );
+    });
+    expect(pdfReader.getAttribute('data-current-page')).toBe('1');
+
+    // Enter Frosted-Glass Centered Focus Mode -> swipe page inside Focus Mode -> toggle Quick Note drawer -> click blurred backdrop to exit!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="pdf-enter-focus-btn"]')!.click();
+    });
+    expect(pdfReader.getAttribute('data-focus-mode')).toBe('true');
+    const focusOverlay = document.body.querySelector<HTMLElement>(
+      '[data-testid="pdf-focus-mode-overlay"]'
+    )!;
+    expect(focusOverlay).toBeTruthy();
+
+    const focusStage = document.body.querySelector<HTMLElement>('[data-testid="pdf-focus-stage"]')!;
+    await act(async () => {
+      focusStage.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 500, clientY: 300 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 380, clientY: 302 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 380, clientY: 302 })
+      );
+    });
+    expect(pdfReader.getAttribute('data-current-page')).toBe('2');
+
+    // Open translucent Focus Quick-Note Drawer
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="pdf-focus-note-toggle-btn"]')!
+        .click();
+    });
+    expect(
+      document.body.querySelector('[data-testid="pdf-focus-note-drawer"]')
+    ).toBeTruthy();
+
+    // Click outside blurred backdrop -> exits Focus Mode smoothly!
+    await act(async () => {
+      focusOverlay.click();
+    });
+    expect(pdfReader.getAttribute('data-focus-mode')).toBe('false');
+    expect(document.body.querySelector('[data-testid="pdf-focus-mode-overlay"]')).toBeNull();
+  });
+
+  it('never jumps to another book when swiping PDF pages after importing a different book, and cleans garbled PDF previews on 3D Bookshelf', async () => {
+    const flushEffects = async () =>
+      act(async () => {
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+    // Build a valid minimal 1-page PDF so PDF.js opens cleanly in jsdom without warnings
+    const validMinimalPdf = [
+      '%PDF-1.4',
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+      '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+      '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj',
+      'xref',
+      '0 4',
+      '0000000000 65535 f ',
+      '0000000009 00000 n ',
+      '0000000058 00000 n ',
+      '0000000115 00000 n ',
+      'trailer << /Size 4 /Root 1 0 R >>',
+      'startxref',
+      '184',
+      '%%EOF',
+    ].join('\n');
+
+    const nlpPdfSaved = await storeMediaBlob(
+      new Blob([validMinimalPdf], { type: 'application/pdf' }),
+      'deep-learning-nlp.pdf'
+    );
+
+    const nowIso = new Date().toISOString();
+    const seedDb = createEmptyDatabase();
+    seedDb.settings.enable3DBookshelf = true;
+    seedDb.documents = [
+      {
+        id: 'doc_nlp_pdf',
+        title: '深度学习进阶：自然语言处理 (斋藤康毅)',
+        deckId: '',
+        folderId: null,
+        format: 'pdf',
+        sourceFileName: 'deep-learning-nlp.pdf',
+        sourceMediaUri: nlpPdfSaved.uri,
+        pageCount: 12,
+        lastPdfPage: 1,
+        preferredPdfMode: 'canvas',
+        markdown:
+          '# 深度学习进阶：自然语言处理 (斋藤康毅)\n\n## 前言与导读 (第 1–3 页)\n\n<!-- dmplan-pdf-page: 1 -->\n\n**[第 3 页]**\n\nහංෲ\u115f\u0dca\u0d9en',
+        sections: [
+          {
+            id: 'sec_nlp_front',
+            heading: '前言与导读 (第 1–3 页)',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 1 -->\n\n**[第 3 页]**\n\nහංෲ\u115f\u0dca\u0d9en',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_nlp_copy',
+            heading: '版权声明',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 4 -->\n\n> 本节位于第 4–5 页。',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_nlp_ch1',
+            heading: '第1章 神经网络的复习',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 8 -->\n\n> 本节位于第 8–12 页。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_nlp_front',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+    window.localStorage.setItem('dmplan_database_v1', JSON.stringify(seedDb));
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushEffects();
+
+    // 1. Navigate to 3D Bookshelf and import a SECOND book ("C++ Primer Plus 第6版"), which sets App's readerDocId to C++ Primer Plus!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
+    });
+    await flushEffects();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-import-btn"]')!.click();
+    });
+    await flushEffects();
+
+    const fileInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="book-import-file-input"]'
+    )!;
+    const cppFile = new File(
+      ['# C++ Primer Plus 第6版\n\n## 第1章 预备知识\n\nC++ 编译与链接流程详解。'],
+      'cpp-primer-plus.md',
+      { type: 'text/markdown' }
+    );
+    await act(async () => {
+      Object.defineProperty(fileInput, 'files', {
+        value: [cppFile],
+        configurable: true,
+      });
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    for (let i = 0; i < 15; i++) {
+      if (
+        document.body.querySelector('[data-testid="book-import-queue"]') &&
+        !document.body.querySelector<HTMLButtonElement>('[data-testid="book-import-confirm-btn"]')
+          ?.disabled
+      ) {
+        break;
+      }
+      await flushEffects();
+    }
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="book-import-confirm-btn"]')!
+        .click();
+    });
+    await flushEffects();
+
+    // 2. On the 3D Bookshelf, focus `深度学习进阶：自然语言处理 (斋藤康毅)` and open its Level 3 Chapter Detail spread
+    const nlpSpine = container.querySelector<HTMLButtonElement>(
+      '[data-testid="shelf-3d-spine-doc_nlp_pdf"]'
+    );
+    if (nlpSpine) {
+      await act(async () => {
+        nlpSpine.click();
+      });
+    }
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-open-spread-btn"]')!.click();
+    });
+
+    const openSpread = container.querySelector<HTMLElement>('[data-testid="shelf-3d-open-spread"]')!;
+    expect(openSpread).toBeTruthy();
+    expect(openSpread.textContent).toContain('深度学习进阶：自然语言处理');
+    // Legacy garbled text `හංෲ` must NEVER appear in the Chapter Detail preview!
+    expect(openSpread.textContent).not.toContain('හංෲ');
+    expect(openSpread.textContent).toContain('版权声明');
+
+    // 3. Enter Reading Studio for `深度学习进阶：自然语言处理` and swipe left twice (Page 1 -> Page 2 -> Page 3)
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-enter-reader-btn"]')!.click();
+    });
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (container.querySelector('[data-testid="pdf-jsdom-stage"]')) break;
+      await flushEffects();
+    }
+
+    const pdfReader = container.querySelector<HTMLElement>('[data-testid="pdf-canvas-reader"]')!;
+    expect(pdfReader).toBeTruthy();
+    expect(pdfReader.getAttribute('data-current-page')).toBe('1');
+    expect(container.textContent).toContain('深度学习进阶：自然语言处理');
+
+    const pdfStage = container.querySelector<HTMLElement>('[data-testid="pdf-normal-stage"]')!;
+    // First page swipe: Page 1 -> Page 2 (previously triggered setSelectedDocId(initialDocId) jumping to C++ Primer Plus!)
+    await act(async () => {
+      pdfStage.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 450, clientY: 240 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 310, clientY: 242 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 310, clientY: 242 })
+      );
+    });
+    await flushEffects();
+
+    // Must STILL be on `深度学习进阶：自然语言处理` Page 2, NOT jumped to `C++ Primer Plus 第6版`!
+    const pdfReaderAfterSwipe1 = container.querySelector<HTMLElement>(
+      '[data-testid="pdf-canvas-reader"]'
+    )!;
+    expect(pdfReaderAfterSwipe1).toBeTruthy();
+    expect(pdfReaderAfterSwipe1.getAttribute('data-current-page')).toBe('2');
+    expect(container.querySelector('h2')?.textContent).toContain('深度学习进阶：自然语言处理');
+    expect(container.querySelector('h2')?.textContent).not.toContain('C++ Primer Plus');
+
+    // Second page swipe: Page 2 -> Page 3
+    const pdfStage2 = container.querySelector<HTMLElement>('[data-testid="pdf-normal-stage"]')!;
+    await act(async () => {
+      pdfStage2.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 450, clientY: 240 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 310, clientY: 242 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 310, clientY: 242 })
+      );
+    });
+    await flushEffects();
+
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="pdf-canvas-reader"]')!
+        .getAttribute('data-current-page')
+    ).toBe('3');
+    expect(container.querySelector('h2')?.textContent).toContain('深度学习进阶：自然语言处理');
+
+    // 4. Return to 3D Bookshelf and click "继续沉浸精读与随书笔记" -> resumes directly at Page 3!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-back-to-3d-shelf-btn"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-open-spread-btn"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-enter-reader-btn"]')!.click();
+    });
+    await flushEffects();
+
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="pdf-canvas-reader"]')!
+        .getAttribute('data-current-page')
+    ).toBe('3');
   });
 });

@@ -20,6 +20,8 @@ import {
   AppSettings,
   Deck,
   DMplanDatabase,
+  HighlightColor,
+  PassageHighlight,
   PlanTask,
   PlatformInfo,
   Rating,
@@ -52,7 +54,9 @@ import {
 import {
   exportDeckToMarkdown,
   exportDeckToTSV,
+  exportDocumentNotesToMarkdown,
   PlannedBatchImportResult,
+  resolveLinkedSectionForCard,
   validateImportedDatabase,
 } from './core/importer';
 import { exportAllMediaBundle, importMediaBundle } from './core/mediaStorage';
@@ -1061,6 +1065,42 @@ export const App: React.FC = () => {
     [handleExportText]
   );
 
+  const handleToggleSidebarCollapse = useCallback(() => {
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            settings: {
+              ...prev.settings,
+              sidebarCollapsed: !prev.settings.sidebarCollapsed,
+            },
+          }
+        : prev
+    );
+  }, []);
+
+  // Global Ctrl+B / Cmd+B shortcut to toggle sidebar expand/collapse (outside text inputs/editors)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
+        const el = document.activeElement as HTMLElement | null;
+        const tag = el?.tagName;
+        if (
+          tag === 'INPUT' ||
+          tag === 'TEXTAREA' ||
+          tag === 'SELECT' ||
+          el?.isContentEditable
+        ) {
+          return;
+        }
+        e.preventDefault();
+        handleToggleSidebarCollapse();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleToggleSidebarCollapse]);
+
   if (!db) {
     return (
       <div className="app-splash grid h-screen place-items-center bg-background">
@@ -1074,13 +1114,15 @@ export const App: React.FC = () => {
 
   return (
     <TooltipProvider delayDuration={300}>
-    <div className="grid h-screen grid-cols-[214px_minmax(0,1fr)] overflow-hidden bg-background min-[981px]:grid-cols-[256px_minmax(0,1fr)]">
+    <div className="flex h-screen overflow-hidden bg-background">
       <Sidebar
         db={db}
         theme={theme}
         activeTab={activeTab}
         selectedDeckId={selectedDeckId}
         streak={streak}
+        collapsed={Boolean(db.settings.sidebarCollapsed)}
+        onToggleCollapse={handleToggleSidebarCollapse}
         onSelectTab={handleSelectTab}
         onSelectDeck={(deckId) => {
           if (pomodoroLocked) {
@@ -1094,7 +1136,7 @@ export const App: React.FC = () => {
         }
       />
 
-      <div className="flex h-screen min-w-0 flex-col overflow-hidden">
+      <div className="flex h-screen min-w-0 flex-1 flex-col overflow-hidden">
         <header className="flex h-[62px] shrink-0 items-center justify-between gap-4 border-b bg-sidebar/85 px-7 backdrop-blur-md">
           <div className="flex min-w-0 items-center gap-3">
             <h1
@@ -1237,7 +1279,12 @@ export const App: React.FC = () => {
           </div>
         </header>
 
-        <main className="flex-1 overflow-y-auto px-8 pt-6 pb-14" ref={scrollBodyRef}>
+        <main
+          className={`flex-1 overflow-y-auto px-8 pt-6 ${
+            activeTab === 'reader' && db.settings.enable3DBookshelf ? 'pb-5' : 'pb-14'
+          }`}
+          ref={scrollBodyRef}
+        >
           <div key={activeTab} className="page-transition">
           {activeTab === 'today' && (
             <TodayHub
@@ -1300,6 +1347,7 @@ export const App: React.FC = () => {
             <ReaderStudio
               db={db}
               initialDocId={readerDocId}
+              onSelectDoc={setReaderDocId}
               onToggleSectionDone={(docId, secId) =>
                 setDb((prev) =>
                   prev
@@ -1328,49 +1376,139 @@ export const App: React.FC = () => {
                 deckId,
                 quote,
                 note,
+                color = 'emerald',
+                prefix,
+                suffix,
                 makeCloze,
               }) => {
                 const now = new Date();
-                const hlId = `hl_${Date.now().toString(36)}`;
-                let createdCard: StudyCard | null = null;
-                if (makeCloze) {
-                  createdCard = {
-                    id: `card_${Date.now().toString(36)}`,
-                    deckId,
-                    cardType: 'cloze',
-                    title: `精读摘录 · ${quote.slice(0, 22)}`,
-                    front: `{{c1::${quote}::核心要点}}`,
-                    back: note || '源自长文精读工作台重点摘录',
-                    tags: ['精读摘录'],
-                    sourceDocId: docId,
-                    createdAt: now.toISOString(),
-                    updatedAt: now.toISOString(),
-                    fsrs: createInitialFSRSState(now),
+                const nowIso = now.toISOString();
+                const hlId = `hl_${Date.now().toString(36)}_${Math.random()
+                  .toString(36)
+                  .slice(2, 6)}`;
+                const newCardId = `card_${Date.now().toString(36)}`;
+                setDb((prev) => {
+                  if (!prev) return prev;
+                  const targetDoc = prev.documents.find((d) => d.id === docId);
+                  let nextDecks = prev.decks;
+                  let resolvedDeckId = deckId;
+                  let createdCard: StudyCard | null = null;
+
+                  if (makeCloze) {
+                    if (
+                      !resolvedDeckId ||
+                      !nextDecks.some((dk) => dk.id === resolvedDeckId)
+                    ) {
+                      const desiredName =
+                        targetDoc?.title.trim().slice(0, 44) || '阅读摘录闪卡';
+                      const existingByName = nextDecks.find(
+                        (dk) =>
+                          !dk.parentId &&
+                          dk.name.trim().toLowerCase() === desiredName.toLowerCase()
+                      );
+                      if (existingByName) {
+                        resolvedDeckId = existingByName.id;
+                      } else {
+                        resolvedDeckId = `deck_${Date.now().toString(36)}`;
+                        nextDecks = [
+                          ...nextDecks,
+                          {
+                            id: resolvedDeckId,
+                            name: desiredName,
+                            parentId: null,
+                            description: `《${desiredName}》阅读摘录复习牌组`,
+                            icon: 'BookOpen',
+                            accentColor: '#14B886',
+                            dailyNewLimit: 20,
+                            dailyReviewLimit: 120,
+                            desiredRetention: 0.9,
+                            createdAt: nowIso,
+                            updatedAt: nowIso,
+                          },
+                        ];
+                      }
+                    }
+
+                    createdCard = {
+                      id: newCardId,
+                      deckId: resolvedDeckId,
+                      cardType: 'cloze',
+                      title: `精读摘录 · ${quote.slice(0, 22)}`,
+                      front: `{{c1::${quote}::核心要点}}`,
+                      back: note || '源自长文精读工作台重点摘录',
+                      tags: ['精读摘录'],
+                      sourceDocId: docId,
+                      sourceSectionId: sectionId,
+                      createdAt: nowIso,
+                      updatedAt: nowIso,
+                      fsrs: createInitialFSRSState(now),
+                    };
+                  }
+
+                  return {
+                    ...prev,
+                    decks: nextDecks,
+                    cards: createdCard ? [createdCard, ...prev.cards] : prev.cards,
+                    documents: prev.documents.map((d) =>
+                      d.id === docId
+                        ? {
+                            ...d,
+                            deckId:
+                              makeCloze && (!d.deckId || !nextDecks.some((dk) => dk.id === d.deckId))
+                                ? resolvedDeckId
+                                : d.deckId,
+                            updatedAt: nowIso,
+                            sections: d.sections.map((s) =>
+                              s.id === sectionId
+                                ? {
+                                    ...s,
+                                    highlights: [
+                                      ...s.highlights,
+                                      {
+                                        id: hlId,
+                                        quote,
+                                        note: note || undefined,
+                                        color: color as HighlightColor,
+                                        prefix,
+                                        suffix,
+                                        sectionId,
+                                        createdCardId: createdCard?.id,
+                                        createdAt: nowIso,
+                                        updatedAt: nowIso,
+                                      },
+                                    ],
+                                  }
+                                : s
+                            ),
+                          }
+                        : d
+                    ),
                   };
-                }
+                });
+                showToast(
+                  makeCloze ? '已保存划线并同步生成复习挖空卡！' : '已保存正文划线批注'
+                );
+              }}
+              onUpdateHighlight={({ docId, sectionId, highlightId, patch }) => {
+                const nowIso = new Date().toISOString();
                 setDb((prev) =>
                   prev
                     ? {
                         ...prev,
-                        cards: createdCard ? [createdCard, ...prev.cards] : prev.cards,
                         documents: prev.documents.map((d) =>
                           d.id === docId
                             ? {
                                 ...d,
+                                updatedAt: nowIso,
                                 sections: d.sections.map((s) =>
                                   s.id === sectionId
                                     ? {
                                         ...s,
-                                        highlights: [
-                                          ...s.highlights,
-                                          {
-                                            id: hlId,
-                                            quote,
-                                            note,
-                                            color: 'emerald',
-                                            createdCardId: createdCard?.id,
-                                          },
-                                        ],
+                                        highlights: s.highlights.map((h) =>
+                                          h.id === highlightId
+                                            ? { ...h, ...patch, updatedAt: nowIso }
+                                            : h
+                                        ),
                                       }
                                     : s
                                 ),
@@ -1380,10 +1518,93 @@ export const App: React.FC = () => {
                       }
                     : prev
                 );
-                showToast(
-                  makeCloze ? '已保存批注并生成复习挖空卡！' : '已保存重点批注'
+              }}
+              onDeleteHighlight={({ docId, sectionId, highlightId }) => {
+                const nowIso = new Date().toISOString();
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        documents: prev.documents.map((d) =>
+                          d.id === docId
+                            ? {
+                                ...d,
+                                updatedAt: nowIso,
+                                sections: d.sections.map((s) =>
+                                  s.id === sectionId
+                                    ? {
+                                        ...s,
+                                        highlights: s.highlights.filter(
+                                          (h) => h.id !== highlightId
+                                        ),
+                                      }
+                                    : s
+                                ),
+                              }
+                            : d
+                        ),
+                      }
+                    : prev
+                );
+                showToast('已移除划线批注');
+              }}
+              onUpdateSectionNote={(docId, sectionId, nextNote) => {
+                const nowIso = new Date().toISOString();
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        documents: prev.documents.map((d) =>
+                          d.id === docId
+                            ? {
+                                ...d,
+                                updatedAt: nowIso,
+                                sections: d.sections.map((s) =>
+                                  s.id === sectionId
+                                    ? {
+                                        ...s,
+                                        note: nextNote,
+                                        noteUpdatedAt: nowIso,
+                                      }
+                                    : s
+                                ),
+                              }
+                            : d
+                        ),
+                      }
+                    : prev
                 );
               }}
+              onUpdateDocNote={(docId, nextDocNote) => {
+                const nowIso = new Date().toISOString();
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        documents: prev.documents.map((d) =>
+                          d.id === docId
+                            ? {
+                                ...d,
+                                docNote: nextDocNote,
+                                docNoteUpdatedAt: nowIso,
+                                updatedAt: nowIso,
+                              }
+                            : d
+                        ),
+                      }
+                    : prev
+                );
+              }}
+              onExportDocNotes={(docSnapshot) => {
+                const safeTitle =
+                  docSnapshot.title.replace(/[\\/:*?"<>|]/g, '_').trim() || '精读笔记';
+                void handleExportText(
+                  `${safeTitle}-精读笔记.md`,
+                  exportDocumentNotesToMarkdown(docSnapshot, new Date()),
+                  'md'
+                );
+              }}
+              onNotifyError={showToast}
               onDeleteDocument={(docId) =>
                 setDb((prev) =>
                   prev
@@ -1400,11 +1621,14 @@ export const App: React.FC = () => {
                 setActiveTab('editor');
               }}
               onStartPassageSession={(dId, mode) => handleStartSession(dId, mode)}
-              onCreateFolder={(rawName) => {
+              onCreateFolder={(rawName, kind = 'volume', parentCategoryId = null) => {
                 const trimmed = rawName.trim();
                 if (!trimmed) return '';
+                const targetKind = kind === 'category' ? 'category' : 'volume';
                 const existing = (db.readerFolders || []).find(
-                  (f) => f.name.trim().toLowerCase() === trimmed.toLowerCase()
+                  (f) =>
+                    (f.kind || 'volume') === targetKind &&
+                    f.name.trim().toLowerCase() === trimmed.toLowerCase()
                 );
                 if (existing) return existing.id;
                 const folderId = `rf_${Date.now().toString(36)}_${Math.random()
@@ -1416,7 +1640,9 @@ export const App: React.FC = () => {
                   const curFolders = prev.readerFolders || [];
                   if (
                     curFolders.some(
-                      (f) => f.name.trim().toLowerCase() === trimmed.toLowerCase()
+                      (f) =>
+                        (f.kind || 'volume') === targetKind &&
+                        f.name.trim().toLowerCase() === trimmed.toLowerCase()
                     )
                   ) {
                     return prev;
@@ -1425,11 +1651,21 @@ export const App: React.FC = () => {
                     ...prev,
                     readerFolders: [
                       ...curFolders,
-                      { id: folderId, name: trimmed, createdAt },
+                      {
+                        id: folderId,
+                        name: trimmed,
+                        kind: targetKind,
+                        categoryId: targetKind === 'volume' ? parentCategoryId : null,
+                        createdAt,
+                      },
                     ],
                   };
                 });
-                showToast(`已新建书架文件夹「${trimmed}」`);
+                showToast(
+                  targetKind === 'category'
+                    ? `已新建收纳文件夹「${trimmed}」`
+                    : `已新建多章书卷《${trimmed}》`
+                );
                 return folderId;
               }}
               onRenameFolder={(folderId, nextName) => {
@@ -1451,16 +1687,20 @@ export const App: React.FC = () => {
                   prev
                     ? {
                         ...prev,
-                        readerFolders: (prev.readerFolders || []).filter(
-                          (f) => f.id !== folderId
-                        ),
-                        documents: prev.documents.map((doc) =>
-                          doc.folderId === folderId ? { ...doc, folderId: null } : doc
-                        ),
+                        readerFolders: (prev.readerFolders || [])
+                          .filter((f) => f.id !== folderId)
+                          .map((f) =>
+                            f.categoryId === folderId ? { ...f, categoryId: null } : f
+                          ),
+                        documents: prev.documents.map((doc) => ({
+                          ...doc,
+                          folderId: doc.folderId === folderId ? null : doc.folderId,
+                          categoryId: doc.categoryId === folderId ? null : doc.categoryId,
+                        })),
                       }
                     : prev
                 );
-                showToast('已解散文件夹，内部书目已保留在书架中');
+                showToast('已移除文件夹，内部书籍已安全保留在书架中');
               }}
               onMoveDocumentToFolder={(docId, folderId) => {
                 setDb((prev) =>
@@ -1521,6 +1761,86 @@ export const App: React.FC = () => {
                   };
                 });
                 showToast('已按所属学科自动收纳书架文档！');
+              }}
+              onToggle3DBookshelf={(enabled) => {
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        settings: {
+                          ...prev.settings,
+                          enable3DBookshelf: enabled,
+                        },
+                      }
+                    : prev
+                );
+                showToast(
+                  enabled
+                    ? '已开启交互式 3D 藏书架（可随时在顶栏或设置页切回经典书架）'
+                    : '已切回经典效率书架视图'
+                );
+              }}
+              onCommitBookshelfImport={(plan, targetFolderId, targetCategoryId) => {
+                setDb((prev) => {
+                  if (!prev) return prev;
+                  const mergedDecks = [...prev.decks, ...plan.createdDecks];
+                  const incomingDocs = plan.documents.map((doc) => ({
+                    ...doc,
+                    folderId: targetFolderId ?? doc.folderId ?? null,
+                    categoryId: targetCategoryId ?? doc.categoryId ?? null,
+                  }));
+                  // Also update target volume's categoryId if importing into a volume with a chosen category
+                  const updatedFolders =
+                    targetFolderId && targetCategoryId !== undefined
+                      ? (prev.readerFolders || []).map((f) =>
+                          f.id === targetFolderId
+                            ? { ...f, categoryId: targetCategoryId }
+                            : f
+                        )
+                      : prev.readerFolders;
+                  return {
+                    ...prev,
+                    decks: mergedDecks,
+                    readerFolders: updatedFolders,
+                    documents: [...incomingDocs, ...prev.documents],
+                    cards: [...plan.cards, ...prev.cards],
+                  };
+                });
+                if (plan.documents[0]) {
+                  setReaderDocId(plan.documents[0].id);
+                }
+                showToast(
+                  plan.cards.length > 0
+                    ? `已入驻书架 ${plan.documents.length} 本书籍，并同步生成 ${plan.cards.length} 张记忆卡片！`
+                    : `成功将 ${plan.documents.length} 本书籍入驻精读书架！`
+                );
+              }}
+              onUpdateDocumentMeta={(docId, patch) => {
+                const nowIso = new Date().toISOString();
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        documents: prev.documents.map((d) =>
+                          d.id === docId
+                            ? { ...d, ...patch, updatedAt: nowIso }
+                            : d
+                        ),
+                      }
+                    : prev
+                );
+              }}
+              onUpdateFolderMeta={(folderId, patch) => {
+                setDb((prev) =>
+                  prev
+                    ? {
+                        ...prev,
+                        readerFolders: (prev.readerFolders || []).map((f) =>
+                          f.id === folderId ? { ...f, ...patch } : f
+                        ),
+                      }
+                    : prev
+                );
               }}
             />
           )}
@@ -1981,6 +2301,224 @@ export const App: React.FC = () => {
             showToast('已将该卡片标记为熟知掌握');
           }}
           onQuickExtractCard={handleQuickExtractFromSelection}
+          onAddPassageHighlight={({
+            card,
+            quote,
+            color,
+            note,
+            prefix,
+            suffix,
+            makeCloze,
+          }) => {
+            const now = new Date();
+            const nowIso = now.toISOString();
+            const hlId = `hl_${Date.now().toString(36)}_${Math.random()
+              .toString(36)
+              .slice(2, 6)}`;
+            let createdCard: StudyCard | null = null;
+            if (makeCloze) {
+              createdCard = {
+                id: `card_${Date.now().toString(36)}`,
+                deckId: card.deckId,
+                cardType: 'cloze',
+                title: `精读摘录 · ${quote.slice(0, 22)}`,
+                front: `{{c1::${quote}::核心要点}}`,
+                back: note || `源自长文精读：${card.title || activeSession.deckTitle}`,
+                tags: ['精读摘录'],
+                sourceDocId: card.sourceDocId,
+                sourceSectionId: card.sourceSectionId,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+                fsrs: createInitialFSRSState(now),
+              };
+            }
+            const newHl: PassageHighlight = {
+              id: hlId,
+              quote,
+              note: note || undefined,
+              color,
+              prefix,
+              suffix,
+              createdCardId: createdCard?.id,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            };
+
+            setDb((prev) => {
+              if (!prev) return prev;
+              const linked = resolveLinkedSectionForCard(prev, card);
+              const nextCards = createdCard ? [createdCard, ...prev.cards] : prev.cards;
+              if (linked) {
+                return {
+                  ...prev,
+                  cards: nextCards,
+                  documents: prev.documents.map((d) =>
+                    d.id === linked.doc.id
+                      ? {
+                          ...d,
+                          updatedAt: nowIso,
+                          sections: d.sections.map((s) =>
+                            s.id === linked.section.id
+                              ? {
+                                  ...s,
+                                  highlights: [
+                                    ...s.highlights,
+                                    { ...newHl, sectionId: s.id },
+                                  ],
+                                }
+                              : s
+                          ),
+                        }
+                      : d
+                  ),
+                };
+              }
+              return {
+                ...prev,
+                cards: nextCards.map((c) =>
+                  c.id === card.id
+                    ? {
+                        ...c,
+                        highlights: [...(c.highlights || []), newHl],
+                        updatedAt: nowIso,
+                      }
+                    : c
+                ),
+              };
+            });
+            showToast(
+              makeCloze
+                ? '已保存划线并同步生成复习挖空卡！'
+                : '已保存划线批注（已同步至精读工作台）'
+            );
+          }}
+          onUpdatePassageHighlight={({ card, highlightId, patch }) => {
+            const nowIso = new Date().toISOString();
+            setDb((prev) => {
+              if (!prev) return prev;
+              const linked = resolveLinkedSectionForCard(prev, card);
+              if (linked) {
+                return {
+                  ...prev,
+                  documents: prev.documents.map((d) =>
+                    d.id === linked.doc.id
+                      ? {
+                          ...d,
+                          updatedAt: nowIso,
+                          sections: d.sections.map((s) =>
+                            s.id === linked.section.id
+                              ? {
+                                  ...s,
+                                  highlights: s.highlights.map((h) =>
+                                    h.id === highlightId
+                                      ? { ...h, ...patch, updatedAt: nowIso }
+                                      : h
+                                  ),
+                                }
+                              : s
+                          ),
+                        }
+                      : d
+                  ),
+                };
+              }
+              return {
+                ...prev,
+                cards: prev.cards.map((c) =>
+                  c.id === card.id
+                    ? {
+                        ...c,
+                        highlights: (c.highlights || []).map((h) =>
+                          h.id === highlightId
+                            ? { ...h, ...patch, updatedAt: nowIso }
+                            : h
+                        ),
+                        updatedAt: nowIso,
+                      }
+                    : c
+                ),
+              };
+            });
+          }}
+          onDeletePassageHighlight={({ card, highlightId }) => {
+            const nowIso = new Date().toISOString();
+            setDb((prev) => {
+              if (!prev) return prev;
+              const linked = resolveLinkedSectionForCard(prev, card);
+              if (linked) {
+                return {
+                  ...prev,
+                  documents: prev.documents.map((d) =>
+                    d.id === linked.doc.id
+                      ? {
+                          ...d,
+                          updatedAt: nowIso,
+                          sections: d.sections.map((s) =>
+                            s.id === linked.section.id
+                              ? {
+                                  ...s,
+                                  highlights: s.highlights.filter(
+                                    (h) => h.id !== highlightId
+                                  ),
+                                }
+                              : s
+                          ),
+                        }
+                      : d
+                  ),
+                };
+              }
+              return {
+                ...prev,
+                cards: prev.cards.map((c) =>
+                  c.id === card.id
+                    ? {
+                        ...c,
+                        highlights: (c.highlights || []).filter(
+                          (h) => h.id !== highlightId
+                        ),
+                        updatedAt: nowIso,
+                      }
+                    : c
+                ),
+              };
+            });
+            showToast('已移除划线批注');
+          }}
+          onUpdatePassageNote={({ card, note }) => {
+            const nowIso = new Date().toISOString();
+            setDb((prev) => {
+              if (!prev) return prev;
+              const linked = resolveLinkedSectionForCard(prev, card);
+              if (linked) {
+                return {
+                  ...prev,
+                  documents: prev.documents.map((d) =>
+                    d.id === linked.doc.id
+                      ? {
+                          ...d,
+                          updatedAt: nowIso,
+                          sections: d.sections.map((s) =>
+                            s.id === linked.section.id
+                              ? { ...s, note, noteUpdatedAt: nowIso }
+                              : s
+                          ),
+                        }
+                      : d
+                  ),
+                };
+              }
+              return {
+                ...prev,
+                cards: prev.cards.map((c) =>
+                  c.id === card.id
+                    ? { ...c, passageNote: note, updatedAt: nowIso }
+                    : c
+                ),
+              };
+            });
+          }}
+          onNotifyError={showToast}
           onRecordFocusMinutes={(mins) => {
             const now = new Date();
             setDb((prev) =>

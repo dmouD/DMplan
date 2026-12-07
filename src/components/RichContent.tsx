@@ -1,8 +1,10 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
+import { PassageHighlight } from '../types/models';
 import { renderRichMarkdown, TocItem } from '../core/markdown';
 import { resolveMediaUrl } from '../core/mediaStorage';
+import { applyPassageHighlights } from '../core/domHighlighter';
 
 interface RichContentProps {
   markdown: string;
@@ -13,6 +15,14 @@ interface RichContentProps {
   onToggleClozeKey?: (key: string) => void;
   onTocReady?: (toc: TocItem[]) => void;
   className?: string;
+  /** Optional persistent passage highlights painted non-invasively onto rendered DOM text nodes. */
+  highlights?: PassageHighlight[];
+  /** Temporarily hide visual highlight paint (e.g. clean self-test in review mode). */
+  hideHighlights?: boolean;
+  /** Fired when user clicks a highlighted <mark data-hl-id="..."> or its note badge. */
+  onClickHighlight?: (highlightId: string, anchorRect: DOMRect) => void;
+  /** Optional ref callback to expose the underlying `.dmplan-prose` DOM element. */
+  proseRef?: React.Ref<HTMLDivElement>;
 }
 
 type LightboxTarget =
@@ -26,9 +36,23 @@ export const RichContent: React.FC<RichContentProps> = ({
   revealedClozeKeys,
   onToggleClozeKey,
   className = '',
+  highlights,
+  hideHighlights = false,
+  onClickHighlight,
+  proseRef,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [lightbox, setLightbox] = useState<LightboxTarget | null>(null);
+
+  const setCombinedRef = (el: HTMLDivElement | null) => {
+    containerRef.current = el;
+    if (!proseRef) return;
+    if (typeof proseRef === 'function') {
+      proseRef(el);
+    } else {
+      (proseRef as React.MutableRefObject<HTMLDivElement | null>).current = el;
+    }
+  };
 
   const html = useMemo(() => {
     if (renderedHtml !== undefined) return renderedHtml;
@@ -39,6 +63,19 @@ export const RichContent: React.FC<RichContentProps> = ({
   }, [markdown, renderedHtml, revealAllCloze, revealedClozeKeys]);
 
   // Hydrate any <img data-dmplan-media="..."> elements whose blob/data URL isn't populated yet
+  // Non-invasively paint or unwrap persistent multi-color passage highlights onto rendered DOM
+  useLayoutEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+    if (!highlights || highlights.length === 0) {
+      if (root.querySelector('mark[data-hl-id]')) {
+        applyPassageHighlights(root, [], true);
+      }
+      return;
+    }
+    applyPassageHighlights(root, highlights, hideHighlights);
+  }, [html, highlights, hideHighlights]);
+
   useEffect(() => {
     const root = containerRef.current;
     if (!root) return;
@@ -60,6 +97,19 @@ export const RichContent: React.FC<RichContentProps> = ({
       disposed = true;
     };
   }, [html]);
+
+  // Non-invasively paint or unwrap persistent multi-color passage highlights onto rendered DOM
+  useLayoutEffect(() => {
+    const root = containerRef.current;
+    if (!root) return;
+    if (!highlights || highlights.length === 0) {
+      if (root.querySelector('mark[data-hl-id]')) {
+        applyPassageHighlights(root, [], true);
+      }
+      return;
+    }
+    applyPassageHighlights(root, highlights, hideHighlights);
+  }, [html, highlights, hideHighlights]);
 
   useEffect(() => {
     if (!lightbox) return;
@@ -85,6 +135,22 @@ export const RichContent: React.FC<RichContentProps> = ({
       }
     }
 
+    if (onClickHighlight) {
+      const hlEl = target.closest('[data-hl-id]') as HTMLElement | null;
+      if (hlEl) {
+        // If user was dragging a new text selection, don't hijack mouseup click
+        const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+        if (!sel || sel.isCollapsed) {
+          const hlId = hlEl.getAttribute('data-hl-id');
+          if (hlId) {
+            e.stopPropagation();
+            onClickHighlight(hlId, hlEl.getBoundingClientRect());
+            return;
+          }
+        }
+      }
+    }
+
     const svgFig = target.closest('[data-zoomable="svg"]') as HTMLElement | null;
     if (svgFig) {
       e.stopPropagation();
@@ -102,7 +168,7 @@ export const RichContent: React.FC<RichContentProps> = ({
   return (
     <>
       <div
-        ref={containerRef}
+        ref={setCombinedRef}
         className={`dmplan-prose ${className}`}
         onClick={handleClick}
         dangerouslySetInnerHTML={{ __html: html }}

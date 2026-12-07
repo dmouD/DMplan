@@ -1,11 +1,13 @@
 import {
   Deck,
   DMplanDatabase,
+  HighlightColor,
   ReadingDocument,
   ReadingSection,
   StudyCard,
 } from '../types/models';
-import { createInitialFSRSState } from './fsrs';
+import { createInitialFSRSState, toLocalDateKey } from './fsrs';
+import { inferBookFormat, normalizeMdxToMarkdown } from './bookParsers';
 import { migrateDatabaseIfNeeded } from './storage';
 
 const IMPORT_DECK_COLORS = ['#14B886', '#3B82F6', '#8B5CF6', '#F59E0B', '#F43F5E'];
@@ -19,7 +21,7 @@ function normalizeDeckKey(name: string): string {
 }
 
 function stripFileExt(fileName?: string): string {
-  return (fileName || '').replace(/\.(md|markdown|txt|tsv|csv)$/i, '').trim();
+  return (fileName || '').replace(/\.(md|mdx|markdown|pdf|epub|txt|tsv|csv)$/i, '').trim();
 }
 
 /**
@@ -131,6 +133,7 @@ export function parseMarkdownToStudyPack(params: {
   deckId: string;
   generatePassageCards?: boolean;
   generateConceptCards?: boolean;
+  allowExplicitClozeCards?: boolean;
   resolveSectionDeckId?: (
     section: ReadingSection,
     index: number,
@@ -145,16 +148,21 @@ export function parseMarkdownToStudyPack(params: {
     deckId,
     generatePassageCards = true,
     generateConceptCards = true,
+    allowExplicitClozeCards = true,
     resolveSectionDeckId,
     now = new Date(),
   } = params;
 
-  const { deckPath: declaredDeckPath, body: normalized } = extractMarkdownDeckMeta(markdown);
+  const mdxNormalized = normalizeMdxToMarkdown(markdown, fileName || 'document.md');
+  const { deckPath: declaredDeckPath, body: normalized } = extractMarkdownDeckMeta(
+    mdxNormalized.markdown
+  );
   const nowIso = now.toISOString();
 
-  // Extract document title from first H1 (outside code fences) or filename
+  // Extract document title from first H1 (outside code fences), frontmatter title, or filename
   const h1Title = findFirstH1OutsideCodeFence(normalized);
-  const docTitle = h1Title || stripFileExt(fileName) || '未命名精读笔记';
+  const docTitle =
+    h1Title || mdxNormalized.title || stripFileExt(fileName) || '未命名精读笔记';
 
   // Split into sections at #, ## or ### headings (ignoring `#` comments inside fenced code blocks)
   const lines = normalized.split('\n');
@@ -237,11 +245,15 @@ export function parseMarkdownToStudyPack(params: {
   }
 
   const docId = uid('doc');
+  const inferredFmt = inferBookFormat(fileName);
   const document: ReadingDocument = {
     id: docId,
     title: docTitle,
     deckId,
     sourceFileName: fileName,
+    format: inferredFmt,
+    author: mdxNormalized.author,
+    coverImageUri: mdxNormalized.coverImageUri,
     markdown: normalized,
     sections,
     lastSectionId: sections[0]?.id ?? null,
@@ -259,8 +271,8 @@ export function parseMarkdownToStudyPack(params: {
         })
       : deckId;
 
-    // 1. If section already contains explicit {{...}} cloze syntax, create a Cloze card
-    if (/\{\{.+?\}\}/.test(sec.content)) {
+    // 1. If section already contains explicit {{...}} cloze syntax (and review cards are enabled), create a Cloze card
+    if (allowExplicitClozeCards && /\{\{.+?\}\}/.test(sec.content)) {
       generatedCards.push({
         id: uid('card'),
         deckId: targetSecDeckId,
@@ -270,6 +282,7 @@ export function parseMarkdownToStudyPack(params: {
         back: `源自精读文档《${docTitle}》章节「${sec.heading}」`,
         tags: ['Markdown导入', '挖空'],
         sourceDocId: docId,
+        sourceSectionId: sec.id,
         createdAt: nowIso,
         updatedAt: nowIso,
         fsrs: createInitialFSRSState(now),
@@ -306,6 +319,7 @@ export function parseMarkdownToStudyPack(params: {
         checkpoints,
         tags: ['长文精读', docTitle.slice(0, 14)],
         sourceDocId: docId,
+        sourceSectionId: sec.id,
         createdAt: nowIso,
         updatedAt: nowIso,
         fsrs: createInitialFSRSState(now),
@@ -330,6 +344,7 @@ export function parseMarkdownToStudyPack(params: {
           back: `所属章节：**${docTitle} → ${sec.heading}**`,
           tags: ['概念提取', docTitle.slice(0, 14)],
           sourceDocId: docId,
+          sourceSectionId: sec.id,
           createdAt: nowIso,
           updatedAt: nowIso,
           fsrs: createInitialFSRSState(now),
@@ -434,6 +449,21 @@ export interface ImportSourceItem {
   fileName: string;
   content: string;
   mode?: 'markdown' | 'tsv';
+  bookMeta?: Partial<
+    Pick<
+      ReadingDocument,
+      | 'format'
+      | 'author'
+      | 'coverImageUri'
+      | 'spineColor'
+      | 'sourceMediaUri'
+      | 'pageCount'
+      | 'preferredPdfMode'
+      | 'pdfOutlineVersion'
+      | 'folderId'
+      | 'categoryId'
+    >
+  >;
 }
 
 export interface PlannedDeckSummary {
@@ -473,6 +503,7 @@ export function planHierarchicalImport(params: {
   hierarchical?: boolean;
   generatePassageCards?: boolean;
   generateConceptCards?: boolean;
+  createReviewDecks?: boolean;
   now?: Date;
 }): PlannedBatchImportResult {
   const {
@@ -482,6 +513,7 @@ export function planHierarchicalImport(params: {
     hierarchical = true,
     generatePassageCards = true,
     generateConceptCards = true,
+    createReviewDecks = true,
     now = new Date(),
   } = params;
 
@@ -599,47 +631,61 @@ export function planHierarchicalImport(params: {
       item.mode ?? (/\.(tsv|csv)$/i.test(item.fileName) ? 'tsv' : 'markdown');
 
     if (effectiveMode === 'markdown') {
-      const { deckPath: declaredDeckPath, body } = extractMarkdownDeckMeta(item.content);
+      const preNormalized = normalizeMdxToMarkdown(item.content, item.fileName);
+      const { deckPath: declaredDeckPath, body } = extractMarkdownDeckMeta(
+        preNormalized.markdown
+      );
       if (!body) continue;
       const h1Title = findFirstH1OutsideCodeFence(body);
-      const docTitle = h1Title || stripFileExt(item.fileName) || '导入知识牌组';
+      const docTitle =
+        h1Title || preNormalized.title || stripFileExt(item.fileName) || '导入知识牌组';
 
-      let docBaseDeckId: string;
-      if (!hierarchical) {
-        if (mountParentId && getDeck(mountParentId)) {
-          docBaseDeckId = mountParentId;
-          markAncestorsTouched(docBaseDeckId);
+      let docBaseDeckId = '';
+      if (createReviewDecks) {
+        if (!hierarchical) {
+          if (mountParentId && getDeck(mountParentId)) {
+            docBaseDeckId = mountParentId;
+            markAncestorsTouched(docBaseDeckId);
+          } else {
+            docBaseDeckId = ensureDeckChild(
+              docTitle.slice(0, 40),
+              null,
+              `由文档《${docTitle}》自动创建的知识牌组`
+            );
+          }
         } else {
-          docBaseDeckId = ensureDeckChild(
-            docTitle.slice(0, 40),
-            null,
-            `由文档《${docTitle}》自动创建的知识牌组`
+          const baseSegments = declaredDeckPath
+            ? splitDeckPath(declaredDeckPath)
+            : splitDeckPath(docTitle);
+          docBaseDeckId = ensurePath(
+            baseSegments,
+            mountParentId,
+            `由文档《${docTitle}》自动创建的章节目录`
           );
         }
-      } else {
-        const baseSegments = declaredDeckPath
-          ? splitDeckPath(declaredDeckPath)
-          : splitDeckPath(docTitle);
-        docBaseDeckId = ensurePath(
-          baseSegments,
-          mountParentId,
-          `由文档《${docTitle}》自动创建的章节目录`
-        );
-      }
 
-      if (!firstDocFocusDeckId) {
-        firstDocFocusDeckId = docBaseDeckId;
+        if (!firstDocFocusDeckId) {
+          firstDocFocusDeckId = docBaseDeckId;
+        }
       }
 
       const parsed = parseMarkdownToStudyPack({
         markdown: item.content,
         fileName: item.fileName,
         deckId: docBaseDeckId,
-        generatePassageCards,
-        generateConceptCards,
+        generatePassageCards: createReviewDecks && generatePassageCards,
+        generateConceptCards: createReviewDecks && generateConceptCards,
+        allowExplicitClozeCards: createReviewDecks,
         now,
         resolveSectionDeckId: (_sec, _idx, _allSections, meta) => {
-          if (!hierarchical || !meta.hasH2) return docBaseDeckId;
+          if (
+            !createReviewDecks ||
+            !hierarchical ||
+            !meta.hasH2 ||
+            (!generatePassageCards && !generateConceptCards)
+          ) {
+            return docBaseDeckId;
+          }
           if (meta.enclosingH2Heading) {
             const subDeckId = ensureDeckChild(
               meta.enclosingH2Heading,
@@ -653,7 +699,19 @@ export function planHierarchicalImport(params: {
         },
       });
 
-      documents.push({ ...parsed.document, deckId: docBaseDeckId });
+      const mergedFormat = item.bookMeta?.format ?? parsed.document.format;
+      documents.push({
+        ...parsed.document,
+        deckId: docBaseDeckId,
+        ...(item.bookMeta || {}),
+        format: mergedFormat,
+        preferredPdfMode:
+          item.bookMeta?.preferredPdfMode ??
+          (mergedFormat === 'pdf' ? 'canvas' : undefined),
+        pdfOutlineVersion:
+          item.bookMeta?.pdfOutlineVersion ??
+          (mergedFormat === 'pdf' ? 2 : undefined),
+      });
       allCards.push(...parsed.generatedCards);
     } else {
       const { deckPath: headerDeckPath } = extractDelimitedDeckMeta(item.content);
@@ -840,6 +898,141 @@ export function exportDeckToMarkdown(deck: Deck, cards: StudyCard[]): string {
     }
   });
   return out.join('\n');
+}
+
+const HIGHLIGHT_EXPORT_LABELS: Record<HighlightColor, string> = {
+  emerald: '🟢 重点',
+  amber: '🟡 思考',
+  sky: '🔵 概念',
+  rose: '🔴 易错',
+};
+
+/**
+ * Resolve the linked ReadingDocument + ReadingSection for a `passage` (or imported) StudyCard,
+ * seamlessly supporting both explicit `sourceSectionId` and legacy pre-v1.0.8 imported cards.
+ */
+export function resolveLinkedSectionForCard(
+  db: Pick<DMplanDatabase, 'documents'>,
+  card: StudyCard | null | undefined
+): { doc: ReadingDocument; section: ReadingSection } | null {
+  if (!card?.sourceDocId) return null;
+  const doc = db.documents.find((d) => d.id === card.sourceDocId);
+  if (!doc || doc.sections.length === 0) return null;
+
+  if (card.sourceSectionId) {
+    const exact = doc.sections.find((s) => s.id === card.sourceSectionId);
+    if (exact) return { doc, section: exact };
+  }
+
+  const cardTitle = (card.title || '').trim();
+  const byTitle = doc.sections.find(
+    (s) =>
+      cardTitle === `${doc.title} · ${s.heading}` ||
+      cardTitle === s.heading ||
+      cardTitle.endsWith(`· ${s.heading}`)
+  );
+  if (byTitle) return { doc, section: byTitle };
+
+  const trimmedFront = card.front.trim();
+  const byFrontHeading = doc.sections.find(
+    (s) =>
+      trimmedFront.startsWith(`## ${s.heading}\n`) ||
+      trimmedFront.startsWith(`### ${s.heading}\n`) ||
+      trimmedFront.startsWith(`# ${s.heading}\n`)
+  );
+  if (byFrontHeading) return { doc, section: byFrontHeading };
+
+  if (doc.sections.length === 1) {
+    return { doc, section: doc.sections[0] };
+  }
+  return null;
+}
+
+/**
+ * Export a single ReadingDocument's whole-book summary note, per-section Markdown notes,
+ * and multi-color passage highlights/annotations into a clean standalone `.md` file.
+ */
+export function exportDocumentNotesToMarkdown(
+  doc: ReadingDocument,
+  now: Date = new Date()
+): string {
+  const dateStr = toLocalDateKey(now);
+  const sectionNoteCount = doc.sections.filter((s) => Boolean(s.note?.trim())).length;
+  const totalHighlights = doc.sections.reduce(
+    (sum, s) => sum + (s.highlights?.length || 0),
+    0
+  );
+  const hasDocNote = Boolean(doc.docNote?.trim());
+
+  const out: string[] = [
+    `# 《${doc.title}》精读笔记`,
+    '',
+    `> 导出日期：${dateStr} · 全书总结：${hasDocNote ? '已记录' : '无'} · 章节笔记：${sectionNoteCount} 篇 · 划线批注：${totalHighlights} 条`,
+    '',
+  ];
+
+  if (hasDocNote) {
+    out.push('## 全书总结与核心脉络');
+    out.push('');
+    out.push(doc.docNote!.trim());
+    out.push('');
+    out.push('---');
+    out.push('');
+  }
+
+  let wroteAnySection = false;
+  for (const sec of doc.sections) {
+    const secNote = sec.note?.trim() || '';
+    const highlights = sec.highlights || [];
+    if (!secNote && highlights.length === 0) continue;
+
+    wroteAnySection = true;
+    out.push(`## ${sec.heading}`);
+    out.push('');
+
+    if (secNote) {
+      out.push('### 随章推导笔记');
+      out.push('');
+      out.push(secNote);
+      out.push('');
+    }
+
+    if (highlights.length > 0) {
+      out.push('### 重点划线与批注');
+      out.push('');
+      for (const hl of highlights) {
+        const badge = HIGHLIGHT_EXPORT_LABELS[hl.color] || '🟢 摘录';
+        const quotedLines = hl.quote
+          .trim()
+          .split(/\r?\n/)
+          .map((line) => `> ${line}`)
+          .join('\n');
+        out.push(`- **${badge}**`);
+        out.push(
+          quotedLines
+            .split('\n')
+            .map((l) => `  ${l}`)
+            .join('\n')
+        );
+        if (hl.note?.trim()) {
+          const noteIndented = hl.note
+            .trim()
+            .split(/\r?\n/)
+            .map((line, i) => (i === 0 ? `  - **想法**：${line}` : `    ${line}`))
+            .join('\n');
+          out.push(noteIndented);
+        }
+        out.push('');
+      }
+    }
+  }
+
+  if (!hasDocNote && !wroteAnySection) {
+    out.push('> 当前文档暂未记录随章笔记或划线批注。');
+    out.push('');
+  }
+
+  return out.join('\n').trimEnd() + '\n';
 }
 
 export function validateImportedDatabase(raw: unknown): DMplanDatabase | null {

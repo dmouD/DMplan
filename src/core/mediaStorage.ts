@@ -1,14 +1,24 @@
 import DOMPurify from 'dompurify';
+import { DMplanDesktopAPI, SaveMediaResult } from '../types/models';
 import { getDesktopAPI } from './storage';
 
-const MEDIA_ID_REGEX = /^[a-f0-9]{16,64}\.(svg|png|jpe?g|gif|webp|bmp|avif)$/i;
+const MEDIA_ID_REGEX = /^[a-f0-9]{16,64}\.(svg|png|jpe?g|gif|webp|bmp|avif|pdf)$/i;
 const IDB_NAME = 'dmplan_media_db_v1';
 const IDB_STORE = 'media_blobs';
 
+/** Single PDF file limit: 500 MB (streamed in 8 MB slices across IPC / stored natively as binary in IndexedDB). */
+export const MAX_PDF_MEDIA_BYTES = 500 * 1024 * 1024;
+/** Single raster/vector image limit: 20 MB. */
+export const MAX_IMAGE_MEDIA_BYTES = 20 * 1024 * 1024;
+/** Streaming chunk size (8 MB binary -> ~10.67 MB Base64 per IPC frame, far below V8's ~512 MB string ceiling). */
+export const MEDIA_STREAM_CHUNK_BYTES = 8 * 1024 * 1024;
+const MAX_INLINE_BACKUP_MEDIA_BYTES = 50 * 1024 * 1024;
+
 /** Synchronous in-memory cache mapping `<mediaId>` -> safe `blob:` or `data:` URL. */
 const memoryMediaUrlCache = new Map<string, string>();
-/** Fallback in-memory data-URL store for environments without IndexedDB (e.g. jsdom). */
+/** Fallback in-memory stores for environments without IndexedDB (e.g. jsdom). */
 const memoryDataUrlFallback = new Map<string, string>();
+const memoryBinaryFallback = new Map<string, Uint8Array>();
 const inFlightLoads = new Map<string, Promise<string | null>>();
 const mediaListeners = new Set<() => void>();
 
@@ -65,7 +75,20 @@ export function normalizeMediaExtAndMime(
   if (lower.endsWith('.avif') || lower === 'avif' || lower === 'image/avif') {
     return { ext: '.avif', mime: 'image/avif' };
   }
+  if (lower.endsWith('.pdf') || lower === 'pdf' || lower === 'application/pdf') {
+    return { ext: '.pdf', mime: 'application/pdf' };
+  }
   return null;
+}
+
+export function extractMediaIdFromUri(uriOrId: string): string | null {
+  const trimmed = String(uriOrId || '').trim();
+  if (!trimmed) return null;
+  const raw = trimmed.toLowerCase().startsWith('dmplan-media://')
+    ? trimmed.slice('dmplan-media://'.length)
+    : trimmed;
+  const clean = raw.split(/[?#]/)[0].trim().toLowerCase();
+  return isValidMediaId(clean) ? clean : null;
 }
 
 /**
@@ -186,7 +209,7 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
-function base64ToUint8(b64Raw: string): Uint8Array {
+export function base64ToUint8(b64Raw: string): Uint8Array {
   let clean = b64Raw.trim();
   const comma = clean.indexOf(',');
   if (comma !== -1 && clean.slice(0, comma).toLowerCase().startsWith('data:')) {
@@ -202,8 +225,11 @@ function base64ToUint8(b64Raw: string): Uint8Array {
 
 async function computeContentHashHex(bytes: Uint8Array): Promise<string> {
   if (typeof crypto !== 'undefined' && crypto.subtle?.digest) {
-    const ab = bytes.slice().buffer;
-    const digest = await crypto.subtle.digest('SHA-256', ab);
+    const view: BufferSource =
+      bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+        ? (bytes.buffer as ArrayBuffer)
+        : new Uint8Array(bytes);
+    const digest = await crypto.subtle.digest('SHA-256', view);
     const arr = Array.from(new Uint8Array(digest).slice(0, 16));
     return arr.map((b) => b.toString(16).padStart(2, '0')).join('');
   }
@@ -244,9 +270,11 @@ function openMediaIdb(): Promise<IDBDatabase | null> {
 }
 
 async function idbPutDataUrl(mediaId: string, dataUrl: string): Promise<void> {
-  memoryDataUrlFallback.set(mediaId, dataUrl);
   const db = await openMediaIdb();
-  if (!db) return;
+  if (!db) {
+    memoryDataUrlFallback.set(mediaId, dataUrl);
+    return;
+  }
   await new Promise<void>((resolve) => {
     const tx = db.transaction(IDB_STORE, 'readwrite');
     tx.objectStore(IDB_STORE).put(dataUrl, mediaId);
@@ -255,25 +283,60 @@ async function idbPutDataUrl(mediaId: string, dataUrl: string): Promise<void> {
   });
 }
 
-async function idbGetDataUrl(mediaId: string): Promise<string | null> {
+async function idbPutBinary(mediaId: string, bytes: Uint8Array): Promise<void> {
+  const db = await openMediaIdb();
+  if (!db) {
+    memoryBinaryFallback.set(mediaId, bytes);
+    return;
+  }
+  await new Promise<void>((resolve) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put(bytes, mediaId);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => resolve();
+  });
+}
+
+async function idbGetBytes(mediaId: string): Promise<Uint8Array | null> {
+  if (memoryBinaryFallback.has(mediaId)) {
+    return memoryBinaryFallback.get(mediaId) ?? null;
+  }
   if (memoryDataUrlFallback.has(mediaId)) {
-    return memoryDataUrlFallback.get(mediaId) ?? null;
+    const raw = memoryDataUrlFallback.get(mediaId);
+    return raw ? base64ToUint8(raw) : null;
   }
   const db = await openMediaIdb();
   if (!db) return null;
-  return await new Promise<string | null>((resolve) => {
+  const val = await new Promise<unknown>((resolve) => {
     const tx = db.transaction(IDB_STORE, 'readonly');
     const req = tx.objectStore(IDB_STORE).get(mediaId);
-    req.onsuccess = () =>
-      resolve(typeof req.result === 'string' ? req.result : null);
+    req.onsuccess = () => resolve(req.result ?? null);
     req.onerror = () => resolve(null);
   });
+  if (!val) return null;
+  if (val instanceof Uint8Array) return val;
+  if (val instanceof ArrayBuffer) return new Uint8Array(val);
+  if (typeof Blob !== 'undefined' && val instanceof Blob) {
+    return new Uint8Array(await val.arrayBuffer());
+  }
+  if (typeof val === 'string') {
+    return base64ToUint8(val);
+  }
+  return null;
 }
 
 async function idbExportAll(): Promise<Record<string, string>> {
   const out: Record<string, string> = {};
   for (const [k, v] of memoryDataUrlFallback.entries()) {
-    out[k] = v;
+    if (v.length <= MAX_INLINE_BACKUP_MEDIA_BYTES * 1.4) {
+      out[k] = v;
+    }
+  }
+  for (const [k, bytes] of memoryBinaryFallback.entries()) {
+    if (bytes.length > 0 && bytes.length <= MAX_INLINE_BACKUP_MEDIA_BYTES) {
+      const mime = normalizeMediaExtAndMime(k)?.mime || 'application/octet-stream';
+      out[k] = `data:${mime};base64,${uint8ToBase64(bytes)}`;
+    }
   }
   const db = await openMediaIdb();
   if (!db) return out;
@@ -292,8 +355,27 @@ async function idbExportAll(): Promise<Record<string, string>> {
         const keyStr = String(k);
         const valReq = store.get(k);
         valReq.onsuccess = () => {
-          if (typeof valReq.result === 'string' && isValidMediaId(keyStr)) {
-            out[keyStr] = valReq.result;
+          const res = valReq.result;
+          if (isValidMediaId(keyStr)) {
+            if (typeof res === 'string' && res.length <= MAX_INLINE_BACKUP_MEDIA_BYTES * 1.4) {
+              out[keyStr] = res;
+            } else if (
+              res instanceof Uint8Array &&
+              res.length > 0 &&
+              res.length <= MAX_INLINE_BACKUP_MEDIA_BYTES
+            ) {
+              const mime =
+                normalizeMediaExtAndMime(keyStr)?.mime || 'application/octet-stream';
+              out[keyStr] = `data:${mime};base64,${uint8ToBase64(res)}`;
+            } else if (
+              res instanceof ArrayBuffer &&
+              res.byteLength > 0 &&
+              res.byteLength <= MAX_INLINE_BACKUP_MEDIA_BYTES
+            ) {
+              const mime =
+                normalizeMediaExtAndMime(keyStr)?.mime || 'application/octet-stream';
+              out[keyStr] = `data:${mime};base64,${uint8ToBase64(new Uint8Array(res))}`;
+            }
           }
           pending -= 1;
           if (pending === 0) resolve(out);
@@ -341,9 +423,68 @@ function cacheBytesAsDisplayUrl(
   return dataUrl;
 }
 
+function canUseChunkedDesktopUpload(api: DMplanDesktopAPI | null): boolean {
+  return Boolean(
+    api &&
+      typeof api.beginMediaUpload === 'function' &&
+      typeof api.appendMediaChunk === 'function' &&
+      typeof api.commitMediaUpload === 'function'
+  );
+}
+
+async function uploadDesktopMediaChunked(
+  desktopAPI: DMplanDesktopAPI,
+  totalBytes: number,
+  fileName: string,
+  mimeType: string,
+  readSlice: (offset: number, length: number) => Promise<Uint8Array> | Uint8Array
+): Promise<SaveMediaResult> {
+  const session = await desktopAPI.beginMediaUpload!({
+    fileName,
+    mimeType,
+    expectedBytes: totalBytes,
+  });
+  try {
+    for (let offset = 0; offset < totalBytes; offset += MEDIA_STREAM_CHUNK_BYTES) {
+      const length = Math.min(MEDIA_STREAM_CHUNK_BYTES, totalBytes - offset);
+      const chunkBytes = await readSlice(offset, length);
+      await desktopAPI.appendMediaChunk!({
+        uploadId: session.uploadId,
+        chunkBase64: uint8ToBase64(chunkBytes),
+      });
+    }
+    return await desktopAPI.commitMediaUpload!(session.uploadId);
+  } catch (err) {
+    try {
+      await desktopAPI.abortMediaUpload?.(session.uploadId);
+    } catch {
+      // Ignore secondary cleanup error
+    }
+    throw err;
+  }
+}
+
+function readSubBlobBytes(blob: Blob): Promise<Uint8Array> {
+  if (typeof blob.arrayBuffer === 'function') {
+    return blob.arrayBuffer().then((ab) => new Uint8Array(ab));
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () =>
+      resolve(
+        reader.result instanceof ArrayBuffer
+          ? new Uint8Array(reader.result)
+          : new Uint8Array()
+      );
+    reader.onerror = () => reject(reader.error);
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
 /**
- * Persists an image/SVG File or Blob into `%APPDATA%\DMplan\media\` (or IndexedDB in browser mode),
- * populates the synchronous display cache, and returns `{ mediaId, uri }`.
+ * Persists an image/SVG/PDF File or Blob into `%APPDATA%\DMplan\media\` (or IndexedDB in browser mode),
+ * populates the synchronous display cache for images, and returns `{ mediaId, uri, displayUrl }`.
+ * Large PDFs (up to 500 MB) stream in 8 MB `Blob.slice` frames without allocating oversized Base64 strings.
  */
 export async function storeMediaBlob(
   blob: Blob,
@@ -355,13 +496,68 @@ export async function storeMediaBlob(
   if (!meta) {
     throw new Error('不支持的图片格式（支持 SVG / PNG / JPG / GIF / WebP）');
   }
-
-  let rawBytes = new Uint8Array(await blob.arrayBuffer());
-  if (rawBytes.length === 0) {
-    throw new Error('图片内容为空');
+  if (blob.size === 0) {
+    throw new Error('文件内容为空');
   }
-  if (rawBytes.length > 20 * 1024 * 1024) {
-    throw new Error('单张图片不能超过 20 MB');
+  const maxBytes =
+    meta.mime === 'application/pdf' ? MAX_PDF_MEDIA_BYTES : MAX_IMAGE_MEDIA_BYTES;
+  if (blob.size > maxBytes) {
+    throw new Error(
+      meta.mime === 'application/pdf'
+        ? '单个 PDF 文件不能超过 500 MB'
+        : '单张图片不能超过 20 MB'
+    );
+  }
+
+  const desktopAPI = getDesktopAPI();
+  if (
+    meta.mime === 'application/pdf' &&
+    blob.size > MEDIA_STREAM_CHUNK_BYTES &&
+    canUseChunkedDesktopUpload(desktopAPI)
+  ) {
+    const res = await uploadDesktopMediaChunked(
+      desktopAPI!,
+      blob.size,
+      fileNameHint || `asset${meta.ext}`,
+      meta.mime,
+      (offset, length) => readSubBlobBytes(blob.slice(offset, offset + length))
+    );
+    notifyMediaHydrated();
+    return { mediaId: res.mediaId, uri: res.uri, displayUrl: '' };
+  }
+
+  const rawBytes = new Uint8Array(await readSubBlobBytes(blob));
+  return storeMediaBytes(rawBytes, fileNameHint, blob.type || undefined);
+}
+
+/**
+ * Persists raw image/SVG/PDF bytes into `%APPDATA%\DMplan\media\` (or IndexedDB in browser mode),
+ * populates the synchronous display cache (for images), and returns `{ mediaId, uri, displayUrl }`.
+ */
+export async function storeMediaBytes(
+  inputBytes: Uint8Array,
+  fileNameHint?: string,
+  mimeHint?: string
+): Promise<{ mediaId: string; uri: string; displayUrl: string }> {
+  const meta =
+    normalizeMediaExtAndMime(mimeHint || '') ||
+    normalizeMediaExtAndMime(fileNameHint || '');
+  if (!meta) {
+    throw new Error('不支持的媒体格式（支持 SVG / PNG / JPG / GIF / WebP / PDF）');
+  }
+
+  let rawBytes = inputBytes;
+  if (rawBytes.length === 0) {
+    throw new Error('文件内容为空');
+  }
+  const maxBytes =
+    meta.mime === 'application/pdf' ? MAX_PDF_MEDIA_BYTES : MAX_IMAGE_MEDIA_BYTES;
+  if (rawBytes.length > maxBytes) {
+    throw new Error(
+      meta.mime === 'application/pdf'
+        ? '单个 PDF 文件不能超过 500 MB'
+        : '单张图片不能超过 20 MB'
+    );
   }
 
   // Sanitize SVG before persisting so stored SVG assets are always clean
@@ -374,29 +570,110 @@ export async function storeMediaBlob(
     rawBytes = new TextEncoder().encode(cleanSvg);
   }
 
-  const b64 = uint8ToBase64(rawBytes);
   const desktopAPI = getDesktopAPI();
 
+  if (
+    rawBytes.length > MEDIA_STREAM_CHUNK_BYTES &&
+    canUseChunkedDesktopUpload(desktopAPI)
+  ) {
+    const res = await uploadDesktopMediaChunked(
+      desktopAPI!,
+      rawBytes.length,
+      fileNameHint || `asset${meta.ext}`,
+      meta.mime,
+      (offset, length) => rawBytes.subarray(offset, offset + length)
+    );
+    const displayUrl =
+      meta.mime === 'application/pdf'
+        ? ''
+        : cacheBytesAsDisplayUrl(res.mediaId, rawBytes, res.mimeType || meta.mime) || '';
+    notifyMediaHydrated();
+    return { mediaId: res.mediaId, uri: res.uri, displayUrl };
+  }
+
   if (desktopAPI?.saveMedia) {
+    const b64 = uint8ToBase64(rawBytes);
     const res = await desktopAPI.saveMedia({
       fileName: fileNameHint || `asset${meta.ext}`,
       mimeType: meta.mime,
       dataBase64: b64,
     });
     const displayUrl =
-      cacheBytesAsDisplayUrl(res.mediaId, rawBytes, res.mimeType || meta.mime) ||
-      '';
+      meta.mime === 'application/pdf'
+        ? ''
+        : cacheBytesAsDisplayUrl(res.mediaId, rawBytes, res.mimeType || meta.mime) || '';
     notifyMediaHydrated();
     return { mediaId: res.mediaId, uri: res.uri, displayUrl };
   }
 
   const hashHex = await computeContentHashHex(rawBytes);
   const mediaId = `${hashHex}${meta.ext}`;
+  if (meta.mime === 'application/pdf' || rawBytes.length > MEDIA_STREAM_CHUNK_BYTES) {
+    await idbPutBinary(mediaId, rawBytes);
+    notifyMediaHydrated();
+    return { mediaId, uri: `dmplan-media://${mediaId}`, displayUrl: '' };
+  }
+
+  const b64 = uint8ToBase64(rawBytes);
   const dataUrl = `data:${meta.mime};base64,${b64}`;
   await idbPutDataUrl(mediaId, dataUrl);
   const displayUrl = cacheBytesAsDisplayUrl(mediaId, rawBytes, meta.mime) || dataUrl;
   notifyMediaHydrated();
   return { mediaId, uri: `dmplan-media://${mediaId}`, displayUrl };
+}
+
+/**
+ * Loads raw binary bytes (`Uint8Array`) for a `dmplan-media://<mediaId>` URI or `<mediaId>`,
+ * streaming in 8 MB slices across IPC when the asset exceeds 8 MB (supports up to 500 MB PDFs).
+ */
+export async function loadMediaBytes(uriOrMediaId: string): Promise<Uint8Array | null> {
+  const cleanId = extractMediaIdFromUri(uriOrMediaId);
+  if (!cleanId) return null;
+
+  try {
+    const desktopAPI = getDesktopAPI();
+    if (
+      desktopAPI &&
+      typeof desktopAPI.getMediaMeta === 'function' &&
+      typeof desktopAPI.loadMediaChunk === 'function'
+    ) {
+      const meta = await desktopAPI.getMediaMeta(cleanId);
+      if (!meta.found || meta.size <= 0) {
+        return null;
+      }
+      if (meta.size > MEDIA_STREAM_CHUNK_BYTES || typeof desktopAPI.loadMedia !== 'function') {
+        const out = new Uint8Array(meta.size);
+        let offset = 0;
+        while (offset < meta.size) {
+          const length = Math.min(MEDIA_STREAM_CHUNK_BYTES, meta.size - offset);
+          const chunkRes = await desktopAPI.loadMediaChunk({
+            mediaId: cleanId,
+            offset,
+            length,
+          });
+          if (!chunkRes.found || !chunkRes.chunkBase64) {
+            return null;
+          }
+          const decoded = base64ToUint8(chunkRes.chunkBase64);
+          if (decoded.length === 0) break;
+          out.set(decoded, offset);
+          offset += decoded.length;
+        }
+        return offset === meta.size ? out : out.subarray(0, offset);
+      }
+    }
+
+    if (desktopAPI?.loadMedia) {
+      const res = await desktopAPI.loadMedia(cleanId);
+      if (res.found && res.dataBase64) {
+        return base64ToUint8(res.dataBase64);
+      }
+    }
+
+    return await idbGetBytes(cleanId);
+  } catch {
+    return null;
+  }
 }
 
 /** Resolves `mediaId` (`<hash>.<ext>`) to a renderable `blob:` or safe `data:` URL. */
@@ -412,24 +689,8 @@ export async function resolveMediaUrl(mediaId: string): Promise<string | null> {
 
   const promise = (async (): Promise<string | null> => {
     try {
-      const desktopAPI = getDesktopAPI();
-      if (desktopAPI?.loadMedia) {
-        const res = await desktopAPI.loadMedia(cleanId);
-        if (res.found && res.dataBase64) {
-          const bytes = base64ToUint8(res.dataBase64);
-          const mime =
-            res.mimeType ||
-            normalizeMediaExtAndMime(cleanId)?.mime ||
-            'application/octet-stream';
-          const url = cacheBytesAsDisplayUrl(cleanId, bytes, mime);
-          if (url) notifyMediaHydrated();
-          return url;
-        }
-      }
-
-      const idbDataUrl = await idbGetDataUrl(cleanId);
-      if (idbDataUrl) {
-        const bytes = base64ToUint8(idbDataUrl);
+      const bytes = await loadMediaBytes(cleanId);
+      if (bytes && bytes.length > 0) {
         const mime =
           normalizeMediaExtAndMime(cleanId)?.mime || 'application/octet-stream';
         const url = cacheBytesAsDisplayUrl(cleanId, bytes, mime);
@@ -510,7 +771,8 @@ export async function ingestWebFilesWithCompanionImages(
   const imageFiles: File[] = [];
 
   for (const f of fileList) {
-    if (normalizeMediaExtAndMime(f.name) || normalizeMediaExtAndMime(f.type)) {
+    const meta = normalizeMediaExtAndMime(f.name) || normalizeMediaExtAndMime(f.type);
+    if (meta && meta.ext !== '.pdf') {
       imageFiles.push(f);
     } else {
       textFiles.push(f);
@@ -546,7 +808,7 @@ export async function ingestWebFilesWithCompanionImages(
   if (uriByBasename.size === 0) return readTextFiles;
 
   return readTextFiles.map((item) => {
-    if (!/\.(md|markdown)$/i.test(item.name)) return item;
+    if (!/\.(md|mdx|markdown)$/i.test(item.name)) return item;
     const rewritten = item.content.replace(
       /!\[([^\]]*)\]\(([^)\n]+)\)/g,
       (match, alt: string, rawTarget: string) => {

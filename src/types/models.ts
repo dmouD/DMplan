@@ -37,12 +37,19 @@ export interface OcclusionMask {
   label: string;          // Answer text / hint inside mask
 }
 
+export type HighlightColor = 'emerald' | 'amber' | 'sky' | 'rose';
+
 export interface PassageHighlight {
   id: string;
   quote: string;
   note?: string;
-  color: 'emerald' | 'amber' | 'sky' | 'rose';
+  color: HighlightColor;
+  prefix?: string;          // Preceding plain-text context for exact DOM disambiguation
+  suffix?: string;          // Following plain-text context for exact DOM disambiguation
+  sectionId?: string;       // Section association when created in whole-doc mode
   createdCardId?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface StudyCard {
@@ -56,11 +63,13 @@ export interface StudyCard {
   options?: ChoiceOption[];         // For 'choice' cards
   imageDataUrl?: string;            // For 'occlusion' cards (SVG/PNG data URL)
   masks?: OcclusionMask[];          // For 'occlusion' cards
-  highlights?: PassageHighlight[];  // For 'passage' cards
+  highlights?: PassageHighlight[];  // For standalone 'passage' cards
+  passageNote?: string;             // Free-form Markdown note for standalone 'passage' cards
   checkpoints?: string[];           // Self-check bullet points for long-form passages
   tags: string[];
   starred?: boolean;
   sourceDocId?: string;
+  sourceSectionId?: string;
   createdAt: string;
   updatedAt: string;
   fsrs: FSRSCardState;
@@ -87,11 +96,32 @@ export interface ReadingSection {
   content: string;
   completed: boolean;
   highlights: PassageHighlight[];
+  note?: string;
+  noteUpdatedAt?: string;
 }
+
+export type BookFormat = 'md' | 'mdx' | 'pdf' | 'epub';
+
+export type SpineThemeKey =
+  | 'emerald'
+  | 'teal'
+  | 'navy'
+  | 'ocean'
+  | 'slate'
+  | 'indigo'
+  | 'forest'
+  | 'amber';
+
+export type ReaderFolderKind = 'volume' | 'category';
 
 export interface ReaderFolder {
   id: string;
   name: string;
+  kind?: ReaderFolderKind;
+  categoryId?: string | null;
+  author?: string;
+  coverImageUri?: string;
+  spineColor?: SpineThemeKey | string;
   createdAt: string;
 }
 
@@ -100,10 +130,22 @@ export interface ReadingDocument {
   title: string;
   deckId: string;
   folderId?: string | null;
+  categoryId?: string | null;
   sourceFileName?: string;
+  format?: BookFormat;
+  author?: string;
+  coverImageUri?: string;
+  spineColor?: SpineThemeKey | string;
+  sourceMediaUri?: string;
+  pageCount?: number;
+  lastPdfPage?: number;
+  preferredPdfMode?: 'canvas' | 'reflow';
+  pdfOutlineVersion?: number;
   markdown: string;
   sections: ReadingSection[];
   lastSectionId: string | null;
+  docNote?: string;
+  docNoteUpdatedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -160,6 +202,8 @@ export interface AppSettings {
   showKeyboardHints: boolean;
   vacationPostponeDays: number;
   hideTutorialInSidebar?: boolean;
+  sidebarCollapsed?: boolean;
+  enable3DBookshelf?: boolean;
   autoCheckUpdates?: boolean;
   autoDownloadUpdates?: boolean;
   updateMirrorFallback?: boolean;
@@ -221,6 +265,10 @@ export interface ImportedFile {
   name: string;
   path: string;
   content: string;
+  dataBase64?: string;
+  mediaId?: string;
+  mediaUri?: string;
+  byteSize?: number;
 }
 
 export interface ImportFileResult {
@@ -297,6 +345,48 @@ export interface LoadMediaResult {
   dataBase64?: string;
 }
 
+export interface BeginMediaUploadRequest {
+  fileName?: string;
+  mimeType?: string;
+  expectedBytes?: number;
+}
+
+export interface BeginMediaUploadResult {
+  uploadId: string;
+  mimeType: string;
+}
+
+export interface AppendMediaChunkRequest {
+  uploadId: string;
+  chunkBase64: string;
+}
+
+export interface AppendMediaChunkResult {
+  writtenBytes: number;
+}
+
+export interface MediaMetaResult {
+  found: boolean;
+  mediaId: string;
+  mimeType?: string;
+  size: number;
+}
+
+export interface LoadMediaChunkRequest {
+  mediaId: string;
+  offset: number;
+  length: number;
+}
+
+export interface LoadMediaChunkResult {
+  found: boolean;
+  mediaId: string;
+  mimeType?: string;
+  totalSize: number;
+  offset: number;
+  chunkBase64?: string;
+}
+
 export interface DMplanDesktopAPI {
   getPlatformInfo: () => Promise<PlatformInfo>;
   loadDatabase: () => Promise<string | null>;
@@ -305,6 +395,12 @@ export interface DMplanDesktopAPI {
   exportFile: (options: ExportFileOptions) => Promise<ExportFileResult>;
   importFile: (options?: ImportFileOptions | null) => Promise<ImportFileResult>;
   saveMedia?: (req: SaveMediaRequest) => Promise<SaveMediaResult>;
+  beginMediaUpload?: (req: BeginMediaUploadRequest) => Promise<BeginMediaUploadResult>;
+  appendMediaChunk?: (req: AppendMediaChunkRequest) => Promise<AppendMediaChunkResult>;
+  commitMediaUpload?: (uploadId: string) => Promise<SaveMediaResult>;
+  abortMediaUpload?: (uploadId: string) => Promise<void>;
+  getMediaMeta?: (mediaId: string) => Promise<MediaMetaResult>;
+  loadMediaChunk?: (req: LoadMediaChunkRequest) => Promise<LoadMediaChunkResult>;
   loadMedia?: (mediaId: string) => Promise<LoadMediaResult>;
   exportAllMedia?: () => Promise<Record<string, string>>;
   importMediaBatch?: (bundle: Record<string, string>) => Promise<number>;

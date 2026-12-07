@@ -18,12 +18,42 @@ import {
 import { extractClozeItems, renderRichMarkdown } from '../src/core/markdown';
 import {
   exportDeckToTSV,
+  exportDocumentNotesToMarkdown,
   parseDelimitedCards,
   parseMarkdownToStudyPack,
   planHierarchicalImport,
+  resolveLinkedSectionForCard,
   splitDeckPath,
   validateImportedDatabase,
 } from '../src/core/importer';
+import {
+  applyPassageHighlights,
+  unwrapExistingHighlights,
+} from '../src/core/domHighlighter';
+import {
+  buildCleanDocumentSummaryPreview,
+  collectOutlineChaptersFromPdfDoc,
+  decodePdfPossibleMojibake,
+  escapeMarkdownHeadingsInPdfBody,
+  extractPdfPageMarker,
+  isGarbledPdfTextFragment,
+  normalizeMdxToMarkdown,
+  parseEpubBytesToBook,
+  parsePdfBytesToBook,
+  sanitizePdfExtractedText,
+} from '../src/core/bookParsers';
+import {
+  MAX_PDF_MEDIA_BYTES,
+  MEDIA_STREAM_CHUNK_BYTES,
+  base64ToUint8,
+  loadMediaBytes,
+  storeMediaBlob,
+} from '../src/core/mediaStorage';
+import {
+  PDF_RANGE_CHUNK_BYTES,
+  readDesktopPdfRange,
+} from '../src/core/pdfRangeLoader';
+import { strToU8, zipSync } from 'fflate';
 import {
   buildDeckTree,
   buildStudyQueue,
@@ -297,7 +327,7 @@ describe('Storage & MyGo Desktop Bridge', () => {
 
     const info = await fetchPlatformInfo();
     expect(info.isElectron).toBe(false);
-    expect(info.appVersion).toBe('1.0.7');
+    expect(info.appVersion).toBe('1.1.0');
     expect(info.storeFilePath).toBe('dmplan_database_v1');
 
     const firstDb = await loadDMplanDatabase();
@@ -640,6 +670,8 @@ describe('Adversarial Analytics & FSRS Edge Cases', () => {
       showKeyboardHints: true,
       vacationPostponeDays: 0,
       hideTutorialInSidebar: false,
+      sidebarCollapsed: false,
+      enable3DBookshelf: false,
       autoCheckUpdates: true,
       autoDownloadUpdates: true,
       updateMirrorFallback: true,
@@ -945,5 +977,742 @@ deck: 操作系统 / 第2章 进程与线程
         computeDeckStats(db, sampleId, now)
       );
     }
+  });
+
+  it('applies non-invasive 4-color DOM highlights with prefix/suffix disambiguation, preserves KaTeX, and exports structured .md study notes', () => {
+    const now = new Date('2026-12-06T14:00:00Z');
+    const pack = parseMarkdownToStudyPack({
+      markdown: [
+        '# 强化学习笔记测试',
+        '',
+        '## 1.1 状态转移与无后效性',
+        '',
+        '第一处关键状态：当前状态决定了未来演化。中间段落包含公式 $\\gamma \\in [0, 1)$ 保持收敛。第二处关键状态：历史轨迹不再提供额外信息。',
+      ].join('\n'),
+      deckId: 'd_rl',
+      now,
+    });
+
+    const sec = pack.document.sections[0];
+    const passageCard = pack.generatedCards.find((c) => c.cardType === 'passage')!;
+    expect(passageCard.sourceDocId).toBe(pack.document.id);
+    expect(passageCard.sourceSectionId).toBe(sec.id);
+
+    // Also verify legacy fallback when sourceSectionId is absent
+    const legacyCard = { ...passageCard, sourceSectionId: undefined };
+    const resolved = resolveLinkedSectionForCard(
+      { documents: [pack.document] },
+      legacyCard
+    );
+    expect(resolved?.section.id).toBe(sec.id);
+
+    // Render HTML and apply two highlights targeting the SECOND occurrence of "关键状态" + spanning inline KaTeX
+    const { html } = renderRichMarkdown(`## ${sec.heading}\n\n${sec.content}`, {
+      revealAllCloze: true,
+    });
+    const host = document.createElement('div');
+    host.innerHTML = html;
+    const originalCleanHtml = host.innerHTML;
+
+    applyPassageHighlights(host, [
+      {
+        id: 'hl_second',
+        quote: '关键状态：历史轨迹',
+        prefix: '第二处',
+        suffix: '不再提供',
+        color: 'amber',
+        note: '注意与第一处区分：$P(S_{t+1}|S_t)$',
+      },
+      {
+        id: 'hl_math',
+        quote: '包含公式',
+        color: 'sky',
+      },
+    ]);
+
+    const marks = host.querySelectorAll('mark[data-hl-id]');
+    expect(marks.length).toBe(2);
+    const amberMark = host.querySelector('mark[data-hl-id="hl_second"]')!;
+    expect(amberMark.getAttribute('data-hl-color')).toBe('amber');
+    expect(amberMark.textContent).toBe('关键状态：历史轨迹');
+    expect(host.querySelector('.dmplan-hl-note-dot')?.getAttribute('data-hl-id')).toBe(
+      'hl_second'
+    );
+    // KaTeX structure remains intact
+    expect(host.querySelector('.katex')).toBeTruthy();
+
+    // Unwrapping restores exact original DOM structure
+    unwrapExistingHighlights(host);
+    expect(host.querySelectorAll('mark[data-hl-id]').length).toBe(0);
+    expect(host.innerHTML).toBe(originalCleanHtml);
+
+    // Export whole-book + section notes + highlights to Markdown
+    pack.document.docNote = '全书脉络：从 MDP 到贝尔曼不动点。';
+    sec.note = '随章推导：$V^\\pi(s) = \\mathbb{E}[G_t | S_t = s]$';
+    sec.highlights = [
+      {
+        id: 'hl_second',
+        quote: '关键状态：历史轨迹',
+        color: 'rose',
+        note: '无后效性核心判据',
+      },
+    ];
+    const exportedMd = exportDocumentNotesToMarkdown(pack.document, now);
+    expect(exportedMd).toContain('# 《强化学习笔记测试》精读笔记');
+    expect(exportedMd).toContain('## 全书总结与核心脉络');
+    expect(exportedMd).toContain('全书脉络：从 MDP 到贝尔曼不动点。');
+    expect(exportedMd).toContain('### 随章推导笔记');
+    expect(exportedMd).toContain('V^\\pi(s)');
+    expect(exportedMd).toContain('🔴 易错');
+    expect(exportedMd).toContain('> 关键状态：历史轨迹');
+    expect(exportedMd).toContain('**想法**：无后效性核心判据');
+  });
+
+  it('parses MDX, EPUB archives (with cover & chapter images), and PDF binaries offline', async () => {
+    // 1. MDX parsing: converts JSX Callouts/Cards, strips ESM imports/exports, preserves fenced JSX code blocks
+    const rawMdx = [
+      '---',
+      'title: 贝尔曼算子与收敛性讲义',
+      'author: Richard Sutton',
+      'deck: 强化学习 / 算子理论',
+      '---',
+      "import { Callout, Card } from '@/components/docs';",
+      'export const metadata = { readingTime: 12 };',
+      '',
+      '{/* 顶部内部注释应被剥离 */}',
+      '',
+      '## 1. 压缩映射定理',
+      '',
+      '<Callout type="warning" title="折扣因子边界">',
+      '仅当折扣因子满足 $\\gamma \\in [0, 1)$ 时，$\\mathcal{T}^\\pi$ 在无穷范数下构成严格压缩映射。',
+      '</Callout>',
+      '',
+      '<Card title="不动点唯一性">',
+      '- **巴拿赫不动点定理**：完备度量空间上的压缩映射必存在唯一不动点。',
+      '</Card>',
+      '',
+      '```tsx',
+      "import React from 'react';",
+      'export const Demo = () => <Callout>代码块内原样保留</Callout>;',
+      '```',
+    ].join('\n');
+
+    const mdxNorm = normalizeMdxToMarkdown(rawMdx, 'bellman.mdx');
+    expect(mdxNorm.title).toBe('贝尔曼算子与收敛性讲义');
+    expect(mdxNorm.author).toBe('Richard Sutton');
+    expect(mdxNorm.markdown).not.toContain('export const metadata');
+    expect(mdxNorm.markdown).not.toContain('顶部内部注释应被剥离');
+    expect(mdxNorm.markdown).toContain('> [!WARNING] **折扣因子边界**');
+    expect(mdxNorm.markdown).toContain('### 不动点唯一性');
+    expect(mdxNorm.markdown).toContain('export const Demo = () => <Callout>代码块内原样保留</Callout>;');
+
+    const mdxPack = parseMarkdownToStudyPack({
+      markdown: rawMdx,
+      fileName: 'bellman.mdx',
+      deckId: 'd_rl',
+    });
+    expect(mdxPack.document.format).toBe('mdx');
+    expect(mdxPack.document.author).toBe('Richard Sutton');
+    expect(mdxPack.declaredDeckPath).toBe('强化学习 / 算子理论');
+
+    // 2. EPUB ZIP archive parsing: container.xml -> content.opf -> toc.ncx -> cover.svg + XHTML chapters
+    const coverSvg =
+      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 160"><rect width="120" height="160" fill="#223859"/></svg>';
+    const epubZip = zipSync({
+      mimetype: strToU8('application/epub+zip'),
+      'META-INF/container.xml': strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?>
+         <container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+           <rootfiles>
+             <rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/>
+           </rootfiles>
+         </container>`
+      ),
+      'OEBPS/content.opf': strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?>
+         <package xmlns="http://www.idpf.org/2007/opf" version="2.0" unique-identifier="bookid">
+           <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+             <dc:title>堂吉诃德典藏本</dc:title>
+             <dc:creator>塞万提斯</dc:creator>
+             <meta name="cover" content="cover-img"/>
+           </metadata>
+           <manifest>
+             <item id="ncx" href="toc.ncx" media-type="application/x-dtbncx+xml"/>
+             <item id="cover-img" href="images/cover.svg" media-type="image/svg+xml"/>
+             <item id="ch1" href="text/ch1.xhtml" media-type="application/xhtml+xml"/>
+             <item id="ch2" href="text/ch2.xhtml" media-type="application/xhtml+xml"/>
+           </manifest>
+           <spine toc="ncx">
+             <itemref idref="ch1"/>
+             <itemref idref="ch2"/>
+           </spine>
+         </package>`
+      ),
+      'OEBPS/toc.ncx': strToU8(
+        `<?xml version="1.0" encoding="UTF-8"?>
+         <ncx xmlns="http://www.daisy.org/z3986/2005/ncx/" version="2005-1">
+           <navMap>
+             <navPoint id="np1" playOrder="1">
+               <navLabel><text>第一章 游侠骑士的启程</text></navLabel>
+               <content src="text/ch1.xhtml"/>
+             </navPoint>
+             <navPoint id="np2" playOrder="2">
+               <navLabel><text>第二章 风车巨人之战</text></navLabel>
+               <content src="text/ch2.xhtml"/>
+             </navPoint>
+           </navMap>
+         </ncx>`
+      ),
+      'OEBPS/images/cover.svg': strToU8(coverSvg),
+      'OEBPS/text/ch1.xhtml': strToU8(
+        `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+           <h1>第一章 游侠骑士的启程</h1>
+           <p>在拉曼恰的一个村子里，住着一位<strong>热爱骑士小说</strong>的乡绅。</p>
+           <img src="../images/cover.svg" alt="骑士插图"/>
+         </body></html>`
+      ),
+      'OEBPS/text/ch2.xhtml': strToU8(
+        `<html xmlns="http://www.w3.org/1999/xhtml"><body>
+           <h2>风车与理想</h2>
+           <p>原野上矗立着三十多架风车，桑丘连忙提醒主人那只是风车。</p>
+         </body></html>`
+      ),
+    });
+
+    const parsedEpub = await parseEpubBytesToBook(epubZip, 'don-quixote.epub');
+    expect(parsedEpub.format).toBe('epub');
+    expect(parsedEpub.title).toBe('堂吉诃德典藏本');
+    expect(parsedEpub.author).toBe('塞万提斯');
+    expect(parsedEpub.coverImageUri).toMatch(/^dmplan-media:\/\/[a-f0-9]+\.svg$/);
+    expect(parsedEpub.markdown).toContain('## 第一章 游侠骑士的启程');
+    expect(parsedEpub.markdown).toContain('**热爱骑士小说**');
+    expect(parsedEpub.markdown).toContain('![骑士插图](dmplan-media://');
+    expect(parsedEpub.markdown).toContain('## 第二章 风车巨人之战');
+
+    // 3. PDF binary persistence & page marker extraction
+    const minimalPdfBytes = strToU8('%PDF-1.7\n1 0 obj<< /Type /Catalog >>endobj\n%%EOF');
+    const parsedPdf = await parsePdfBytesToBook(minimalPdfBytes, 'convex-optimization.pdf');
+    expect(parsedPdf.format).toBe('pdf');
+    expect(parsedPdf.title).toBe('convex-optimization');
+    expect(parsedPdf.sourceMediaUri).toMatch(/^dmplan-media:\/\/[a-f0-9]+\.pdf$/);
+    expect(extractPdfPageMarker(parsedPdf.markdown)).toBe(1);
+    const loadedPdfBytes = await loadMediaBytes(parsedPdf.sourceMediaUri!);
+    expect(loadedPdfBytes).not.toBeNull();
+    expect(loadedPdfBytes!.length).toBe(minimalPdfBytes.length);
+  });
+
+  it('supports up to 500 MB PDFs via 8 MB chunked streaming IPC and rejects >500 MB upfront without reading ArrayBuffer', async () => {
+    expect(MAX_PDF_MEDIA_BYTES).toBe(500 * 1024 * 1024);
+    expect(MEDIA_STREAM_CHUNK_BYTES).toBe(8 * 1024 * 1024);
+
+    // 1. Upfront > 500 MB guard rejects immediately before reading Blob.arrayBuffer()
+    const arrayBufferSpy = vi.fn(() => Promise.reject(new Error('should not allocate arrayBuffer')));
+    const oversizedBlob = {
+      size: MAX_PDF_MEDIA_BYTES + 1,
+      type: 'application/pdf',
+      arrayBuffer: arrayBufferSpy,
+      slice: () => new Blob([]),
+    } as unknown as Blob;
+
+    await expect(storeMediaBlob(oversizedBlob, 'huge-600mb.pdf')).rejects.toThrow(
+      '单个 PDF 文件不能超过 500 MB'
+    );
+    expect(arrayBufferSpy).not.toHaveBeenCalled();
+
+    // 2. Multi-chunk (> 8 MB) PDF upload & chunked read round-trip across Desktop IPC
+    const totalLen = MEDIA_STREAM_CHUNK_BYTES + 131072; // 8.125 MB -> 2 chunks
+    const syntheticPdf = new Uint8Array(totalLen);
+    const header = strToU8('%PDF-1.7\n');
+    const trailer = strToU8('\n%%EOF');
+    syntheticPdf.set(header, 0);
+    for (let i = header.length; i < totalLen - trailer.length; i += 4096) {
+      syntheticPdf[i] = (i >> 12) & 0xff;
+    }
+    syntheticPdf.set(trailer, totalLen - trailer.length);
+
+    const uploadedChunks: Uint8Array[] = [];
+    let storedRaw: Uint8Array | null = null;
+    const mockMediaId = '0123456789abcdef0123456789abcdef.pdf';
+    let chunkReadCalls = 0;
+
+    const prevApi = window.dmplanAPI;
+    window.dmplanAPI = {
+      getPlatformInfo: async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\mock',
+        storeFilePath: 'C:\\mock\\store.json',
+        appVersion: '1.0.7',
+        isElectron: false,
+      }),
+      loadDatabase: async () => null,
+      saveDatabase: async () => ({ ok: true, path: 'C:\\mock\\store.json' }),
+      openDataFolder: async () => 'C:\\mock',
+      exportFile: async () => ({ canceled: true }),
+      importFile: async () => ({ canceled: true, files: [] }),
+      beginMediaUpload: async (req) => {
+        expect(req.expectedBytes).toBe(totalLen);
+        expect(req.mimeType).toBe('application/pdf');
+        uploadedChunks.length = 0;
+        return { uploadId: 'up_test_1', mimeType: 'application/pdf' };
+      },
+      appendMediaChunk: async (req) => {
+        expect(req.uploadId).toBe('up_test_1');
+        const part = base64ToUint8(req.chunkBase64);
+        uploadedChunks.push(part);
+        const writtenBytes = uploadedChunks.reduce((s, c) => s + c.length, 0);
+        return { writtenBytes };
+      },
+      commitMediaUpload: async (uploadId) => {
+        expect(uploadId).toBe('up_test_1');
+        const total = uploadedChunks.reduce((s, c) => s + c.length, 0);
+        storedRaw = new Uint8Array(total);
+        let pos = 0;
+        for (const c of uploadedChunks) {
+          storedRaw.set(c, pos);
+          pos += c.length;
+        }
+        return {
+          mediaId: mockMediaId,
+          uri: `dmplan-media://${mockMediaId}`,
+          mimeType: 'application/pdf',
+        };
+      },
+      getMediaMeta: async (mediaId) => ({
+        found: mediaId === mockMediaId && storedRaw !== null,
+        mediaId,
+        mimeType: 'application/pdf',
+        size: storedRaw ? storedRaw.length : 0,
+      }),
+      loadMediaChunk: async ({ mediaId, offset, length }) => {
+        chunkReadCalls += 1;
+        if (mediaId !== mockMediaId || !storedRaw) {
+          return { found: false, mediaId, totalSize: 0, offset };
+        }
+        const sub = storedRaw.subarray(offset, Math.min(storedRaw.length, offset + length));
+        let bin = '';
+        for (let i = 0; i < sub.length; i += 0x8000) {
+          bin += String.fromCharCode(...sub.subarray(i, i + 0x8000));
+        }
+        return {
+          found: true,
+          mediaId,
+          mimeType: 'application/pdf',
+          totalSize: storedRaw.length,
+          offset,
+          chunkBase64: btoa(bin),
+        };
+      },
+    };
+
+    try {
+      const pdfBlob = new Blob([syntheticPdf], { type: 'application/pdf' });
+      const saved = await storeMediaBlob(pdfBlob, 'os-concepts-500mb-ready.pdf');
+      expect(saved.uri).toBe(`dmplan-media://${mockMediaId}`);
+      expect(uploadedChunks.length).toBe(2);
+
+      const roundTripped = await loadMediaBytes(saved.uri);
+      expect(chunkReadCalls).toBe(2);
+      expect(roundTripped).not.toBeNull();
+      expect(roundTripped!.length).toBe(totalLen);
+      expect(roundTripped![0]).toBe(syntheticPdf[0]);
+      expect(roundTripped![MEDIA_STREAM_CHUNK_BYTES + 4096]).toBe(
+        syntheticPdf[MEDIA_STREAM_CHUNK_BYTES + 4096]
+      );
+      expect(roundTripped![totalLen - 1]).toBe(syntheticPdf[totalLen - 1]);
+    } finally {
+      window.dmplanAPI = prevApi;
+    }
+  });
+
+  it('prevents 0-card empty PDF decks from inflating daily new-card quota (60 stays 60), decouples pure-reading imports from decks, prunes legacy auto-created empty book decks, and caches 256 KB PDF range blocks', async () => {
+    const now = new Date('2026-12-07T09:00:00Z');
+    const nowIso = now.toISOString();
+    const db = createEmptyDatabase();
+
+    // 3 real card decks (dailyNewLimit = 20 each, 50 new cards each) -> expected actionable new = 60
+    for (const [id, name] of [
+      ['d_os', '操作系统'],
+      ['d_coa', '计算机组成原理'],
+      ['d_dm', '离散数学'],
+    ] as const) {
+      db.decks.push({
+        id,
+        name,
+        parentId: null,
+        description: '结构化导入知识牌组',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      });
+      for (let i = 0; i < 50; i++) {
+        db.cards.push({
+          id: `${id}_c_${i}`,
+          deckId: id,
+          cardType: 'basic',
+          front: `${name} 问题 ${i}`,
+          back: `答案 ${i}`,
+          tags: [],
+          createdAt: nowIso,
+          updatedAt: nowIso,
+          fsrs: createInitialFSRSState(now),
+        });
+      }
+    }
+
+    // Add 2 empty 0-card decks with dailyNewLimit = 20 each (simulating pre-fix PDF book decks)
+    db.decks.push(
+      {
+        id: 'd_pdf_nlp',
+        name: '深度学习进阶：自然语言处理',
+        parentId: null,
+        description: '由文档《深度学习进阶：自然语言处理》自动创建的知识牌组',
+        icon: 'Layers',
+        accentColor: '#3B82F6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_manual_empty',
+        name: '用户手动预建空牌组',
+        parentId: null,
+        description: '自定义空牌组',
+        icon: 'Layers',
+        accentColor: '#F59E0B',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      }
+    );
+
+    // 1. Even before migration, global newAvailableCount & buildStudyQueue strictly cap per root deck (20+20+20+0+0 = 60, NEVER 80 or 100!)
+    const snap = computeAllDeckStatsMap(db, now);
+    expect(snap.globalStats.newAvailableCount).toBe(60);
+    expect(computeDeckStats(db, null, now).newAvailableCount).toBe(60);
+    const smartQueue = buildStudyQueue(db, null, 'smart', now);
+    expect(smartQueue.length).toBe(60);
+
+    // 2. Startup migration prunes legacy 0-card "由文档《...》自动创建的知识牌组" while preserving manual empty decks & books
+    db.documents.push({
+      id: 'doc_nlp',
+      title: '深度学习进阶：自然语言处理',
+      deckId: 'd_pdf_nlp',
+      format: 'pdf',
+      markdown: '# 深度学习进阶\n\n## 第 1 页\n\n正文',
+      sections: [
+        {
+          id: 's_1',
+          heading: '第 1 页',
+          level: 2,
+          content: '正文',
+          completed: false,
+          highlights: [],
+        },
+      ],
+      lastSectionId: 's_1',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+    const migrated = migrateDatabaseIfNeeded(db);
+    expect(migrated.decks.some((d) => d.id === 'd_pdf_nlp')).toBe(false);
+    expect(migrated.decks.some((d) => d.id === 'd_manual_empty')).toBe(true);
+    expect(migrated.documents.find((d) => d.id === 'doc_nlp')?.deckId).toBe('');
+
+    // 3. Pure-reading bookshelf import (`createReviewDecks: false`) creates 0 decks & 0 cards even with C++ `{{1, 2}}` braces
+    const pureReadingPlan = planHierarchicalImport({
+      items: [
+        {
+          fileName: 'cpp-primer.pdf',
+          content: '# C++ Primer Plus\n\n## 第 1 章\n\n数组初始化语法 int a[2][2] = {{1, 2}, {3, 4}}; 仅用于精读不生成卡片。',
+          mode: 'markdown',
+          bookMeta: { format: 'pdf', preferredPdfMode: 'canvas' },
+        },
+      ],
+      existingDecks: migrated.decks,
+      mountParentId: null,
+      hierarchical: false,
+      generatePassageCards: false,
+      generateConceptCards: false,
+      createReviewDecks: false,
+      now,
+    });
+    expect(pureReadingPlan.createdDecks.length).toBe(0);
+    expect(pureReadingPlan.cards.length).toBe(0);
+    expect(pureReadingPlan.documents.length).toBe(1);
+    expect(pureReadingPlan.documents[0].deckId).toBe('');
+
+    // 4. Verify 256 KB aligned PDF range loader LRU cache avoids duplicate IPC reads
+    const mockFileSize = PDF_RANGE_CHUNK_BYTES * 3;
+    const rawFile = new Uint8Array(mockFileSize);
+    for (let i = 0; i < mockFileSize; i++) rawFile[i] = i & 0xff;
+    let ipcChunkReads = 0;
+    const mockDesktop = {
+      loadMediaChunk: async ({ offset, length }: { offset: number; length: number }) => {
+        ipcChunkReads += 1;
+        const sub = rawFile.subarray(offset, Math.min(rawFile.length, offset + length));
+        let bin = '';
+        for (let i = 0; i < sub.length; i += 0x8000) {
+          bin += String.fromCharCode(...sub.subarray(i, i + 0x8000));
+        }
+        return {
+          found: true,
+          mediaId: 'abcd1234abcd1234abcd1234abcd1234.pdf',
+          totalSize: mockFileSize,
+          offset,
+          chunkBase64: btoa(bin),
+        };
+      },
+    } as unknown as Parameters<typeof readDesktopPdfRange>[0];
+
+    const slice1 = await readDesktopPdfRange(
+      mockDesktop,
+      'abcd1234abcd1234abcd1234abcd1234.pdf',
+      100,
+      4100,
+      mockFileSize
+    );
+    expect(slice1?.length).toBe(4000);
+    expect(slice1?.[0]).toBe(rawFile[100]);
+    expect(ipcChunkReads).toBe(1);
+
+    // Second read inside the same 256 KB aligned block hits LRU cache with 0 extra IPC calls!
+    const slice2 = await readDesktopPdfRange(
+      mockDesktop,
+      'abcd1234abcd1234abcd1234abcd1234.pdf',
+      8192,
+      12288,
+      mockFileSize
+    );
+    expect(slice2?.length).toBe(4096);
+    expect(slice2?.[0]).toBe(rawFile[8192]);
+    expect(ipcChunkReads).toBe(1);
+  });
+
+  it('sanitizes unmapped CID subset font garbage (e.g. "第 3 页 හංෲ...n"), recovers Latin-1 CJK mojibake, and cleans legacy PDF books on database load', () => {
+    // 1. Detects unmapped Identity-H CID subset glyph garbage while preserving real Chinese + English + Greek math
+    expect(isGarbledPdfTextFragment('හංෲ\u115f\u0dca\u0d9en')).toBe(true);
+    expect(isGarbledPdfTextFragment('**[第 3 页]**\n\nහංෲ\u115f\u0dca\u0d9en')).toBe(true);
+    expect(
+      isGarbledPdfTextFragment('交叉熵损失 L = -∑ t_k log y_k，其中 θ ∈ ℝ^d 为词向量参数。')
+    ).toBe(false);
+
+    // 2. Strips both garbled paragraphs and orphan `**[第 N 页]**` headers while retaining `<!-- dmplan-pdf-page: N -->`
+    const cleaned = sanitizePdfExtractedText(
+      '<!-- dmplan-pdf-page: 1 -->\n\n**[第 3 页]**\n\nහංෲ\u115f\u0dca\u0d9en'
+    );
+    expect(cleaned).toBe('<!-- dmplan-pdf-page: 1 -->');
+    expect(cleaned).not.toContain('第 3 页');
+    expect(cleaned).not.toContain('හංෲ');
+
+    // 3. Recovers UTF-8 CJK bookmark titles stuffed byte-for-byte into Latin-1 strings
+    const utf8Bytes = new TextEncoder().encode('第1章 神经网络的复习');
+    const latin1Stuffed = Array.from(utf8Bytes, (b) => String.fromCharCode(b)).join('');
+    expect(decodePdfPossibleMojibake(latin1Stuffed)).toBe('第1章 神经网络的复习');
+
+    // 4. Automatically cleans already-imported legacy PDF books during `migrateDatabaseIfNeeded`
+    const nowIso = '2026-12-07T10:00:00Z';
+    const rawDb = createEmptyDatabase();
+    rawDb.documents = [
+      {
+        id: 'doc_nlp_legacy',
+        title: '深度学习进阶：自然语言处理 (斋藤康毅)',
+        deckId: '',
+        format: 'pdf',
+        sourceFileName: 'deep-learning-nlp.pdf',
+        pageCount: 320,
+        markdown:
+          '# 深度学习进阶：自然语言处理 (斋藤康毅)\n\n## 前言与导读 (第 1–3 页)\n\n<!-- dmplan-pdf-page: 1 -->\n\n**[第 3 页]**\n\nහංෲ\u115f\u0dca\u0d9en',
+        sections: [
+          {
+            id: 'sec_front',
+            heading: '前言与导读 (第 1–3 页)',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 1 -->\n\n**[第 3 页]**\n\nහංෲ\u115f\u0dca\u0d9en',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_copyright',
+            heading: '版权声明',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 4 -->\n\n> 本节位于第 4–5 页，请在上方「原版页面画布」视图中直接翻阅高清原页。',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_ch1',
+            heading: latin1Stuffed,
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 12 -->\n\n> 本节位于第 12–45 页，请在上方「原版页面画布」视图中直接翻阅高清原页。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_front',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    const migrated = migrateDatabaseIfNeeded(rawDb);
+    const cleanedDoc = migrated.documents[0];
+    expect(cleanedDoc.sections[0].content).not.toContain('හංෲ');
+    expect(cleanedDoc.markdown).not.toContain('හංෲ');
+    expect(extractPdfPageMarker(cleanedDoc.sections[0].content)).toBe(1);
+    expect(cleanedDoc.sections[2].heading).toBe('第1章 神经网络的复习');
+
+    const preview = buildCleanDocumentSummaryPreview(cleanedDoc);
+    expect(preview).not.toContain('හංෲ');
+    expect(preview).toContain('版权声明');
+    expect(preview).toContain('第1章 神经网络的复习');
+  });
+
+  it('preserves same-page parent/child PDF bookmarks (e.g. 第1章 & 1.1 on p.24), escapes Python # comments from splitting chapters, and folds legacy bogus # sections back losslessly', async () => {
+    // 1. Mock PDF outline tree matching O'Reilly textbooks (`第1章` and `1.1` sharing startPage = 24)
+    const mockPdfDoc = {
+      getOutline: async () => [
+        { title: '前言', dest: [{ pageIdx: 15 }], items: [] },
+        {
+          title: '第1章　神经网络的复习',
+          dest: [{ pageIdx: 23 }],
+          items: [
+            {
+              title: '1.1　数学和Python的复习',
+              dest: [{ pageIdx: 23 }],
+              items: [{ title: '1.1.1 向量和矩阵', dest: [{ pageIdx: 23 }], items: [] }],
+            },
+            { title: '1.2　神经网络的推理', dest: [{ pageIdx: 30 }], items: [] },
+          ],
+        },
+        {
+          title: '第2章　自然语言和单词的分布式表示',
+          dest: [{ pageIdx: 79 }],
+          items: [{ title: '2.1　什么是自然语言处理', dest: [{ pageIdx: 79 }], items: [] }],
+        },
+      ],
+      getPageIndex: async (ref: { pageIdx: number }) => ref.pageIdx,
+    };
+
+    const chapters = await collectOutlineChaptersFromPdfDoc(mockPdfDoc, 427);
+    expect(chapters.map((c) => [c.title, c.startPage, c.level])).toEqual([
+      ['前言与导读 (第 1–15 页)', 1, 2],
+      ['前言', 16, 2],
+      ['第1章 神经网络的复习', 24, 2],
+      ['1.1 数学和Python的复习', 24, 3],
+      ['1.2 神经网络的推理', 31, 3],
+      ['第2章 自然语言和单词的分布式表示', 80, 2],
+      ['2.1 什么是自然语言处理', 80, 3],
+    ]);
+
+    // 2. Escaping Python `# comment` lines inside PDF body prevents `parseMarkdownToStudyPack` from creating fake [L1] chapters
+    const pdfExtractedPageText = escapeMarkdownHeadingsInPdfBody(
+      [
+        'import numpy as np',
+        '# 矩阵乘积',
+        '>>> A = np.array([[1, 2], [3, 4]])',
+        '# 初始化权重和偏置',
+        'W1 = np.random.randn(I, H)',
+      ].join('\n\n')
+    );
+    const pdfMd = [
+      '# 深度学习进阶：自然语言处理',
+      '## 第1章 神经网络的复习\n\n<!-- dmplan-pdf-page: 24 -->\n\n> 本章起始于第 24 页。',
+      `### 1.1 数学和Python的复习\n\n<!-- dmplan-pdf-page: 24 -->\n\n${pdfExtractedPageText}`,
+      '### 1.2 神经网络的推理\n\n<!-- dmplan-pdf-page: 31 -->\n\n正向传播推导。',
+    ].join('\n\n');
+
+    const packed = parseMarkdownToStudyPack({
+      markdown: pdfMd,
+      fileName: 'deep-learning-nlp.pdf',
+      deckId: '',
+      generatePassageCards: false,
+      generateConceptCards: false,
+    });
+    expect(packed.document.sections.map((s) => [s.heading, s.level])).toEqual([
+      ['第1章 神经网络的复习', 2],
+      ['1.1 数学和Python的复习', 3],
+      ['1.2 神经网络的推理', 3],
+    ]);
+
+    // 3. Already-imported legacy PDF with bogus marker-less [L1] Python-comment sections folds them back losslessly on load
+    const nowIso = '2026-12-07T12:00:00Z';
+    const legacyDb = createEmptyDatabase();
+    legacyDb.documents = [
+      {
+        id: 'doc_nlp_broken',
+        title: '深度学习进阶：自然语言处理',
+        deckId: '',
+        format: 'pdf',
+        sourceFileName: 'deep-learning-nlp.pdf',
+        pageCount: 427,
+        markdown: '# 深度学习进阶：自然语言处理',
+        sections: [
+          {
+            id: 'sec_ch1',
+            heading: '第1章 神经网络的复习',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 24 -->\n\n1.1 向量与矩阵运算基础。',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_bogus_matmul',
+            heading: '矩阵乘积>>> A = np.array([[1, 2], [3, 4]])',
+            level: 1,
+            content: 'np.dot(A, B) 计算结果。',
+            note: '注意 np.dot 的维度匹配规则',
+            completed: false,
+            highlights: [
+              {
+                id: 'hl_1',
+                quote: 'np.dot(A, B)',
+                color: 'emerald',
+                sectionId: 'sec_bogus_matmul',
+                createdAt: nowIso,
+              },
+            ],
+          },
+          {
+            id: 'sec_1_2',
+            heading: '1.2 神经网络的推理',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 31 -->\n\n全连接层推理公式。',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_bogus_init',
+            heading: '初始化权重和偏置W1 = np.random.randn(I, H)',
+            level: 1,
+            content: 'b1 = np.zeros(H)',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_bogus_matmul',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    const migrated = migrateDatabaseIfNeeded(legacyDb);
+    const healedDoc = migrated.documents[0];
+    expect(healedDoc.sections.map((s) => [s.heading, s.level])).toEqual([
+      ['第1章 神经网络的复习', 2],
+      ['1.2 神经网络的推理', 3],
+    ]);
+    expect(healedDoc.lastSectionId).toBe('sec_ch1');
+    expect(healedDoc.sections[0].note).toContain('注意 np.dot 的维度匹配规则');
+    expect(healedDoc.sections[0].highlights?.length).toBe(1);
+    expect(healedDoc.sections[0].highlights?.[0].sectionId).toBe('sec_ch1');
   });
 });
