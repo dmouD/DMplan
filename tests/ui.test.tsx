@@ -3677,7 +3677,10 @@ describe('DMplan End-to-End UI Integration', () => {
 
     await act(async () => {
       document.body.querySelector<HTMLButtonElement>('[data-testid="book-import-confirm-btn"]')!.click();
-      await new Promise((r) => setTimeout(r, 240));
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event('beforeunload'));
+      await new Promise((r) => setTimeout(r, 30));
     });
 
     // Review queue was NOT bloated because BookImportModal defaults to bookshelf-only import
@@ -3738,6 +3741,57 @@ describe('DMplan End-to-End UI Integration', () => {
       gallery.dispatchEvent(wheelEv);
     });
     expect(wheelEv.defaultPrevented).toBe(true);
+
+    // Verify continuous mouse-drag sliding right on the center 3D book:
+    // Dragging left by 130px (> 2 * 58px) slides across 2 books live during mousemove,
+    // and releasing + firing synthetic click does NOT accidentally open the book!
+    const backdropStage = container.querySelector<HTMLElement>(
+      '[data-testid="shelf-3d-backdrop-area"]'
+    )!;
+    const centerCoverBeforeDrag = container.querySelector<HTMLElement>(
+      '[data-testid="shelf-3d-center-cover"]'
+    )!;
+    const titleBeforeDrag = centerCoverBeforeDrag.querySelector('h2')!.textContent;
+
+    await act(async () => {
+      // First reset to index 0 by dragging far right
+      centerCoverBeforeDrag.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 200 })
+      );
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 650 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 650 }));
+    });
+    const firstVolTitle = container
+      .querySelector<HTMLElement>('[data-testid="shelf-3d-center-cover"] h2')!
+      .textContent;
+    expect(firstVolTitle).toBeTruthy();
+
+    // Start mouse-drag on center cover and drag left continuously by 135px (2 steps + 19px elastic remainder)
+    const activeCoverForDrag = container.querySelector<HTMLElement>(
+      '[data-testid="shelf-3d-center-cover"]'
+    )!;
+    await act(async () => {
+      activeCoverForDrag.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 600 })
+      );
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 465 }));
+    });
+    expect(backdropStage.getAttribute('data-dragging')).toBe('true');
+    const titleMidDrag = container
+      .querySelector<HTMLElement>('[data-testid="shelf-3d-center-cover"] h2')!
+      .textContent;
+    expect(titleMidDrag).not.toBe(firstVolTitle);
+    expect(titleBeforeDrag).toBeTruthy();
+
+    // Release mouse and fire browser's post-drag click -> click must be suppressed so viewStage remains 'shelf'!
+    await act(async () => {
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 465 }));
+      container
+        .querySelector<HTMLElement>('[data-testid="shelf-3d-center-cover"]')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+    });
+    expect(backdropStage.getAttribute('data-dragging')).toBe('false');
+    expect(gallery.getAttribute('data-view-stage')).toBe('shelf');
 
     // Focus top-level folder book "计算机组成原理" -> flip open cover into Level 2 ('book-toc') two-page TOC!
     const coaSpine = container.querySelector<HTMLButtonElement>(

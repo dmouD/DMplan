@@ -415,7 +415,11 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
 
   const stageRootRef = useRef<HTMLDivElement | null>(null);
   const wheelCooldownRef = useRef<number>(0);
-  const dragPointerStartXRef = useRef<number | null>(null);
+  const suppressClickAfterDragRef = useRef<boolean>(false);
+  const filteredVolumesRef = useRef<ShelfVolume[]>([]);
+  const focusedIndexRef = useRef<number>(0);
+  const [isDraggingShelf, setIsDraggingShelf] = useState<boolean>(false);
+  const [dragOffsetPx, setDragOffsetPx] = useState<number>(0);
   const coverUploadInputRef = useRef<HTMLInputElement | null>(null);
 
   // Build top-level Volumes:
@@ -553,6 +557,9 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
   const activeVolume = focusedIndex >= 0 ? filteredVolumes[focusedIndex] : null;
   const activeVolumeCoverUrl = useResolvedCoverUrl(activeVolume?.coverImageUri);
 
+  filteredVolumesRef.current = filteredVolumes;
+  focusedIndexRef.current = focusedIndex;
+
   const totalTocPages = activeVolume
     ? Math.max(1, Math.ceil(Math.max(1, activeVolume.chapters.length) / CHAPTERS_PER_SPREAD))
     : 1;
@@ -645,6 +652,144 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
     }
   }, [viewStage, activeVolume, triggerSheetTurn]);
 
+  const handleStageMouseDown = useCallback(
+    (e: React.MouseEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target?.closest(
+          'input, textarea, select, [data-no-shelf-drag="true"]'
+        )
+      ) {
+        return;
+      }
+
+      if (viewStage === 'shelf') {
+        if (filteredVolumesRef.current.length === 0) return;
+        const DRAG_DEADZONE_PX = 6;
+        const DRAG_STEP_PX = 58;
+
+        const startX = e.clientX;
+        let anchorX = e.clientX;
+        const startIdx = Math.max(0, focusedIndexRef.current);
+        let currentIdx = startIdx;
+        let movedBeyondDeadzone = false;
+        let lastMoveX = e.clientX;
+        let lastMoveTime = performance.now();
+        let velocityX = 0;
+        const prevBodyCursor = document.body.style.cursor;
+
+        const onMouseMove = (ev: MouseEvent) => {
+          const now = performance.now();
+          const dt = Math.max(1, now - lastMoveTime);
+          velocityX = (ev.clientX - lastMoveX) / dt;
+          lastMoveX = ev.clientX;
+          lastMoveTime = now;
+
+          const totalDx = ev.clientX - startX;
+          if (!movedBeyondDeadzone && Math.abs(totalDx) >= DRAG_DEADZONE_PX) {
+            movedBeyondDeadzone = true;
+            suppressClickAfterDragRef.current = true;
+            setIsDraggingShelf(true);
+            document.body.style.cursor = 'grabbing';
+          }
+          if (!movedBeyondDeadzone) return;
+
+          const vols = filteredVolumesRef.current;
+          if (vols.length === 0) return;
+
+          let acc = ev.clientX - anchorX;
+          let stepped = false;
+          // Dragging mouse left (negative acc) pulls right-hand books into center focus
+          while (acc <= -DRAG_STEP_PX && currentIdx < vols.length - 1) {
+            currentIdx += 1;
+            anchorX -= DRAG_STEP_PX;
+            acc = ev.clientX - anchorX;
+            stepped = true;
+          }
+          // Dragging mouse right (positive acc) pulls left-hand books into center focus
+          while (acc >= DRAG_STEP_PX && currentIdx > 0) {
+            currentIdx -= 1;
+            anchorX += DRAG_STEP_PX;
+            acc = ev.clientX - anchorX;
+            stepped = true;
+          }
+
+          if (stepped && vols[currentIdx]) {
+            focusedIndexRef.current = currentIdx;
+            setFocusedVolumeId(vols[currentIdx].volumeId);
+          }
+
+          const elastic = Math.max(-28, Math.min(28, Math.round(acc * 0.45)));
+          setDragOffsetPx(elastic);
+        };
+
+        const onMouseUp = (ev: MouseEvent) => {
+          window.removeEventListener('mousemove', onMouseMove);
+          window.removeEventListener('mouseup', onMouseUp);
+          document.body.style.cursor = prevBodyCursor;
+          setIsDraggingShelf(false);
+          setDragOffsetPx(0);
+
+          if (movedBeyondDeadzone) {
+            const totalDx = ev.clientX - startX;
+            const vols = filteredVolumesRef.current;
+            // Short swipe / quick flick that didn't reach a full 58px step still advances 1 book
+            if (
+              currentIdx === startIdx &&
+              vols.length > 1 &&
+              (Math.abs(totalDx) >= 26 || Math.abs(velocityX) >= 0.35)
+            ) {
+              const dir = totalDx < 0 ? 1 : -1;
+              const nextIdx = Math.max(0, Math.min(vols.length - 1, startIdx + dir));
+              if (nextIdx !== startIdx && vols[nextIdx]) {
+                focusedIndexRef.current = nextIdx;
+                setFocusedVolumeId(vols[nextIdx].volumeId);
+              }
+            }
+            window.setTimeout(() => {
+              suppressClickAfterDragRef.current = false;
+            }, 80);
+          }
+        };
+
+        window.addEventListener('mousemove', onMouseMove);
+        window.addEventListener('mouseup', onMouseUp);
+      } else if (viewStage === 'book-toc' && totalTocPages > 1) {
+        const startX = e.clientX;
+        let moved = false;
+        const onMouseMove = (ev: MouseEvent) => {
+          if (!moved && Math.abs(ev.clientX - startX) >= 10) {
+            moved = true;
+            suppressClickAfterDragRef.current = true;
+          }
+        };
+        const onMouseUp = (ev: MouseEvent) => {
+          window.removeEventListener('mousemove', onMouseMove);
+          window.removeEventListener('mouseup', onMouseUp);
+          if (moved) {
+            const dx = ev.clientX - startX;
+            if (Math.abs(dx) >= 56) {
+              stepTocPage(dx < 0 ? 1 : -1);
+            }
+            window.setTimeout(() => {
+              suppressClickAfterDragRef.current = false;
+            }, 80);
+          }
+        };
+        window.addEventListener('mousemove', onMouseMove);
+        window.addEventListener('mouseup', onMouseUp);
+      }
+    },
+    [viewStage, totalTocPages, stepTocPage]
+  );
+
+  // Clean up body cursor on unmount
+  useEffect(() => {
+    return () => {
+      document.body.style.cursor = '';
+    };
+  }, []);
   // Non-passive native wheel listener: locks outer <main> vertical scroll 100% while driving horizontal shelf / TOC page turns!
   useEffect(() => {
     const rootEl = stageRootRef.current;
@@ -1136,22 +1281,32 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
         )}
       </header>
 
-      {/* Center Stage (clicking empty backdrop around an open book steps back cleanly!) */}
+      {/* Center Stage (supports continuous mouse-drag sliding across books & backdrop click step-back!) */}
       <div
         data-testid="shelf-3d-backdrop-area"
-        onPointerDown={(e) => {
-          if (viewStage !== 'shelf') return;
-          dragPointerStartXRef.current = e.clientX;
-        }}
-        onPointerUp={(e) => {
-          if (viewStage !== 'shelf' || dragPointerStartXRef.current === null) return;
-          const dx = e.clientX - dragPointerStartXRef.current;
-          dragPointerStartXRef.current = null;
-          if (Math.abs(dx) >= 48) {
-            stepFocusVolume(dx < 0 ? 1 : -1);
+        data-dragging={isDraggingShelf ? 'true' : 'false'}
+        onMouseDown={handleStageMouseDown}
+        onDragStart={(e) => {
+          // Prevent native HTML image/element ghost drag from hijacking smooth mouse-drag book scrubbing
+          if (!e.dataTransfer?.types?.includes('Files')) {
+            e.preventDefault();
           }
         }}
-        className="relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center py-2"
+        onClickCapture={(e) => {
+          if (suppressClickAfterDragRef.current) {
+            suppressClickAfterDragRef.current = false;
+            e.preventDefault();
+            e.stopPropagation();
+          }
+        }}
+        className={cn(
+          'relative z-10 flex min-h-0 flex-1 flex-col items-center justify-center py-2',
+          viewStage === 'shelf' &&
+            activeVolume &&
+            (isDraggingShelf
+              ? 'cursor-grabbing [&_*]:!cursor-grabbing'
+              : 'cursor-grab')
+        )}
       >
         {!activeVolume ? (
           <div
@@ -1190,7 +1345,20 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
         ) : viewStage === 'shelf' ? (
           /* ================= LEVEL 1: 3D BOOK SPINES + CENTER HARDCOVER VOLUME ================= */
           <div className="flex w-full flex-col items-center gap-4">
-            <div className="flex w-full items-end justify-center gap-3 sm:gap-5">
+            <div
+              data-testid="shelf-3d-book-track"
+              style={
+                dragOffsetPx
+                  ? { transform: `translate3d(${dragOffsetPx}px, 0, 0)` }
+                  : undefined
+              }
+              className={cn(
+                'flex w-full items-end justify-center gap-3 sm:gap-5',
+                isDraggingShelf
+                  ? 'transition-none'
+                  : 'transition-transform duration-250 ease-out'
+              )}
+            >
               {/* Left Flanking Upright Spines */}
               <div className="hidden items-end gap-[4px] md:flex">
                 {leftSpines.map((vol) => (
@@ -1269,6 +1437,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                   {/* Floating Circular DMplan Mint-Emerald CTA Badge (OPEN / 翻阅) */}
                   <button
                     type="button"
+                    data-no-shelf-drag="true"
                     data-testid="shelf-3d-open-spread-btn"
                     onClick={(e) => {
                       e.stopPropagation();
@@ -1320,6 +1489,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                     type="button"
                     variant="soft"
                     size="xs"
+                    data-no-shelf-drag="true"
                     data-testid="shelf-3d-quick-read-btn"
                     onClick={() =>
                       onSelectAndOpenBook(
