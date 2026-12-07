@@ -459,6 +459,7 @@ export interface ImportSourceItem {
       | 'sourceMediaUri'
       | 'pageCount'
       | 'preferredPdfMode'
+      | 'pdfOutlineVersion'
       | 'folderId'
       | 'categoryId'
     >
@@ -707,6 +708,9 @@ export function planHierarchicalImport(params: {
         preferredPdfMode:
           item.bookMeta?.preferredPdfMode ??
           (mergedFormat === 'pdf' ? 'canvas' : undefined),
+        pdfOutlineVersion:
+          item.bookMeta?.pdfOutlineVersion ??
+          (mergedFormat === 'pdf' ? 2 : undefined),
       });
       allCards.push(...parsed.generatedCards);
     } else {

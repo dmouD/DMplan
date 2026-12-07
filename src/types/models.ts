@@ -140,6 +140,7 @@ export interface ReadingDocument {
   pageCount?: number;
   lastPdfPage?: number;
   preferredPdfMode?: 'canvas' | 'reflow';
+  pdfOutlineVersion?: number;
   markdown: string;
   sections: ReadingSection[];
   lastSectionId: string | null;

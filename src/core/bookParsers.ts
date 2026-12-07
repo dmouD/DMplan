@@ -3,6 +3,7 @@ import {
   BookFormat,
   ImportedFile,
   ReadingDocument,
+  ReadingSection,
   SpineThemeKey,
 } from '../types/models';
 import {
@@ -19,8 +20,10 @@ import {
 import {
   buildCleanDocumentSummaryPreview,
   decodePdfPossibleMojibake,
+  escapeMarkdownHeadingsInPdfBody,
   extractPdfPageMarker,
   getPdfDocumentInitDefaults,
+  inferPdfSectionLevel,
   isGarbledPdfTextFragment,
   sanitizeLegacyPdfDocument,
   sanitizePdfExtractedText,
@@ -29,8 +32,10 @@ import {
 export {
   buildCleanDocumentSummaryPreview,
   decodePdfPossibleMojibake,
+  escapeMarkdownHeadingsInPdfBody,
   extractPdfPageMarker,
   getPdfDocumentInitDefaults,
+  inferPdfSectionLevel,
   isGarbledPdfTextFragment,
   sanitizeLegacyPdfDocument,
   sanitizePdfExtractedText,
@@ -337,7 +342,15 @@ export function normalizeMdxToMarkdown(
   );
 
   const isMdx = /\.mdx$/i.test(fileName);
-  if (isMdx || /^\s*(?:import|export)\s+/m.test(safeBody) || /<[A-Z][A-Za-z0-9.]*\b/.test(safeBody)) {
+  const isBinaryBook = /\.(?:pdf|epub)$/i.test(fileName);
+  const hasExplicitMdxSyntax =
+    !isBinaryBook &&
+    (/^[ \t]*import\s+[\s\S]*?\s+from\s+['"][^'"]+['"]/m.test(safeBody) ||
+      /^[ \t]*export\s+(?:const|let|var|function|default)\s+/m.test(safeBody) ||
+      /<(?:Callout|Note|Info|Tip|Hint|Important|Warning|Caution|Danger|Alert|Card|Tab|TabItem|Step|Details|Accordion|Image)\b/i.test(
+        safeBody
+      ));
+  if (!isBinaryBook && (isMdx || hasExplicitMdxSyntax)) {
     // 1. Strip MDX JSX block comments {/* ... */}
     safeBody = safeBody.replace(/\{\/\*[\s\S]*?\*\/\}/g, '');
 
@@ -1059,21 +1072,35 @@ function reconstructPdfPageMarkdown(
 
   if (lines.length === 0) return '';
 
-  // Merge wrapped lines into paragraphs based on vertical gap & terminal punctuation
+  // Merge wrapped prose lines into paragraphs while keeping code/comment lines separate
+  const isCodeOrCommentLine = (txt: string): boolean =>
+    /^(?:#+\s+|>>>\s*|\.\.\.\s*|(?:def|class|import|from|for|while|if|elif|else|return|try|except|with)\b|self\.[A-Za-z_]|[A-Za-z_][A-Za-z0-9_.,\s]*=\s*[^\s=]|[\[{]\s*\d+[:,\s])/.test(
+      txt.trim()
+    );
+
   const paragraphs: string[] = [];
   let buf = lines[0].text;
+  let bufIsCode = isCodeOrCommentLine(lines[0].text);
   for (let i = 1; i < lines.length; i++) {
     const prev = lines[i - 1];
     const cur = lines[i];
+    const curIsCode = isCodeOrCommentLine(cur.text);
     const verticalGap = Math.abs(prev.y - cur.y);
     const isLargeGap = verticalGap > Math.max(prev.h, cur.h) * 1.75;
     const endsSentence = /[。！？.!?:：；;]$/.test(buf.trim());
     const looksLikeBulletOrHeading =
       /^(?:[-•*▪]|\d+[.)、]|第[一二三四五六七八九十百\d]+[章节篇部分])\s*/.test(cur.text);
 
-    if (isLargeGap || looksLikeBulletOrHeading || (endsSentence && cur.text.length < 42)) {
+    if (
+      isLargeGap ||
+      bufIsCode ||
+      curIsCode ||
+      looksLikeBulletOrHeading ||
+      (endsSentence && cur.text.length < 42)
+    ) {
       paragraphs.push(buf.trim());
       buf = cur.text;
+      bufIsCode = curIsCode;
     } else {
       const joiner =
         /[A-Za-z0-9]$/.test(buf) && /^[A-Za-z0-9]/.test(cur.text) ? ' ' : '';
@@ -1082,7 +1109,10 @@ function reconstructPdfPageMarkdown(
   }
   if (buf.trim()) paragraphs.push(buf.trim());
 
-  return sanitizePdfExtractedText(paragraphs.join('\n\n'));
+  // Escape leading `#` so Python / Shell / C preprocessor comments in PDF body NEVER split chapters!
+  return escapeMarkdownHeadingsInPdfBody(
+    sanitizePdfExtractedText(paragraphs.join('\n\n'))
+  );
 }
 
 async function renderPdfFirstPageCover(
@@ -1125,6 +1155,313 @@ async function renderPdfFirstPageCover(
   }
 }
 
+export interface ExtractedPdfOutlineChapter {
+  title: string;
+  startPage: number;
+  level: 2 | 3;
+}
+
+export async function collectOutlineChaptersFromPdfDoc(
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  pdfDoc: any,
+  pageCount: number
+): Promise<ExtractedPdfOutlineChapter[]> {
+  interface RawOutlineNode {
+    title: string;
+    startPage: number;
+    depth: number;
+    order: number;
+  }
+  const chapters: RawOutlineNode[] = [];
+  let seq = 0;
+
+  try {
+    const outline = await pdfDoc.getOutline();
+    if (Array.isArray(outline) && outline.length > 0) {
+      // Unwrap single root book-title wrapper bookmark if the entire outline sits under 1 root node
+      const rootNodes =
+        outline.length === 1 &&
+        Array.isArray(outline[0]?.items) &&
+        outline[0].items.length >= 2
+          ? outline[0].items
+          : outline;
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const collectOutline = async (nodes: any[], depth: number) => {
+        for (const node of nodes) {
+          const title = decodePdfPossibleMojibake(String(node?.title || ''))
+            .replace(/[\u3000\s]+/g, ' ')
+            .trim();
+          if (title && !isGarbledPdfTextFragment(title)) {
+            try {
+              let dest = node.dest;
+              if (typeof dest === 'string') {
+                dest = await pdfDoc.getDestination(dest);
+              }
+              if (Array.isArray(dest) && dest[0]) {
+                const pageIdx = await pdfDoc.getPageIndex(dest[0]);
+                const pageNum = pageIdx + 1;
+                if (pageNum >= 1 && pageNum <= pageCount) {
+                  chapters.push({
+                    title,
+                    startPage: pageNum,
+                    depth,
+                    order: seq++,
+                  });
+                }
+              }
+            } catch {
+              // Skip unresolvable bookmark destination
+            }
+          }
+          if (depth < 1 && Array.isArray(node?.items) && node.items.length > 0) {
+            await collectOutline(node.items, depth + 1);
+          }
+        }
+      };
+      await collectOutline(rootNodes, 0);
+    }
+  } catch {
+    // Ignore outline extraction failures
+  }
+
+  // Stable sort by startPage while preserving parent-before-child outline order on the same page!
+  chapters.sort((a, b) => a.startPage - b.startPage || a.order - b.order);
+
+  const normKey = (s: string) => s.replace(/[\u3000\s]+/g, '').toLowerCase();
+  const uniqueChapters: ExtractedPdfOutlineChapter[] = [];
+  for (const ch of chapters) {
+    const prev = uniqueChapters[uniqueChapters.length - 1];
+    // Deduplicate ONLY identical duplicate bookmark entries (same page AND same normalized title);
+    // NEVER drop `1.1 ...` just because `第1章 ...` starts on the exact same page!
+    if (
+      prev &&
+      prev.startPage === ch.startPage &&
+      normKey(prev.title) === normKey(ch.title)
+    ) {
+      continue;
+    }
+    const level: 2 | 3 =
+      ch.depth >= 1 || inferPdfSectionLevel(ch.title) >= 3 ? 3 : 2;
+    uniqueChapters.push({
+      title: ch.title,
+      startPage: ch.startPage,
+      level,
+    });
+  }
+
+  if (uniqueChapters.length > 0 && uniqueChapters[0].startPage > 1) {
+    uniqueChapters.unshift({
+      title:
+        uniqueChapters[0].startPage === 2
+          ? '封面与扉页 (第 1 页)'
+          : `前言与导读 (第 1–${uniqueChapters[0].startPage - 1} 页)`,
+      startPage: 1,
+      level: 2,
+    });
+  }
+
+  return uniqueChapters;
+}
+
+/**
+ * Non-destructively upgrades an already-imported legacy PDF book (`pdfOutlineVersion !== 2`)
+ * by reading its real PDF `/Outlines` bookmark tree via 256 KB range transport (< 50ms) and
+ * restoring any missing same-page sub-sections (`1.1`, `2.1`, `3.1`, etc.) + `L2`/`L3` hierarchy
+ * while preserving 100% of existing notes, highlights, and completion flags.
+ */
+export async function repairLegacyPdfOutlineFromMedia(
+  doc: ReadingDocument
+): Promise<Partial<ReadingDocument> | null> {
+  if (!doc.sourceMediaUri || doc.pdfOutlineVersion === 2) {
+    return null;
+  }
+
+  const sanitizedDoc = sanitizeLegacyPdfDocument(doc);
+  let session: OpenedPdfSession | null = null;
+  try {
+    session = await openPdfSessionFromMediaUri(sanitizedDoc.sourceMediaUri!);
+    if (!session) {
+      return null;
+    }
+    const pageCount: number = session.pdfDoc.numPages || sanitizedDoc.pageCount || 1;
+    const outlineChapters = await collectOutlineChaptersFromPdfDoc(
+      session.pdfDoc,
+      pageCount
+    );
+    if (outlineChapters.length === 0) {
+      return {
+        sections: sanitizedDoc.sections,
+        markdown: sanitizedDoc.markdown,
+        lastSectionId: sanitizedDoc.lastSectionId,
+        pdfOutlineVersion: 2,
+      };
+    }
+
+    const normKey = (s: string) => s.replace(/[\u3000\s]+/g, '').toLowerCase();
+    const existingPool = [...sanitizedDoc.sections];
+    const usedIds = new Set<string>();
+
+    const takeExistingMatch = (
+      startPage: number,
+      title: string,
+      allowPageOnlyFallback: boolean
+    ): ReadingSection | null => {
+      const targetNorm = normKey(title);
+      for (const sec of existingPool) {
+        if (usedIds.has(sec.id)) continue;
+        const mp = extractPdfPageMarker(sec.content);
+        if (mp === startPage && normKey(sec.heading) === targetNorm) {
+          usedIds.add(sec.id);
+          return sec;
+        }
+      }
+      if (allowPageOnlyFallback) {
+        for (const sec of existingPool) {
+          if (usedIds.has(sec.id)) continue;
+          const mp = extractPdfPageMarker(sec.content);
+          if (mp === startPage) {
+            usedIds.add(sec.id);
+            return sec;
+          }
+        }
+      }
+      return null;
+    };
+
+    // Pass 1: exact (startPage, title) matches
+    const matchedByIdx: Array<ReadingSection | null> = outlineChapters.map((ch) =>
+      takeExistingMatch(ch.startPage, ch.title, false)
+    );
+    // Pass 2: fallback startPage match for single-bookmark pages (e.g. front-matter range title difference)
+    for (let i = 0; i < outlineChapters.length; i++) {
+      if (!matchedByIdx[i]) {
+        const samePageCount = outlineChapters.filter(
+          (c) => c.startPage === outlineChapters[i].startPage
+        ).length;
+        if (samePageCount === 1) {
+          matchedByIdx[i] = takeExistingMatch(
+            outlineChapters[i].startPage,
+            outlineChapters[i].title,
+            true
+          );
+        }
+      }
+    }
+
+    const repairedSections: ReadingSection[] = [];
+    for (let i = 0; i < outlineChapters.length; i++) {
+      const ch = outlineChapters[i];
+      const nextCh = outlineChapters[i + 1];
+      const sharesPageWithChild = Boolean(nextCh && nextCh.startPage === ch.startPage);
+      const endPage = nextCh
+        ? Math.max(ch.startPage, nextCh.startPage - 1)
+        : pageCount;
+      const existing = matchedByIdx[i];
+
+      if (existing) {
+        repairedSections.push({
+          ...existing,
+          heading: ch.title,
+          level: ch.level,
+        });
+      } else {
+        const defaultBody = sharesPageWithChild
+          ? `<!-- dmplan-pdf-page: ${ch.startPage} -->\n\n> 本章起始于第 ${ch.startPage} 页，具体小节请见下方目录或在上方「原版页面画布」直接翻阅。`
+          : `<!-- dmplan-pdf-page: ${ch.startPage} -->\n\n> 本节位于第 ${ch.startPage}${
+              endPage > ch.startPage ? `–${endPage}` : ''
+            } 页，请在上方「原版页面画布」视图中直接翻阅高清原页并在右侧记录随章笔记。`;
+
+        repairedSections.push({
+          id: `sec_pdf_${ch.startPage}_${i}`,
+          heading: ch.title,
+          level: ch.level,
+          content: defaultBody,
+          completed: false,
+          highlights: [],
+        });
+      }
+    }
+
+    // If a parent chapter (`第1章`, p.24) held pages 24..30 reflow prose because `1.1` (p.24) was previously dropped,
+    // transfer the prose body down to `1.1` when the parent has zero DOM highlights so nothing is duplicated or lost!
+    for (let i = 0; i + 1 < repairedSections.length; i++) {
+      const parentSec = repairedSections[i];
+      const childSec = repairedSections[i + 1];
+      if (
+        matchedByIdx[i] &&
+        !matchedByIdx[i + 1] &&
+        outlineChapters[i].startPage === outlineChapters[i + 1].startPage &&
+        parentSec.level === 2 &&
+        childSec.level === 3 &&
+        (parentSec.highlights?.length ?? 0) === 0
+      ) {
+        const startP = outlineChapters[i].startPage;
+        const parentBodyWithoutMarker = parentSec.content
+          .replace(/^<!--\s*dmplan-pdf-page:\s*\d+\s*-->\s*/i, '')
+          .trim();
+        if (parentBodyWithoutMarker && !parentBodyWithoutMarker.startsWith('> ')) {
+          childSec.content = parentSec.content;
+          parentSec.content = `<!-- dmplan-pdf-page: ${startP} -->\n\n> 本章起始于第 ${startP} 页，具体小节请见下方目录或在上方「原版页面画布」直接翻阅。`;
+        }
+      }
+    }
+
+    // Preserve any leftover user notes/highlights from unmatched legacy sections just in case
+    for (const orphan of existingPool) {
+      if (usedIds.has(orphan.id)) continue;
+      if (!orphan.note?.trim() && !(orphan.highlights?.length > 0)) continue;
+      const mp = extractPdfPageMarker(orphan.content) ?? 1;
+      let target = repairedSections[0];
+      for (const cand of repairedSections) {
+        const cmp = extractPdfPageMarker(cand.content);
+        if (cmp !== null && cmp <= mp) {
+          target = cand;
+        }
+      }
+      if (target) {
+        if (orphan.note?.trim()) {
+          target.note = target.note?.trim()
+            ? `${target.note.trim()}\n\n${orphan.note.trim()}`
+            : orphan.note.trim();
+        }
+        if (orphan.highlights?.length) {
+          target.highlights = [
+            ...(target.highlights || []),
+            ...orphan.highlights.map((h) => ({ ...h, sectionId: target.id })),
+          ];
+        }
+      }
+    }
+
+    const nextLastSectionId =
+      sanitizedDoc.lastSectionId &&
+      repairedSections.some((s) => s.id === sanitizedDoc.lastSectionId)
+        ? sanitizedDoc.lastSectionId
+        : repairedSections[0]?.id ?? null;
+
+    const rebuiltMarkdown = [
+      `# ${sanitizedDoc.title}`,
+      ...repairedSections.map(
+        (s) => `${s.level >= 3 ? '###' : '##'} ${s.heading}\n\n${s.content}`
+      ),
+    ].join('\n\n');
+
+    return {
+      pageCount,
+      sections: repairedSections,
+      lastSectionId: nextLastSectionId,
+      markdown: rebuiltMarkdown,
+      pdfOutlineVersion: 2,
+    };
+  } catch {
+    return null;
+  } finally {
+    if (session) {
+      await session.destroy();
+    }
+  }
+}
 export interface ParsePdfOptions {
   /** Pre-persisted `dmplan-media://...` URI when Go `ImportFile` or chunked `storeMediaBlob` already saved the PDF. */
   existingMediaUri?: string;
@@ -1172,59 +1509,9 @@ async function extractNormalizedBookFromPdfDoc(
   // First-page cover thumbnail
   coverImageUri = await renderPdfFirstPageCover(pdfDoc, fileName);
 
-  // Outline bookmarks -> chapter start pages
-  interface OutlineChapter {
-    title: string;
-    startPage: number;
-  }
-  const chapters: OutlineChapter[] = [];
-  try {
-    const outline = await pdfDoc.getOutline();
-    if (Array.isArray(outline) && outline.length > 0) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const collectOutline = async (nodes: any[], depth: number) => {
-        for (const node of nodes) {
-          const title = decodePdfPossibleMojibake(String(node?.title || ''))
-            .replace(/\s+/g, ' ')
-            .trim();
-          if (title && !isGarbledPdfTextFragment(title)) {
-            try {
-              let dest = node.dest;
-              if (typeof dest === 'string') {
-                dest = await pdfDoc.getDestination(dest);
-              }
-              if (Array.isArray(dest) && dest[0]) {
-                const pageIdx = await pdfDoc.getPageIndex(dest[0]);
-                const pageNum = pageIdx + 1;
-                if (pageNum >= 1 && pageNum <= pageCount) {
-                  chapters.push({ title, startPage: pageNum });
-                }
-              }
-            } catch {
-              // Skip unresolvable bookmark destination
-            }
-          }
-          if (depth < 1 && Array.isArray(node?.items) && node.items.length > 0) {
-            await collectOutline(node.items, depth + 1);
-          }
-        }
-      };
-      await collectOutline(outline, 0);
-    }
-  } catch {
-    // Ignore outline extraction failures
-  }
-
-  chapters.sort((a, b) => a.startPage - b.startPage);
-  const uniqueChapters: OutlineChapter[] = [];
-  for (const ch of chapters) {
-    if (
-      uniqueChapters.length === 0 ||
-      uniqueChapters[uniqueChapters.length - 1].startPage !== ch.startPage
-    ) {
-      uniqueChapters.push(ch);
-    }
-  }
+  // Outline bookmarks -> hierarchical chapter & sub-section start pages
+  const uniqueChapters: ExtractedPdfOutlineChapter[] =
+    await collectOutlineChaptersFromPdfDoc(pdfDoc, pageCount);
 
   if (uniqueChapters.length === 0) {
     const pagesPerSection = pageCount <= 16 ? 1 : pageCount <= 80 ? 5 : 10;
@@ -1233,16 +1520,9 @@ async function extractNormalizedBookFromPdfDoc(
       uniqueChapters.push({
         title: start === end ? `第 ${start} 页` : `第 ${start}–${end} 页`,
         startPage: start,
+        level: 2,
       });
     }
-  } else if (uniqueChapters[0].startPage > 1) {
-    uniqueChapters.unshift({
-      title:
-        uniqueChapters[0].startPage === 2
-          ? '封面与扉页 (第 1 页)'
-          : `前言与导读 (第 1–${uniqueChapters[0].startPage - 1} 页)`,
-      startPage: 1,
-    });
   }
 
   // Adaptive reflow text pre-extraction: for >20 MB textbooks, keep import near-instant (<1.2s)
@@ -1291,29 +1571,35 @@ async function extractNormalizedBookFromPdfDoc(
   }
 
   for (let i = 0; i < uniqueChapters.length; i++) {
-    const startPage = uniqueChapters[i].startPage;
-    const endPage =
-      i + 1 < uniqueChapters.length
-        ? Math.max(startPage, uniqueChapters[i + 1].startPage - 1)
-        : pageCount;
+    const curCh = uniqueChapters[i];
+    const nextCh = uniqueChapters[i + 1];
+    const startPage = curCh.startPage;
+    const sharesPageWithNext = Boolean(nextCh && nextCh.startPage === startPage);
+    const endPage = nextCh
+      ? Math.max(startPage, nextCh.startPage - 1)
+      : pageCount;
     const pageChunks: string[] = [];
-    for (let p = startPage; p <= Math.min(endPage, lastScannedPage); p++) {
-      const txt = pageTextMap.get(p);
-      if (txt) {
-        pageChunks.push(
-          endPage > startPage ? `**[第 ${p} 页]**\n\n${txt}` : txt
-        );
+    if (!sharesPageWithNext) {
+      for (let p = startPage; p <= Math.min(endPage, lastScannedPage); p++) {
+        const txt = pageTextMap.get(p);
+        if (txt) {
+          pageChunks.push(
+            endPage > startPage ? `**[第 ${p} 页]**\n\n${txt}` : txt
+          );
+        }
       }
     }
-    const body =
-      pageChunks.length > 0
-        ? pageChunks.join('\n\n')
-        : startPage > lastScannedPage
-        ? `> 本节位于第 ${startPage}–${endPage} 页，请在上方「原版页面画布」视图中直接翻阅高清原页并在右侧记录随章笔记。`
-        : `> 当前页段（第 ${startPage}${endPage > startPage ? `–${endPage}` : ''} 页）主要为扫描图像或矢量版式，已默认启用高清「原版页面画布」呈现，可在右侧笔记栏随时记录推导与截图。`;
+    const body = sharesPageWithNext
+      ? `> 本章起始于第 ${startPage} 页，具体小节请见下方目录或在上方「原版页面画布」直接翻阅。`
+      : pageChunks.length > 0
+      ? pageChunks.join('\n\n')
+      : startPage > lastScannedPage
+      ? `> 本节位于第 ${startPage}${endPage > startPage ? `–${endPage}` : ''} 页，请在上方「原版页面画布」视图中直接翻阅高清原页并在右侧记录随章笔记。`
+      : `> 当前页段（第 ${startPage}${endPage > startPage ? `–${endPage}` : ''} 页）主要为扫描图像或矢量版式，已默认启用高清「原版页面画布」呈现，可在右侧笔记栏随时记录推导与截图。`;
 
+    const headingHashes = curCh.level >= 3 ? '###' : '##';
     sectionBlocks.push(
-      `## ${uniqueChapters[i].title}\n\n<!-- dmplan-pdf-page: ${startPage} -->\n\n${body}`
+      `${headingHashes} ${curCh.title}\n\n<!-- dmplan-pdf-page: ${startPage} -->\n\n${body}`
     );
   }
 

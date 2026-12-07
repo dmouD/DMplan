@@ -32,7 +32,9 @@ import {
 } from '../src/core/domHighlighter';
 import {
   buildCleanDocumentSummaryPreview,
+  collectOutlineChaptersFromPdfDoc,
   decodePdfPossibleMojibake,
+  escapeMarkdownHeadingsInPdfBody,
   extractPdfPageMarker,
   isGarbledPdfTextFragment,
   normalizeMdxToMarkdown,
@@ -1572,5 +1574,145 @@ deck: 操作系统 / 第2章 进程与线程
     expect(preview).not.toContain('හංෲ');
     expect(preview).toContain('版权声明');
     expect(preview).toContain('第1章 神经网络的复习');
+  });
+
+  it('preserves same-page parent/child PDF bookmarks (e.g. 第1章 & 1.1 on p.24), escapes Python # comments from splitting chapters, and folds legacy bogus # sections back losslessly', async () => {
+    // 1. Mock PDF outline tree matching O'Reilly textbooks (`第1章` and `1.1` sharing startPage = 24)
+    const mockPdfDoc = {
+      getOutline: async () => [
+        { title: '前言', dest: [{ pageIdx: 15 }], items: [] },
+        {
+          title: '第1章　神经网络的复习',
+          dest: [{ pageIdx: 23 }],
+          items: [
+            {
+              title: '1.1　数学和Python的复习',
+              dest: [{ pageIdx: 23 }],
+              items: [{ title: '1.1.1 向量和矩阵', dest: [{ pageIdx: 23 }], items: [] }],
+            },
+            { title: '1.2　神经网络的推理', dest: [{ pageIdx: 30 }], items: [] },
+          ],
+        },
+        {
+          title: '第2章　自然语言和单词的分布式表示',
+          dest: [{ pageIdx: 79 }],
+          items: [{ title: '2.1　什么是自然语言处理', dest: [{ pageIdx: 79 }], items: [] }],
+        },
+      ],
+      getPageIndex: async (ref: { pageIdx: number }) => ref.pageIdx,
+    };
+
+    const chapters = await collectOutlineChaptersFromPdfDoc(mockPdfDoc, 427);
+    expect(chapters.map((c) => [c.title, c.startPage, c.level])).toEqual([
+      ['前言与导读 (第 1–15 页)', 1, 2],
+      ['前言', 16, 2],
+      ['第1章 神经网络的复习', 24, 2],
+      ['1.1 数学和Python的复习', 24, 3],
+      ['1.2 神经网络的推理', 31, 3],
+      ['第2章 自然语言和单词的分布式表示', 80, 2],
+      ['2.1 什么是自然语言处理', 80, 3],
+    ]);
+
+    // 2. Escaping Python `# comment` lines inside PDF body prevents `parseMarkdownToStudyPack` from creating fake [L1] chapters
+    const pdfExtractedPageText = escapeMarkdownHeadingsInPdfBody(
+      [
+        'import numpy as np',
+        '# 矩阵乘积',
+        '>>> A = np.array([[1, 2], [3, 4]])',
+        '# 初始化权重和偏置',
+        'W1 = np.random.randn(I, H)',
+      ].join('\n\n')
+    );
+    const pdfMd = [
+      '# 深度学习进阶：自然语言处理',
+      '## 第1章 神经网络的复习\n\n<!-- dmplan-pdf-page: 24 -->\n\n> 本章起始于第 24 页。',
+      `### 1.1 数学和Python的复习\n\n<!-- dmplan-pdf-page: 24 -->\n\n${pdfExtractedPageText}`,
+      '### 1.2 神经网络的推理\n\n<!-- dmplan-pdf-page: 31 -->\n\n正向传播推导。',
+    ].join('\n\n');
+
+    const packed = parseMarkdownToStudyPack({
+      markdown: pdfMd,
+      fileName: 'deep-learning-nlp.pdf',
+      deckId: '',
+      generatePassageCards: false,
+      generateConceptCards: false,
+    });
+    expect(packed.document.sections.map((s) => [s.heading, s.level])).toEqual([
+      ['第1章 神经网络的复习', 2],
+      ['1.1 数学和Python的复习', 3],
+      ['1.2 神经网络的推理', 3],
+    ]);
+
+    // 3. Already-imported legacy PDF with bogus marker-less [L1] Python-comment sections folds them back losslessly on load
+    const nowIso = '2026-12-07T12:00:00Z';
+    const legacyDb = createEmptyDatabase();
+    legacyDb.documents = [
+      {
+        id: 'doc_nlp_broken',
+        title: '深度学习进阶：自然语言处理',
+        deckId: '',
+        format: 'pdf',
+        sourceFileName: 'deep-learning-nlp.pdf',
+        pageCount: 427,
+        markdown: '# 深度学习进阶：自然语言处理',
+        sections: [
+          {
+            id: 'sec_ch1',
+            heading: '第1章 神经网络的复习',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 24 -->\n\n1.1 向量与矩阵运算基础。',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_bogus_matmul',
+            heading: '矩阵乘积>>> A = np.array([[1, 2], [3, 4]])',
+            level: 1,
+            content: 'np.dot(A, B) 计算结果。',
+            note: '注意 np.dot 的维度匹配规则',
+            completed: false,
+            highlights: [
+              {
+                id: 'hl_1',
+                quote: 'np.dot(A, B)',
+                color: 'emerald',
+                sectionId: 'sec_bogus_matmul',
+                createdAt: nowIso,
+              },
+            ],
+          },
+          {
+            id: 'sec_1_2',
+            heading: '1.2 神经网络的推理',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 31 -->\n\n全连接层推理公式。',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_bogus_init',
+            heading: '初始化权重和偏置W1 = np.random.randn(I, H)',
+            level: 1,
+            content: 'b1 = np.zeros(H)',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_bogus_matmul',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    const migrated = migrateDatabaseIfNeeded(legacyDb);
+    const healedDoc = migrated.documents[0];
+    expect(healedDoc.sections.map((s) => [s.heading, s.level])).toEqual([
+      ['第1章 神经网络的复习', 2],
+      ['1.2 神经网络的推理', 3],
+    ]);
+    expect(healedDoc.lastSectionId).toBe('sec_ch1');
+    expect(healedDoc.sections[0].note).toContain('注意 np.dot 的维度匹配规则');
+    expect(healedDoc.sections[0].highlights?.length).toBe(1);
+    expect(healedDoc.sections[0].highlights?.[0].sectionId).toBe('sec_ch1');
   });
 });

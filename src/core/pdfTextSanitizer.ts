@@ -1,4 +1,4 @@
-import type { ReadingDocument } from '../types/models';
+import type { PassageHighlight, ReadingDocument, ReadingSection } from '../types/models';
 
 /**
  * Standard offline PDF.js `getDocument` parameters supplying bundled Adobe CJK `.bcmap` tables
@@ -110,6 +110,31 @@ export function isGarbledPdfTextFragment(raw: string): boolean {
 }
 
 /**
+ * Escapes leading `#` characters inside PDF-extracted body text (`# 矩阵乘积` -> `\# 矩阵乘积`)
+ * so Python / Shell / C preprocessor comments in PDF pages are NEVER mistaken for Markdown headings
+ * and split into bogus chapters by `parseMarkdownToStudyPack`.
+ */
+export function escapeMarkdownHeadingsInPdfBody(raw: string): string {
+  if (!raw) return '';
+  return raw.replace(/^([ \t]*)#(#*[ \t]+)/gm, '$1\\#$2');
+}
+
+/**
+ * Infers clean visual outline depth (`2` = top-level Chapter `##`, `3` = numbered Sub-section `###`)
+ * from a PDF bookmark heading such as `第1章 神经网络的复习` (2) vs `1.2 神经网络的推理` / `A.1 sigmoid函数` (3).
+ */
+export function inferPdfSectionLevel(heading: string, explicitLevel?: number): 2 | 3 {
+  if (explicitLevel && explicitLevel >= 3) return 3;
+  const normalized = String(heading || '')
+    .replace(/[\u3000\s]+/g, ' ')
+    .trim();
+  if (/^(?:[A-Z]|\d+)\.\d+(?:\.\d+)*\b/i.test(normalized)) {
+    return 3;
+  }
+  return 2;
+}
+
+/**
  * Cleans PDF-extracted Markdown by stripping control/PUA/replacement glyphs and discarding
  * lines/paragraphs produced by unmapped CID subset fonts (as well as orphan `**[第 N 页]**` stubs).
  */
@@ -195,8 +220,8 @@ export function buildCleanDocumentSummaryPreview(doc: ReadingDocument): string {
     const plain = cleaned
       .replace(/<!--[\s\S]*?-->/g, '')
       .replace(/\*\*\[第\s*\d+\s*页\]\*\*/g, '')
-      .replace(/^>\s*(?:当前页段|本节位于|已离线载入)[^\n]*$/gm, '')
-      .replace(/[#>*`[\]()!-]/g, ' ')
+      .replace(/^>\s*(?:当前页段|本节位于|本章起始于|已离线载入)[^\n]*$/gm, '')
+      .replace(/[#>*`[\]()!\\-]/g, ' ')
       .replace(/\s+/g, ' ')
       .trim();
     if (plain.length >= 10 && !isGarbledPdfTextFragment(plain)) {
@@ -218,9 +243,11 @@ export function buildCleanDocumentSummaryPreview(doc: ReadingDocument): string {
 }
 
 /**
- * Automatically sanitizes already-imported PDF documents in `dmplan-store.json` on load
- * so legacy books with unmapped CID glyph garbage (`第 3 页 හංෲ...n`) or Latin-1 bookmark
- * mojibake become clean immediately without requiring the user to delete and re-import.
+ * Automatically sanitizes already-imported PDF documents in `dmplan-store.json` on load:
+ * 1. Folds bogus marker-less Python/Shell `# comment` sections (e.g. `矩阵乘积>>> A = np.array...`)
+ *    back into their enclosing real PDF bookmark section while preserving 100% of notes & highlights.
+ * 2. Strips unmapped CID glyph garbage (`第 3 页 හංෲ...n`) and recovers Latin-1 bookmark mojibake.
+ * 3. Normalizes chapter (`level: 2`) vs numbered sub-section (`1.2 ...`, `level: 3`) indentation.
  */
 export function sanitizeLegacyPdfDocument(doc: ReadingDocument): ReadingDocument {
   if (!isPdfDocumentLike(doc)) {
@@ -243,10 +270,61 @@ export function sanitizeLegacyPdfDocument(doc: ReadingDocument): ReadingDocument
       : undefined;
 
   let changed = cleanTitle !== doc.title || cleanAuthor !== doc.author;
+  let remappedLastSectionId = doc.lastSectionId;
 
-  const nextSections = (Array.isArray(doc.sections) ? doc.sections : []).map((sec, idx) => {
+  const rawSections = Array.isArray(doc.sections) ? doc.sections : [];
+  const hasAnyPageMarker = rawSections.some(
+    (s) => extractPdfPageMarker(s?.content || '') !== null
+  );
+
+  const mergedSections: ReadingSection[] = [];
+
+  for (let idx = 0; idx < rawSections.length; idx++) {
+    const sec = rawSections[idx];
     const markerPage = extractPdfPageMarker(sec.content || '');
-    const decodedHeading = decodePdfPossibleMojibake(sec.heading || '');
+
+    // Any marker-less section inside a page-marked PDF document was split out by an unescaped `# comment`
+    // line in the extracted page text (e.g. Python `# 矩阵乘积`, `# 初始化权重和偏置`). Fold it back!
+    if (hasAnyPageMarker && markerPage === null && mergedSections.length > 0) {
+      changed = true;
+      const parent = mergedSections[mergedSections.length - 1];
+      const extraHashes = '#'.repeat(Math.max(0, Math.min(2, (sec.level || 1) - 1)));
+      const commentHeading = (sec.heading || '').trim();
+      const restoredCommentLine = commentHeading
+        ? `\\#${extraHashes} ${commentHeading}`
+        : '';
+      const cleanedBogusBody = escapeMarkdownHeadingsInPdfBody(
+        sanitizePdfExtractedText(sec.content || '')
+      );
+      const foldedChunk = [restoredCommentLine, cleanedBogusBody]
+        .filter(Boolean)
+        .join('\n\n');
+
+      if (foldedChunk) {
+        parent.content = `${parent.content.trimEnd()}\n\n${foldedChunk}`;
+      }
+      if (sec.note?.trim()) {
+        parent.note = parent.note?.trim()
+          ? `${parent.note.trim()}\n\n${sec.note.trim()}`
+          : sec.note.trim();
+        parent.noteUpdatedAt = sec.noteUpdatedAt || parent.noteUpdatedAt;
+      }
+      if (Array.isArray(sec.highlights) && sec.highlights.length > 0) {
+        const movedHighlights: PassageHighlight[] = sec.highlights.map((hl) => ({
+          ...hl,
+          sectionId: parent.id,
+        }));
+        parent.highlights = [...(parent.highlights || []), ...movedHighlights];
+      }
+      if (remappedLastSectionId === sec.id) {
+        remappedLastSectionId = parent.id;
+      }
+      continue;
+    }
+
+    const decodedHeading = decodePdfPossibleMojibake(sec.heading || '')
+      .replace(/[\u3000\s]+/g, ' ')
+      .trim();
     const cleanHeading =
       decodedHeading && !isGarbledPdfTextFragment(decodedHeading)
         ? decodedHeading
@@ -254,7 +332,14 @@ export function sanitizeLegacyPdfDocument(doc: ReadingDocument): ReadingDocument
         ? `第 ${markerPage} 页`
         : `第 ${idx + 1} 节`;
 
-    let nextContent = sanitizePdfExtractedText(sec.content || '');
+    const cleanLevel = inferPdfSectionLevel(
+      cleanHeading,
+      sec.level >= 3 ? 3 : 2
+    );
+
+    let nextContent = escapeMarkdownHeadingsInPdfBody(
+      sanitizePdfExtractedText(sec.content || '')
+    );
     const bodyWithoutMarker = nextContent
       .replace(/^<!--\s*dmplan-pdf-page:\s*\d+\s*-->\s*/i, '')
       .trim();
@@ -267,16 +352,33 @@ export function sanitizeLegacyPdfDocument(doc: ReadingDocument): ReadingDocument
       nextContent = `<!-- dmplan-pdf-page: ${markerPage} -->\n\n${nextContent}`;
     }
 
-    if (cleanHeading !== sec.heading || nextContent !== sec.content) {
+    if (
+      cleanHeading !== sec.heading ||
+      cleanLevel !== sec.level ||
+      nextContent !== sec.content
+    ) {
       changed = true;
     }
 
-    return {
+    mergedSections.push({
       ...sec,
       heading: cleanHeading,
+      level: cleanLevel,
       content: nextContent,
-    };
-  });
+      highlights: Array.isArray(sec.highlights) ? sec.highlights : [],
+    });
+  }
+
+  if (
+    mergedSections.length > 0 &&
+    (!remappedLastSectionId ||
+      !mergedSections.some((s) => s.id === remappedLastSectionId))
+  ) {
+    remappedLastSectionId = mergedSections[0].id;
+    if (remappedLastSectionId !== doc.lastSectionId) {
+      changed = true;
+    }
+  }
 
   if (!changed) {
     return doc;
@@ -284,14 +386,17 @@ export function sanitizeLegacyPdfDocument(doc: ReadingDocument): ReadingDocument
 
   const rebuiltMarkdown = [
     `# ${cleanTitle}`,
-    ...nextSections.map((s) => `## ${s.heading}\n\n${s.content}`),
+    ...mergedSections.map(
+      (s) => `${s.level >= 3 ? '###' : '##'} ${s.heading}\n\n${s.content}`
+    ),
   ].join('\n\n');
 
   return {
     ...doc,
     title: cleanTitle,
     author: cleanAuthor,
-    sections: nextSections,
+    sections: mergedSections,
+    lastSectionId: remappedLastSectionId,
     markdown: rebuiltMarkdown,
   };
 }

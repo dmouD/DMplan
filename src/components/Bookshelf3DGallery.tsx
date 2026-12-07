@@ -26,6 +26,7 @@ import {
   BOOK_FORMAT_META,
   BOOK_SPINE_THEMES,
   buildCleanDocumentSummaryPreview,
+  extractPdfPageMarker,
   inferBookFormat,
   resolveBookSpineTheme,
   SPINE_THEME_KEYS,
@@ -2515,36 +2516,63 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                         data-allow-inner-scroll="true"
                         className="flex max-h-[152px] flex-col gap-1 overflow-y-auto overscroll-contain rounded-xl border bg-subtle/45 p-2"
                       >
-                        {activeChapterDoc.sections.map((sec, idx) => (
-                          <button
-                            key={sec.id}
-                            type="button"
-                            onClick={() =>
-                              onSelectAndOpenBook(activeChapterDoc.id, sec.id)
-                            }
-                            className={cn(
-                              'flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-primary/10',
-                              sec.id === activeChapterDoc.lastSectionId &&
-                                'bg-primary/12 font-semibold text-brand-ink'
-                            )}
-                          >
-                            <span className="flex min-w-0 items-center gap-2">
-                              {sec.completed ? (
-                                <CheckCircle2 className="size-3.5 shrink-0 text-primary" />
-                              ) : (
-                                <Circle className="size-3.5 shrink-0 text-muted-foreground/60" />
-                              )}
-                              <span className="truncate">
-                                {idx + 1}. {sec.heading}
-                              </span>
-                            </span>
-                            {sec.id === activeChapterDoc.lastSectionId && (
-                              <Badge variant="soft" className="h-4 px-1.5 text-[10px]">
-                                上次读到
-                              </Badge>
-                            )}
-                          </button>
-                        ))}
+                        {(() => {
+                          const hasSubLevels = activeChapterDoc.sections.some(
+                            (s) => s.level >= 3
+                          );
+                          const isPdfDoc = inferBookFormat(activeChapterDoc) === 'pdf';
+                          return activeChapterDoc.sections.map((sec, idx) => {
+                            const isSubSection = hasSubLevels && sec.level >= 3;
+                            const pdfPage = isPdfDoc
+                              ? extractPdfPageMarker(sec.content)
+                              : null;
+                            return (
+                              <button
+                                key={sec.id}
+                                type="button"
+                                onClick={() =>
+                                  onSelectAndOpenBook(activeChapterDoc.id, sec.id)
+                                }
+                                className={cn(
+                                  'flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-primary/10',
+                                  isSubSection
+                                    ? 'pl-6 text-foreground/80'
+                                    : hasSubLevels && 'font-semibold text-foreground',
+                                  sec.id === activeChapterDoc.lastSectionId &&
+                                    'bg-primary/12 font-semibold text-brand-ink'
+                                )}
+                              >
+                                <span className="flex min-w-0 items-center gap-2">
+                                  {sec.completed ? (
+                                    <CheckCircle2 className="size-3.5 shrink-0 text-primary" />
+                                  ) : (
+                                    <Circle
+                                      className={cn(
+                                        'shrink-0 text-muted-foreground/60',
+                                        isSubSection ? 'size-3' : 'size-3.5'
+                                      )}
+                                    />
+                                  )}
+                                  <span className="truncate">
+                                    {hasSubLevels ? sec.heading : `${idx + 1}. ${sec.heading}`}
+                                  </span>
+                                </span>
+                                <span className="flex shrink-0 items-center gap-1.5">
+                                  {pdfPage !== null && (
+                                    <span className="font-mono text-[10.5px] text-muted-foreground/75 tabular-nums">
+                                      P.{pdfPage}
+                                    </span>
+                                  )}
+                                  {sec.id === activeChapterDoc.lastSectionId && (
+                                    <Badge variant="soft" className="h-4 px-1.5 text-[10px]">
+                                      上次读到
+                                    </Badge>
+                                  )}
+                                </span>
+                              </button>
+                            );
+                          });
+                        })()}
                       </div>
                     </div>
                   </div>

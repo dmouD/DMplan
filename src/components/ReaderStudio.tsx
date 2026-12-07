@@ -45,6 +45,7 @@ import {
   BOOK_FORMAT_META,
   extractPdfPageMarker,
   inferBookFormat,
+  repairLegacyPdfOutlineFromMedia,
   resolveBookSpineTheme,
 } from '../core/bookParsers';
 import {
@@ -344,6 +345,40 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
       setSelectedDocId(initialDocId);
     }
   }, [initialDocId, allDocuments]);
+
+  // One-time background outline repair for pre-imported legacy PDFs (`pdfOutlineVersion !== 2`):
+  // restores same-page `1.1 / 2.1 / 3.1` sub-sections & L2/L3 hierarchy from the local PDF's real `/Outlines` tree (<50ms via 256 KB range transport).
+  const repairedPdfDocIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const candidates = allDocuments.filter(
+      (d) =>
+        inferBookFormat(d) === 'pdf' &&
+        Boolean(d.sourceMediaUri) &&
+        d.pdfOutlineVersion !== 2 &&
+        !repairedPdfDocIdsRef.current.has(d.id)
+    );
+    if (candidates.length === 0) return;
+
+    let cancelled = false;
+    for (const cand of candidates) {
+      repairedPdfDocIdsRef.current.add(cand.id);
+    }
+
+    void (async () => {
+      for (const cand of candidates) {
+        if (cancelled) break;
+        const patch = await repairLegacyPdfOutlineFromMedia(cand);
+        if (!cancelled && patch) {
+          updateDocMetaInternal(cand.id, patch);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allDocuments]);
 
   const pdfJumpSeqRef = useRef<number>(0);
   const [pdfJumpRequest, setPdfJumpRequest] = useState<{
@@ -2011,37 +2046,64 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
               aria-label="章节进度"
             />
             <div className="flex max-h-[260px] flex-col gap-0.5 overflow-y-auto pr-0.5">
-              {activeDoc.sections.map((sec) => {
-                const isCurrent = !viewWholeDoc && activeSection?.id === sec.id;
-                const secHasNotesOrHl =
-                  Boolean(getEffectiveSectionNote(sec).trim()) ||
-                  getEffectiveSectionHighlights(sec).length > 0;
-                return (
-                  <button
-                    key={sec.id}
-                    type="button"
-                    aria-current={isCurrent ? 'true' : undefined}
-                    className={cn(listBtnClass, isCurrent && listBtnActiveClass)}
-                    onClick={() => {
-                      selectSectionWithOptionalPdfJump(activeDoc, sec.id);
-                      setBookshelfDrawerOpen(false);
-                    }}
-                  >
-                    {sec.completed ? (
-                      <CheckCircle2 className="size-[15px] text-good" />
-                    ) : (
-                      <Circle className="size-[15px] text-muted-foreground" />
-                    )}
-                    <span className="flex-1 truncate">{sec.heading}</span>
-                    {secHasNotesOrHl && (
-                      <span
-                        title="本节含个人笔记或划线批注"
-                        className="size-1.5 shrink-0 rounded-full bg-primary"
-                      />
-                    )}
-                  </button>
-                );
-              })}
+              {(() => {
+                const hasSubLevels = activeDoc.sections.some((s) => s.level >= 3);
+                const isPdfDoc = activeDocFormat === 'pdf';
+                return activeDoc.sections.map((sec) => {
+                  const isCurrent = !viewWholeDoc && activeSection?.id === sec.id;
+                  const isSubSection = hasSubLevels && sec.level >= 3;
+                  const pdfPage = isPdfDoc ? extractPdfPageMarker(sec.content) : null;
+                  const secHasNotesOrHl =
+                    Boolean(getEffectiveSectionNote(sec).trim()) ||
+                    getEffectiveSectionHighlights(sec).length > 0;
+                  return (
+                    <button
+                      key={sec.id}
+                      type="button"
+                      aria-current={isCurrent ? 'true' : undefined}
+                      className={cn(
+                        listBtnClass,
+                        isSubSection
+                          ? 'pl-5 text-[12.5px] font-normal text-foreground/75'
+                          : hasSubLevels && 'font-semibold text-foreground/95',
+                        isCurrent && listBtnActiveClass
+                      )}
+                      onClick={() => {
+                        selectSectionWithOptionalPdfJump(activeDoc, sec.id);
+                        setBookshelfDrawerOpen(false);
+                      }}
+                    >
+                      {sec.completed ? (
+                        <CheckCircle2
+                          className={cn(
+                            'text-good',
+                            isSubSection ? 'size-3.5' : 'size-[15px]'
+                          )}
+                        />
+                      ) : (
+                        <Circle
+                          className={cn(
+                            'text-muted-foreground',
+                            isSubSection ? 'size-3' : 'size-[15px]'
+                          )}
+                        />
+                      )}
+                      <span className="flex-1 truncate">{sec.heading}</span>
+                      {pdfPage !== null && (
+                        <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground/75 tabular-nums">
+                          P.{pdfPage}
+                        </span>
+                      )}
+                      {secHasNotesOrHl && (
+                        <span
+                          title="本节含个人笔记或划线批注"
+                          className="size-1.5 shrink-0 rounded-full bg-primary"
+                        />
+                      )}
+                    </button>
+                  );
+                });
+              })()}
             </div>
           </div>
         </Card>
@@ -2135,7 +2197,14 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                     matchedSectionId = s.id;
                   }
                 }
-                if (matchedSectionId && matchedSectionId !== selectedSectionId) {
+                const curSecMarker = activeSection
+                  ? extractPdfPageMarker(activeSection.content)
+                  : null;
+                if (
+                  matchedSectionId &&
+                  matchedSectionId !== selectedSectionId &&
+                  curSecMarker !== bestMarker
+                ) {
                   setSelectedSectionId(matchedSectionId);
                 }
                 updateDocMetaInternal(activeDoc.id, {
