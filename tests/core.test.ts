@@ -327,7 +327,7 @@ describe('Storage & MyGo Desktop Bridge', () => {
 
     const info = await fetchPlatformInfo();
     expect(info.isElectron).toBe(false);
-    expect(info.appVersion).toBe('1.0.7');
+    expect(info.appVersion).toBe('1.1.0');
     expect(info.storeFilePath).toBe('dmplan_database_v1');
 
     const firstDb = await loadDMplanDatabase();

@@ -101,8 +101,8 @@ func TestGetPlatformInfo_MappingsAndJSONTags(t *testing.T) {
 		if info.StoreFilePath != st.FilePath() {
 			t.Fatalf("StoreFilePath = %q, want %q", info.StoreFilePath, st.FilePath())
 		}
-		if info.AppVersion != "1.0.7" {
-			t.Fatalf("AppVersion = %q, want 1.0.7", info.AppVersion)
+		if info.AppVersion != "1.1.0" {
+			t.Fatalf("AppVersion = %q, want 1.1.0", info.AppVersion)
 		}
 		if info.IsElectron {
 			t.Fatal("IsElectron = true, want false")

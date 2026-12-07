@@ -11,6 +11,7 @@
   - **SSP-MMC 贝尔曼最优控制调度**（Stochastic-Shortest-Path Minimize-Memorization-Cost）：通过贝尔曼值迭代求解状态 $(d, h)$ 到长效记忆终点（$h_{\text{target}} = 360\text{ 天}$）的**最小总记忆时间成本**，个性化锁定每张卡片的**最佳遗忘临界点 $r^*(d, h)$**，并结合历史复习日志自动校准**个人记忆体质系数 $\eta$** 与**智能削峰负载均衡**。
   - **「首评定长期、重现固当日」短时巩固闭环**：当天首次遇到卡片时，点击「认识」直接进入跨天最优周期；点击「模糊」或「忘记」自动排入当日队列后部进行 1～2 轮短时回炉巩固，且当日重现点击「认识」仅确认短时闭环，绝不虚增长期跨天间隔。
 - **五大核心卡片题型与全离线公式渲染**：内置本地打包 KaTeX 字体与渲染管线，无需联网即可渲染行内/独立 LaTeX 数学公式、代码块、GitHub 风格提示框（`[!NOTE]` / `[!TIP]` / `[!IMPORTANT]`），支持**问答题、填空挖空题、多选辨析题、图片拖拽框选遮罩题、长文精读题**。
+- **交互式 3D 藏书阁、多格式电子书与四色划线吸顶笔记**：支持离线导入 `.md` / `.mdx` / `.pdf`（最高 **500 MB** 流式分片秒开、内置离线 CJK 字库、支持原版画布左右划页与毛玻璃居中集中阅读模式）/ `.epub` 电子书，提供可自由开关的**三级交互式 3D 藏书阁**（文件夹分类、滚轮/鼠标拖拽滑书、拟真翻页与右键封面配色编辑）；精读工作台与长文学习屏同步支持**四色荧光划线批注**、右侧可拖拽宽幅**吸顶 Markdown 笔记栏**（`Alt+N` 双栏对开）与结构化 `.md` 读书笔记一键导出，纯阅读藏书与复习牌组配额完全解耦。
 - **AI Agent 快速制卡与多格式导入导出**：内置 **[`dmplan-card-maker`](./docs/skills/dmplan-card-maker/SKILL.md)** 制卡技能与「Agent 快速整理」面板，支持一键拉起 4 款网页 AI 与 8 款主流本地 Coding Agent 自动携带制卡提示词，离线复制/导出 `SKILL.md`；同时支持 `README.md` / Markdown 章节拆解、CSV / TSV 批量导入导出以及 `.dmplan.json` 全量跨平台备份迁移。
 - **专注防分心与可视化引导体验**：内置**跨页常驻番茄专注钟**（切换工作台或进入闪卡复习均持续计时，支持**强制专注锁**防切页分心）、**学习坚持打卡日历**、**6 步交互式图形新手教程**以及 **60fps 动态星空关于页**。
 - **应用内 Ed25519 签名自动更新**：接入 MyGo 原生 `Updater` 支持 `bsdiff` 二进制增量补丁、Ed25519 公钥强验签、后台静默下载与一键重启生效，内置国内加速镜像自动回退与自定义加速前缀配置，更新公告支持完整 Markdown 渲染。
@@ -41,8 +42,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 ```
 
 - **发版归档目录（`dist-release/`）**：
-  - Windows（`dist-release/windows/`）：`dmplan-setup-1.0.7-amd64.exe`（NSIS 安装向导版）、`dmplan-portable-1.0.7-amd64.exe`（单文件便携版）、`dmplan-1.0.7-windows-amd64.tar.gz` 与 `update-windows-amd64.json`（Ed25519 签名自动更新归档、清单及可选 `.delta` 增量包）。
-  - Ubuntu / Linux（`dist-release/linux/`）：`dmplan_1.0.7_amd64.deb`、`dmplan-1.0.7-linux-amd64.tar.gz`、`update-linux-amd64.json` 与 `install.sh`。
+  - Windows（`dist-release/windows/`）：`dmplan-setup-1.1.0-amd64.exe`（NSIS 安装向导版）、`dmplan-portable-1.1.0-amd64.exe`（单文件便携版）、`dmplan-1.1.0-windows-amd64.tar.gz` 与 `update-windows-amd64.json`（Ed25519 签名自动更新归档、清单及可选 `.delta` 增量包）。
+  - Ubuntu / Linux（`dist-release/linux/`）：`dmplan_1.1.0_amd64.deb`、`dmplan-1.1.0-linux-amd64.tar.gz`、`update-linux-amd64.json` 与 `install.sh`。
 - **MyGo 编译输出目录**：`build/windows-amd64/DMplan.exe`、`build/linux-amd64/`。
 - **Windows 本地数据目录**：`%APPDATA%\DMplan\dmplan-store.json`（自动维护 `.bak` 滚动备份、`.tmp` 原子写入与每日 UTC 快照至 `backups/dmplan-YYYY-MM-DD.json`）。
 
@@ -50,7 +51,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 
 - **安装已生成的 `.deb` 软件包**（支持在 Windows 或 Linux 上执行 `pnpm run build:linux` 生成）：
   ```bash
-  sudo apt install ./build/linux-amd64/dmplan_1.0.7_amd64.deb
+  sudo apt install ./build/linux-amd64/dmplan_1.1.0_amd64.deb
   # 安装后可直接在系统应用启动器点击 DMplan 图标，或在终端执行：
   dmplan
   ```
