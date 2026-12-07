@@ -1,12 +1,15 @@
 package store
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,14 +18,28 @@ import (
 )
 
 const (
-	appDirName     = "DMplan"
-	storeFileName  = "dmplan-store.json"
-	backupSuffix   = ".bak"
-	tempSuffix     = ".tmp"
-	backupsDirName = "backups"
-	mediaDirName   = "media"
-	maxMediaBytes  = 150 * 1024 * 1024
+	appDirName                = "DMplan"
+	storeFileName             = "dmplan-store.json"
+	backupSuffix              = ".bak"
+	tempSuffix                = ".tmp"
+	backupsDirName            = "backups"
+	mediaDirName              = "media"
+	MaxMediaBytes             = 500 * 1024 * 1024
+	maxMediaBytes             = MaxMediaBytes
+	maxInlineBackupMediaBytes = 50 * 1024 * 1024
+	maxMediaReadChunkBytes    = 16 * 1024 * 1024
+	defaultMediaReadChunk     = 8 * 1024 * 1024
 )
+
+type mediaUploadSession struct {
+	file      *os.File
+	tmpPath   string
+	hasher    hash.Hash
+	ext       string
+	mimeType  string
+	written   int64
+	createdAt time.Time
+}
 
 // Config configures a Store instance.
 type Config struct {
@@ -39,10 +56,12 @@ type SaveResult struct {
 
 // Store provides thread-safe local persistence compatible with DMplan userData layout.
 type Store struct {
-	mu      sync.Mutex
-	baseDir string
-	now     func() time.Time
-	rename  func(oldpath, newpath string) error
+	mu       sync.Mutex
+	uploadMu sync.Mutex
+	uploads  map[string]*mediaUploadSession
+	baseDir  string
+	now      func() time.Time
+	rename   func(oldpath, newpath string) error
 }
 
 // DefaultBaseDir returns the OS-standard DMplan userData directory:
@@ -193,6 +212,310 @@ func (s *Store) SaveMedia(extOrMime string, data []byte) (mediaID string, mimeTy
 	return mediaID, mimeType, nil
 }
 
+// SaveMediaFromFile streams an existing local file on disk into `media/<sha256-128bit>.<ext>`
+// with constant memory usage (~64 KB buffer) and atomic deduplication, supporting up to 500 MB PDFs
+// without reading the whole file into Go heap or Base64-encoding over IPC.
+func (s *Store) SaveMediaFromFile(srcPath string) (mediaID string, mimeType string, size int64, err error) {
+	ext, mimeType, ok := NormalizeMediaExt(filepath.Ext(srcPath))
+	if !ok {
+		return "", "", 0, fmt.Errorf("unsupported media format: %q", filepath.Ext(srcPath))
+	}
+
+	srcFile, openErr := os.Open(srcPath)
+	if openErr != nil {
+		return "", "", 0, openErr
+	}
+	defer srcFile.Close()
+
+	info, statErr := srcFile.Stat()
+	if statErr != nil {
+		return "", "", 0, statErr
+	}
+	if !info.Mode().IsRegular() || info.Size() <= 0 {
+		return "", "", 0, errors.New("empty media payload")
+	}
+	if info.Size() > maxMediaBytes {
+		return "", "", 0, fmt.Errorf("media payload exceeds %d MB limit", maxMediaBytes/(1024*1024))
+	}
+
+	mediaDir := s.MediaDir()
+	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
+		return "", "", 0, err
+	}
+
+	tmpFile, tmpErr := os.CreateTemp(mediaDir, ".ingest-*"+tempSuffix)
+	if tmpErr != nil {
+		return "", "", 0, tmpErr
+	}
+	tmpPath := tmpFile.Name()
+	tmpClosed := false
+	tmpMoved := false
+	defer func() {
+		if !tmpClosed {
+			_ = tmpFile.Close()
+		}
+		if !tmpMoved {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	hasher := sha256.New()
+	buf := make([]byte, 64*1024)
+	written, copyErr := io.CopyBuffer(io.MultiWriter(tmpFile, hasher), io.LimitReader(srcFile, maxMediaBytes+1), buf)
+	if copyErr != nil {
+		return "", "", 0, copyErr
+	}
+	if err := tmpFile.Close(); err != nil {
+		tmpClosed = true
+		return "", "", 0, err
+	}
+	tmpClosed = true
+
+	if written == 0 {
+		return "", "", 0, errors.New("empty media payload")
+	}
+	if written > maxMediaBytes {
+		return "", "", 0, fmt.Errorf("media payload exceeds %d MB limit", maxMediaBytes/(1024*1024))
+	}
+
+	sum := hasher.Sum(nil)
+	mediaID = hex.EncodeToString(sum[:16]) + ext
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	targetPath := filepath.Join(mediaDir, mediaID)
+	if existing, existErr := os.Stat(targetPath); existErr == nil && !existing.IsDir() && existing.Size() == written {
+		return mediaID, mimeType, written, nil
+	}
+	if err := s.renameWithFallback(tmpPath, targetPath, 0o644); err != nil {
+		return "", "", 0, err
+	}
+	tmpMoved = true
+	return mediaID, mimeType, written, nil
+}
+
+// BeginMediaUpload starts a chunked streaming upload session for large media files (up to 500 MB)
+// so WebView clients never allocate oversized Base64 strings.
+func (s *Store) BeginMediaUpload(extOrMime string, expectedBytes int64) (uploadID string, mimeType string, err error) {
+	ext, mimeType, ok := NormalizeMediaExt(extOrMime)
+	if !ok {
+		return "", "", fmt.Errorf("unsupported media format: %q", extOrMime)
+	}
+	if expectedBytes < 0 {
+		return "", "", errors.New("invalid negative media size")
+	}
+	if expectedBytes > maxMediaBytes {
+		return "", "", fmt.Errorf("media payload exceeds %d MB limit", maxMediaBytes/(1024*1024))
+	}
+
+	mediaDir := s.MediaDir()
+	if err := os.MkdirAll(mediaDir, 0o755); err != nil {
+		return "", "", err
+	}
+
+	var tokenBytes [16]byte
+	if _, randErr := rand.Read(tokenBytes[:]); randErr != nil {
+		return "", "", randErr
+	}
+	uploadID = hex.EncodeToString(tokenBytes[:])
+
+	tmpFile, tmpErr := os.CreateTemp(mediaDir, ".upload-"+uploadID+"-*"+tempSuffix)
+	if tmpErr != nil {
+		return "", "", tmpErr
+	}
+
+	now := s.now()
+	s.uploadMu.Lock()
+	if s.uploads == nil {
+		s.uploads = make(map[string]*mediaUploadSession)
+	}
+	// Garbage-collect abandoned sessions older than 30 minutes
+	for id, sess := range s.uploads {
+		if now.Sub(sess.createdAt) > 30*time.Minute {
+			_ = sess.file.Close()
+			_ = os.Remove(sess.tmpPath)
+			delete(s.uploads, id)
+		}
+	}
+	s.uploads[uploadID] = &mediaUploadSession{
+		file:      tmpFile,
+		tmpPath:   tmpFile.Name(),
+		hasher:    sha256.New(),
+		ext:       ext,
+		mimeType:  mimeType,
+		written:   0,
+		createdAt: now,
+	}
+	s.uploadMu.Unlock()
+
+	return uploadID, mimeType, nil
+}
+
+// AppendMediaUploadChunk appends raw binary bytes to an active upload session.
+func (s *Store) AppendMediaUploadChunk(uploadID string, chunk []byte) (written int64, err error) {
+	s.uploadMu.Lock()
+	sess, ok := s.uploads[uploadID]
+	if !ok {
+		s.uploadMu.Unlock()
+		return 0, errors.New("unknown or expired media upload session")
+	}
+	if len(chunk) == 0 {
+		w := sess.written
+		s.uploadMu.Unlock()
+		return w, nil
+	}
+	if sess.written+int64(len(chunk)) > maxMediaBytes {
+		_ = sess.file.Close()
+		_ = os.Remove(sess.tmpPath)
+		delete(s.uploads, uploadID)
+		s.uploadMu.Unlock()
+		return 0, fmt.Errorf("media payload exceeds %d MB limit", maxMediaBytes/(1024*1024))
+	}
+	if _, writeErr := sess.file.Write(chunk); writeErr != nil {
+		_ = sess.file.Close()
+		_ = os.Remove(sess.tmpPath)
+		delete(s.uploads, uploadID)
+		s.uploadMu.Unlock()
+		return 0, writeErr
+	}
+	_, _ = sess.hasher.Write(chunk)
+	sess.written += int64(len(chunk))
+	total := sess.written
+	s.uploadMu.Unlock()
+	return total, nil
+}
+
+// CommitMediaUpload finalizes an upload session and atomically moves it to `media/<sha256-128bit>.<ext>`.
+func (s *Store) CommitMediaUpload(uploadID string) (mediaID string, mimeType string, err error) {
+	s.uploadMu.Lock()
+	sess, ok := s.uploads[uploadID]
+	if ok {
+		delete(s.uploads, uploadID)
+	}
+	s.uploadMu.Unlock()
+
+	if !ok {
+		return "", "", errors.New("unknown or expired media upload session")
+	}
+	closeErr := sess.file.Close()
+	defer func() {
+		_ = os.Remove(sess.tmpPath)
+	}()
+	if closeErr != nil {
+		return "", "", closeErr
+	}
+	if sess.written <= 0 {
+		return "", "", errors.New("empty media payload")
+	}
+
+	sum := sess.hasher.Sum(nil)
+	mediaID = hex.EncodeToString(sum[:16]) + sess.ext
+	mimeType = sess.mimeType
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	targetPath := filepath.Join(s.MediaDir(), mediaID)
+	if existing, statErr := os.Stat(targetPath); statErr == nil && !existing.IsDir() && existing.Size() == sess.written {
+		return mediaID, mimeType, nil
+	}
+	if err := s.renameWithFallback(sess.tmpPath, targetPath, 0o644); err != nil {
+		return "", "", err
+	}
+	return mediaID, mimeType, nil
+}
+
+// AbortMediaUpload cancels an active upload session and removes its temporary file.
+func (s *Store) AbortMediaUpload(uploadID string) {
+	s.uploadMu.Lock()
+	sess, ok := s.uploads[uploadID]
+	if ok {
+		delete(s.uploads, uploadID)
+	}
+	s.uploadMu.Unlock()
+	if ok {
+		_ = sess.file.Close()
+		_ = os.Remove(sess.tmpPath)
+	}
+}
+
+// StatMedia returns the byte size and MIME type of a stored media asset without reading its contents into RAM.
+func (s *Store) StatMedia(mediaID string) (size int64, mimeType string, found bool, err error) {
+	cleanID := strings.ToLower(strings.TrimSpace(mediaID))
+	if !IsValidMediaID(cleanID) {
+		return 0, "", false, errors.New("invalid media ID")
+	}
+	_, mimeType, _ = NormalizeMediaExt(filepath.Ext(cleanID))
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	targetPath := filepath.Join(s.MediaDir(), cleanID)
+	info, statErr := os.Stat(targetPath)
+	if statErr != nil {
+		if errors.Is(statErr, os.ErrNotExist) {
+			return 0, "", false, nil
+		}
+		return 0, "", false, statErr
+	}
+	if info.IsDir() {
+		return 0, "", false, nil
+	}
+	return info.Size(), mimeType, true, nil
+}
+
+// LoadMediaChunk reads a bounded byte range `[offset, offset+length)` from `media/<mediaID>`
+// so large PDFs (up to 500 MB) stream smoothly across IPC without large heap or Base64 allocations.
+func (s *Store) LoadMediaChunk(mediaID string, offset int64, length int) (chunk []byte, totalSize int64, mimeType string, found bool, err error) {
+	cleanID := strings.ToLower(strings.TrimSpace(mediaID))
+	if !IsValidMediaID(cleanID) {
+		return nil, 0, "", false, errors.New("invalid media ID")
+	}
+	if offset < 0 {
+		return nil, 0, "", false, errors.New("invalid negative chunk offset")
+	}
+	if length <= 0 {
+		length = defaultMediaReadChunk
+	}
+	if length > maxMediaReadChunkBytes {
+		length = maxMediaReadChunkBytes
+	}
+	_, mimeType, _ = NormalizeMediaExt(filepath.Ext(cleanID))
+
+	s.mu.Lock()
+	targetPath := filepath.Join(s.MediaDir(), cleanID)
+	f, openErr := os.Open(targetPath)
+	s.mu.Unlock()
+
+	if openErr != nil {
+		if errors.Is(openErr, os.ErrNotExist) {
+			return nil, 0, "", false, nil
+		}
+		return nil, 0, "", false, openErr
+	}
+	defer f.Close()
+
+	info, statErr := f.Stat()
+	if statErr != nil {
+		return nil, 0, "", false, statErr
+	}
+	totalSize = info.Size()
+	if offset >= totalSize {
+		return []byte{}, totalSize, mimeType, true, nil
+	}
+	toRead := int64(length)
+	if remaining := totalSize - offset; remaining < toRead {
+		toRead = remaining
+	}
+	buf := make([]byte, toRead)
+	n, readErr := f.ReadAt(buf, offset)
+	if readErr != nil && !errors.Is(readErr, io.EOF) {
+		return nil, 0, "", false, readErr
+	}
+	return buf[:n], totalSize, mimeType, true, nil
+}
+
 // LoadMedia reads a content-addressed media asset from `media/<mediaID>`.
 func (s *Store) LoadMedia(mediaID string) (data []byte, mimeType string, found bool, err error) {
 	cleanID := strings.ToLower(strings.TrimSpace(mediaID))
@@ -240,8 +563,12 @@ func (s *Store) ExportAllMediaBase64() (map[string]string, error) {
 		if !ok {
 			continue
 		}
+		info, infoErr := entry.Info()
+		if infoErr != nil || info.Size() <= 0 || info.Size() > maxInlineBackupMediaBytes {
+			continue
+		}
 		raw, readErr := os.ReadFile(filepath.Join(s.MediaDir(), name))
-		if readErr != nil || len(raw) == 0 || len(raw) > maxMediaBytes {
+		if readErr != nil || len(raw) == 0 || len(raw) > maxInlineBackupMediaBytes {
 			continue
 		}
 		out[name] = "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(raw)
@@ -408,9 +735,26 @@ func readValidJSON(path string) (string, bool) {
 }
 
 func copyFile(src, dst string, perm os.FileMode) error {
-	data, err := os.ReadFile(src)
+	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dst, data, perm)
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	buf := make([]byte, 64*1024)
+	_, copyErr := io.CopyBuffer(out, in, buf)
+	closeErr := out.Close()
+	if copyErr != nil {
+		_ = os.Remove(dst)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(dst)
+		return closeErr
+	}
+	return nil
 }

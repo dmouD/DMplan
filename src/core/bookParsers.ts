@@ -7,6 +7,7 @@ import {
 } from '../types/models';
 import {
   base64ToUint8,
+  loadMediaBytes,
   normalizeMediaExtAndMime,
   storeMediaBlob,
   storeMediaBytes,
@@ -1108,12 +1109,23 @@ async function renderPdfFirstPageCover(
   }
 }
 
+export interface ParsePdfOptions {
+  /** Pre-persisted `dmplan-media://...` URI when Go `ImportFile` or chunked `storeMediaBlob` already saved the PDF. */
+  existingMediaUri?: string;
+  /** When true, transfers `pdfBytes` directly to the PDF.js worker without duplicating a 500 MB `Uint8Array`. */
+  allowDetachBuffer?: boolean;
+}
+
 export async function parsePdfBytesToBook(
   pdfBytes: Uint8Array,
-  fileName: string
+  fileName: string,
+  options?: ParsePdfOptions
 ): Promise<NormalizedBookSource> {
-  // 1. Store original PDF binary offline in userData/media/ for crisp canvas rendering
-  const savedPdf = await storeMediaBytes(pdfBytes, fileName, 'application/pdf');
+  const pdfByteSize = pdfBytes.byteLength;
+  // 1. Store original PDF binary offline in userData/media/ for crisp canvas rendering (skip if already streamed!)
+  const sourceMediaUri = options?.existingMediaUri
+    ? options.existingMediaUri
+    : (await storeMediaBytes(pdfBytes, fileName, 'application/pdf')).uri;
   const fallbackTitle = stripBookExt(fileName) || '未命名 PDF 文档';
 
   let bookTitle = fallbackTitle;
@@ -1124,9 +1136,9 @@ export async function parsePdfBytesToBook(
 
   try {
     const pdfjs = await getPdfJsModule();
-    // Pass a copy of pdfBytes because PDF.js worker transfer detaches the underlying ArrayBuffer
+    // Transfer ownership directly when caller marks `allowDetachBuffer` so 500 MB PDFs aren't copied twice in RAM
     const loadingTask = pdfjs.getDocument({
-      data: pdfBytes.slice(),
+      data: options?.allowDetachBuffer ? pdfBytes : pdfBytes.slice(),
       useSystemFonts: true,
     });
     const pdfDoc = await loadingTask.promise;
@@ -1224,10 +1236,27 @@ export async function parsePdfBytesToBook(
       });
     }
 
-    // Extract reflow text up to 300 pages cleanly to keep large textbook imports snappy
-    const maxExtractPages = Math.min(pageCount, 300);
+    // Adaptive reflow text pre-extraction so 150 MB – 500 MB high-DPI textbooks import in 1–3 seconds
+    const pageBudget =
+      pdfByteSize > 150 * 1024 * 1024
+        ? 60
+        : pdfByteSize > 50 * 1024 * 1024
+        ? 120
+        : 300;
+    const timeBudgetMs =
+      pdfByteSize > 150 * 1024 * 1024
+        ? 2500
+        : pdfByteSize > 50 * 1024 * 1024
+        ? 3500
+        : 8000;
+    const maxExtractPages = Math.min(pageCount, pageBudget);
+    const extractDeadline = performance.now() + timeBudgetMs;
     const pageTextMap = new Map<number, string>();
+    let lastScannedPage = 0;
     for (let p = 1; p <= maxExtractPages; p++) {
+      if (p > 8 && performance.now() > extractDeadline) {
+        break;
+      }
       try {
         const page = await pdfDoc.getPage(p);
         const textContent = await page.getTextContent();
@@ -1245,6 +1274,11 @@ export async function parsePdfBytesToBook(
       } catch {
         // Ignore single-page text extraction errors
       }
+      lastScannedPage = p;
+      // Pure scanned-image PDF detection: if the first 12 pages have zero text stream items, stop scanning empty pages
+      if (p === 12 && pageTextMap.size === 0 && pdfByteSize > 25 * 1024 * 1024) {
+        break;
+      }
     }
 
     for (let i = 0; i < uniqueChapters.length; i++) {
@@ -1254,7 +1288,7 @@ export async function parsePdfBytesToBook(
           ? Math.max(startPage, uniqueChapters[i + 1].startPage - 1)
           : pageCount;
       const pageChunks: string[] = [];
-      for (let p = startPage; p <= Math.min(endPage, maxExtractPages); p++) {
+      for (let p = startPage; p <= Math.min(endPage, lastScannedPage); p++) {
         const txt = pageTextMap.get(p);
         if (txt) {
           pageChunks.push(
@@ -1265,7 +1299,7 @@ export async function parsePdfBytesToBook(
       const body =
         pageChunks.length > 0
           ? pageChunks.join('\n\n')
-          : startPage > maxExtractPages
+          : startPage > lastScannedPage
           ? `> 本节位于第 ${startPage}–${endPage} 页，请在上方「原版页面画布」视图中直接翻阅高清原页并在右侧记录随章笔记。`
           : `> 当前页段（第 ${startPage}${endPage > startPage ? `–${endPage}` : ''} 页）主要为扫描图像或矢量版式，已默认启用高清「原版页面画布」呈现，可在右侧笔记栏随时记录推导与截图。`;
 
@@ -1290,7 +1324,7 @@ export async function parsePdfBytesToBook(
     title: bookTitle,
     author: bookAuthor,
     coverImageUri,
-    sourceMediaUri: savedPdf.uri,
+    sourceMediaUri,
     pageCount,
     markdown: fullMarkdown,
   };
@@ -1311,10 +1345,23 @@ export async function parseImportedDesktopFileToBook(
     return parseEpubBytesToBook(bytes, file.name);
   }
   if (format === 'pdf') {
+    if (file.mediaUri && !file.dataBase64) {
+      const streamedBytes = await loadMediaBytes(file.mediaUri);
+      if (!streamedBytes || streamedBytes.length === 0) {
+        throw new Error(`读取已导入的 PDF 文件失败：${file.name}`);
+      }
+      return parsePdfBytesToBook(streamedBytes, file.name, {
+        existingMediaUri: file.mediaUri,
+        allowDetachBuffer: true,
+      });
+    }
     const bytes = file.dataBase64
       ? base64ToUint8(file.dataBase64)
       : new TextEncoder().encode(file.content);
-    return parsePdfBytesToBook(bytes, file.name);
+    return parsePdfBytesToBook(bytes, file.name, {
+      existingMediaUri: file.mediaUri,
+      allowDetachBuffer: true,
+    });
   }
   const normalized = normalizeMdxToMarkdown(file.content, file.name);
   return {
@@ -1367,8 +1414,12 @@ export async function parseBrowserFileToBook(
     return parseEpubBytesToBook(bytes, file.name);
   }
   if (format === 'pdf') {
+    const saved = await storeMediaBlob(file, file.name);
     const bytes = await readBlobAsUint8(file);
-    return parsePdfBytesToBook(bytes, file.name);
+    return parsePdfBytesToBook(bytes, file.name, {
+      existingMediaUri: saved.uri,
+      allowDetachBuffer: true,
+    });
   }
   let rawText = await readBlobAsText(file);
   if (companionImageMap && companionImageMap.size > 0) {

@@ -24,9 +24,10 @@ import (
 )
 
 const (
-	defaultAppVersion    = "1.0.7"
-	defaultReleaseAPIURL = "https://api.github.com/repos/dmouD/DMplan/releases/latest"
-	defaultReleasesURL   = "https://github.com/dmouD/DMplan/releases"
+	defaultAppVersion            = "1.0.7"
+	defaultReleaseAPIURL         = "https://api.github.com/repos/dmouD/DMplan/releases/latest"
+	defaultReleasesURL           = "https://github.com/dmouD/DMplan/releases"
+	inlineImportedBinaryMaxBytes = 16 * 1024 * 1024
 )
 
 // PlatformInfo describes the host environment exposed to the frontend.
@@ -66,12 +67,16 @@ type ImportFileOptions struct {
 }
 
 // ImportedFile represents a file read by ImportFile.
-// Text formats populate Content (UTF-8); binary book formats (.pdf, .epub) populate DataBase64.
+// Text formats populate Content (UTF-8); binary book formats (.pdf, .epub) populate DataBase64
+// for small payloads or stream directly into userData/media/ (MediaID + MediaURI) for large PDFs up to 500 MB.
 type ImportedFile struct {
 	Name       string `json:"name"`
 	Path       string `json:"path"`
 	Content    string `json:"content"`
 	DataBase64 string `json:"dataBase64,omitempty"`
+	MediaID    string `json:"mediaId,omitempty"`
+	MediaURI   string `json:"mediaUri,omitempty"`
+	ByteSize   int64  `json:"byteSize,omitempty"`
 }
 
 // ImportFileResult is returned by ImportFile.
@@ -92,6 +97,55 @@ type SaveMediaResult struct {
 	MediaID  string `json:"mediaId"`
 	URI      string `json:"uri"`
 	MimeType string `json:"mimeType"`
+}
+
+// BeginMediaUploadRequest initiates a chunked media upload session (supporting up to 500 MB PDFs).
+type BeginMediaUploadRequest struct {
+	FileName      string `json:"fileName,omitempty"`
+	MimeType      string `json:"mimeType,omitempty"`
+	ExpectedBytes int64  `json:"expectedBytes,omitempty"`
+}
+
+// BeginMediaUploadResult returns the active upload session ID.
+type BeginMediaUploadResult struct {
+	UploadID string `json:"uploadId"`
+	MimeType string `json:"mimeType"`
+}
+
+// AppendMediaChunkRequest appends one base64-encoded binary slice (~8 MB) to an upload session.
+type AppendMediaChunkRequest struct {
+	UploadID    string `json:"uploadId"`
+	ChunkBase64 string `json:"chunkBase64"`
+}
+
+// AppendMediaChunkResult reports cumulative bytes written in the active upload session.
+type AppendMediaChunkResult struct {
+	WrittenBytes int64 `json:"writtenBytes"`
+}
+
+// MediaMetaResult reports whether a stored media asset exists along with its byte size and MIME type.
+type MediaMetaResult struct {
+	Found    bool   `json:"found"`
+	MediaID  string `json:"mediaId"`
+	MimeType string `json:"mimeType,omitempty"`
+	Size     int64  `json:"size"`
+}
+
+// LoadMediaChunkRequest requests a bounded byte range `[Offset, Offset+Length)` of a stored media asset.
+type LoadMediaChunkRequest struct {
+	MediaID string `json:"mediaId"`
+	Offset  int64  `json:"offset"`
+	Length  int    `json:"length"`
+}
+
+// LoadMediaChunkResult returns one base64-encoded slice of a stored media asset.
+type LoadMediaChunkResult struct {
+	Found       bool   `json:"found"`
+	MediaID     string `json:"mediaId"`
+	MimeType    string `json:"mimeType,omitempty"`
+	TotalSize   int64  `json:"totalSize"`
+	Offset      int64  `json:"offset"`
+	ChunkBase64 string `json:"chunkBase64,omitempty"`
 }
 
 // LoadMediaResult returns base64-encoded media bytes for a given mediaId.
@@ -343,17 +397,43 @@ func (a *DMplanAPI) ImportFile(ctx context.Context, opts *ImportFileOptions) (Im
 
 	files := make([]ImportedFile, 0, len(paths))
 	for _, fp := range paths {
+		extLower := strings.ToLower(filepath.Ext(fp))
+		if extLower == ".pdf" {
+			info, statErr := os.Stat(fp)
+			if statErr != nil {
+				return ImportFileResult{Canceled: true, Files: []ImportedFile{}}, statErr
+			}
+			if info.Size() > store.MaxMediaBytes {
+				return ImportFileResult{Canceled: true, Files: []ImportedFile{}}, fmt.Errorf("单个 PDF 文件不能超过 %d MB（%s）", store.MaxMediaBytes/(1024*1024), filepath.Base(fp))
+			}
+			if info.Size() > inlineImportedBinaryMaxBytes {
+				mediaID, _, savedSize, saveErr := a.store.SaveMediaFromFile(fp)
+				if saveErr != nil {
+					return ImportFileResult{Canceled: true, Files: []ImportedFile{}}, saveErr
+				}
+				files = append(files, ImportedFile{
+					Name:     filepath.Base(fp),
+					Path:     fp,
+					Content:  "",
+					MediaID:  mediaID,
+					MediaURI: "dmplan-media://" + mediaID,
+					ByteSize: savedSize,
+				})
+				continue
+			}
+		}
+
 		data, readErr := os.ReadFile(fp)
 		if readErr != nil {
 			return ImportFileResult{Canceled: true, Files: []ImportedFile{}}, readErr
 		}
-		extLower := strings.ToLower(filepath.Ext(fp))
 		if extLower == ".pdf" || extLower == ".epub" {
 			files = append(files, ImportedFile{
 				Name:       filepath.Base(fp),
 				Path:       fp,
 				Content:    "",
 				DataBase64: base64.StdEncoding.EncodeToString(data),
+				ByteSize:   int64(len(data)),
 			})
 			continue
 		}
@@ -362,9 +442,10 @@ func (a *DMplanAPI) ImportFile(ctx context.Context, opts *ImportFileOptions) (Im
 			content = ingestMarkdownLocalImages(filepath.Dir(fp), content, a.store)
 		}
 		files = append(files, ImportedFile{
-			Name:    filepath.Base(fp),
-			Path:    fp,
-			Content: content,
+			Name:     filepath.Base(fp),
+			Path:     fp,
+			Content:  content,
+			ByteSize: int64(len(data)),
 		})
 	}
 	return ImportFileResult{
@@ -405,6 +486,96 @@ func (a *DMplanAPI) SaveMedia(req SaveMediaRequest) (SaveMediaResult, error) {
 		MediaID:  mediaID,
 		URI:      "dmplan-media://" + mediaID,
 		MimeType: mimeType,
+	}, nil
+}
+
+// BeginMediaUpload initiates a chunked media upload session in userData/media/ (up to 500 MB).
+func (a *DMplanAPI) BeginMediaUpload(req BeginMediaUploadRequest) (BeginMediaUploadResult, error) {
+	extOrMime := strings.TrimSpace(req.MimeType)
+	if _, _, ok := store.NormalizeMediaExt(extOrMime); !ok && req.FileName != "" {
+		extOrMime = filepath.Ext(req.FileName)
+	}
+	uploadID, mimeType, err := a.store.BeginMediaUpload(extOrMime, req.ExpectedBytes)
+	if err != nil {
+		return BeginMediaUploadResult{}, err
+	}
+	return BeginMediaUploadResult{
+		UploadID: uploadID,
+		MimeType: mimeType,
+	}, nil
+}
+
+// AppendMediaChunk appends one base64-encoded slice to an active upload session.
+func (a *DMplanAPI) AppendMediaChunk(req AppendMediaChunkRequest) (AppendMediaChunkResult, error) {
+	b64 := strings.TrimSpace(req.ChunkBase64)
+	if comma := strings.IndexByte(b64, ','); comma >= 0 && strings.HasPrefix(strings.ToLower(b64[:comma]), "data:") {
+		b64 = b64[comma+1:]
+	}
+	raw, err := base64.StdEncoding.DecodeString(b64)
+	if err != nil {
+		return AppendMediaChunkResult{}, fmt.Errorf("decode media chunk base64: %w", err)
+	}
+	written, err := a.store.AppendMediaUploadChunk(strings.TrimSpace(req.UploadID), raw)
+	if err != nil {
+		return AppendMediaChunkResult{}, err
+	}
+	return AppendMediaChunkResult{WrittenBytes: written}, nil
+}
+
+// CommitMediaUpload finalizes an active upload session and returns its content-addressed `dmplan-media://` URI.
+func (a *DMplanAPI) CommitMediaUpload(uploadID string) (SaveMediaResult, error) {
+	mediaID, mimeType, err := a.store.CommitMediaUpload(strings.TrimSpace(uploadID))
+	if err != nil {
+		return SaveMediaResult{}, err
+	}
+	return SaveMediaResult{
+		MediaID:  mediaID,
+		URI:      "dmplan-media://" + mediaID,
+		MimeType: mimeType,
+	}, nil
+}
+
+// AbortMediaUpload cancels an active upload session and removes temporary data.
+func (a *DMplanAPI) AbortMediaUpload(uploadID string) error {
+	a.store.AbortMediaUpload(strings.TrimSpace(uploadID))
+	return nil
+}
+
+// GetMediaMeta returns byte size and MIME metadata for a stored media asset without reading its contents into RAM.
+func (a *DMplanAPI) GetMediaMeta(mediaID string) (MediaMetaResult, error) {
+	cleanID := strings.ToLower(strings.TrimSpace(mediaID))
+	size, mimeType, found, err := a.store.StatMedia(cleanID)
+	if err != nil {
+		return MediaMetaResult{}, err
+	}
+	if !found {
+		return MediaMetaResult{Found: false, MediaID: cleanID}, nil
+	}
+	return MediaMetaResult{
+		Found:    true,
+		MediaID:  cleanID,
+		MimeType: mimeType,
+		Size:     size,
+	}, nil
+}
+
+// LoadMediaChunk reads a bounded byte slice `[Offset, Offset+Length)` from userData/media/ for streaming large PDFs.
+func (a *DMplanAPI) LoadMediaChunk(req LoadMediaChunkRequest) (LoadMediaChunkResult, error) {
+	cleanID := strings.ToLower(strings.TrimSpace(req.MediaID))
+	chunk, totalSize, mimeType, found, err := a.store.LoadMediaChunk(cleanID, req.Offset, req.Length)
+	if err != nil {
+		return LoadMediaChunkResult{}, err
+	}
+	if !found {
+		return LoadMediaChunkResult{Found: false, MediaID: cleanID}, nil
+	}
+	return LoadMediaChunkResult{
+		Found:       true,
+		MediaID:     cleanID,
+		MimeType:    mimeType,
+		TotalSize:   totalSize,
+		Offset:      req.Offset,
+		ChunkBase64: base64.StdEncoding.EncodeToString(chunk),
 	}, nil
 }
 

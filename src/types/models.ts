@@ -258,6 +258,9 @@ export interface ImportedFile {
   path: string;
   content: string;
   dataBase64?: string;
+  mediaId?: string;
+  mediaUri?: string;
+  byteSize?: number;
 }
 
 export interface ImportFileResult {
@@ -334,6 +337,48 @@ export interface LoadMediaResult {
   dataBase64?: string;
 }
 
+export interface BeginMediaUploadRequest {
+  fileName?: string;
+  mimeType?: string;
+  expectedBytes?: number;
+}
+
+export interface BeginMediaUploadResult {
+  uploadId: string;
+  mimeType: string;
+}
+
+export interface AppendMediaChunkRequest {
+  uploadId: string;
+  chunkBase64: string;
+}
+
+export interface AppendMediaChunkResult {
+  writtenBytes: number;
+}
+
+export interface MediaMetaResult {
+  found: boolean;
+  mediaId: string;
+  mimeType?: string;
+  size: number;
+}
+
+export interface LoadMediaChunkRequest {
+  mediaId: string;
+  offset: number;
+  length: number;
+}
+
+export interface LoadMediaChunkResult {
+  found: boolean;
+  mediaId: string;
+  mimeType?: string;
+  totalSize: number;
+  offset: number;
+  chunkBase64?: string;
+}
+
 export interface DMplanDesktopAPI {
   getPlatformInfo: () => Promise<PlatformInfo>;
   loadDatabase: () => Promise<string | null>;
@@ -342,6 +387,12 @@ export interface DMplanDesktopAPI {
   exportFile: (options: ExportFileOptions) => Promise<ExportFileResult>;
   importFile: (options?: ImportFileOptions | null) => Promise<ImportFileResult>;
   saveMedia?: (req: SaveMediaRequest) => Promise<SaveMediaResult>;
+  beginMediaUpload?: (req: BeginMediaUploadRequest) => Promise<BeginMediaUploadResult>;
+  appendMediaChunk?: (req: AppendMediaChunkRequest) => Promise<AppendMediaChunkResult>;
+  commitMediaUpload?: (uploadId: string) => Promise<SaveMediaResult>;
+  abortMediaUpload?: (uploadId: string) => Promise<void>;
+  getMediaMeta?: (mediaId: string) => Promise<MediaMetaResult>;
+  loadMediaChunk?: (req: LoadMediaChunkRequest) => Promise<LoadMediaChunkResult>;
   loadMedia?: (mediaId: string) => Promise<LoadMediaResult>;
   exportAllMedia?: () => Promise<Record<string, string>>;
   importMediaBatch?: (bundle: Record<string, string>) => Promise<number>;

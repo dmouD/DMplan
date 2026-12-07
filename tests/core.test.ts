@@ -36,7 +36,13 @@ import {
   parseEpubBytesToBook,
   parsePdfBytesToBook,
 } from '../src/core/bookParsers';
-import { loadMediaBytes } from '../src/core/mediaStorage';
+import {
+  MAX_PDF_MEDIA_BYTES,
+  MEDIA_STREAM_CHUNK_BYTES,
+  base64ToUint8,
+  loadMediaBytes,
+  storeMediaBlob,
+} from '../src/core/mediaStorage';
 import { strToU8, zipSync } from 'fflate';
 import {
   buildDeckTree,
@@ -1182,5 +1188,129 @@ deck: 操作系统 / 第2章 进程与线程
     const loadedPdfBytes = await loadMediaBytes(parsedPdf.sourceMediaUri!);
     expect(loadedPdfBytes).not.toBeNull();
     expect(loadedPdfBytes!.length).toBe(minimalPdfBytes.length);
+  });
+
+  it('supports up to 500 MB PDFs via 8 MB chunked streaming IPC and rejects >500 MB upfront without reading ArrayBuffer', async () => {
+    expect(MAX_PDF_MEDIA_BYTES).toBe(500 * 1024 * 1024);
+    expect(MEDIA_STREAM_CHUNK_BYTES).toBe(8 * 1024 * 1024);
+
+    // 1. Upfront > 500 MB guard rejects immediately before reading Blob.arrayBuffer()
+    const arrayBufferSpy = vi.fn(() => Promise.reject(new Error('should not allocate arrayBuffer')));
+    const oversizedBlob = {
+      size: MAX_PDF_MEDIA_BYTES + 1,
+      type: 'application/pdf',
+      arrayBuffer: arrayBufferSpy,
+      slice: () => new Blob([]),
+    } as unknown as Blob;
+
+    await expect(storeMediaBlob(oversizedBlob, 'huge-600mb.pdf')).rejects.toThrow(
+      '单个 PDF 文件不能超过 500 MB'
+    );
+    expect(arrayBufferSpy).not.toHaveBeenCalled();
+
+    // 2. Multi-chunk (> 8 MB) PDF upload & chunked read round-trip across Desktop IPC
+    const totalLen = MEDIA_STREAM_CHUNK_BYTES + 131072; // 8.125 MB -> 2 chunks
+    const syntheticPdf = new Uint8Array(totalLen);
+    const header = strToU8('%PDF-1.7\n');
+    const trailer = strToU8('\n%%EOF');
+    syntheticPdf.set(header, 0);
+    for (let i = header.length; i < totalLen - trailer.length; i += 4096) {
+      syntheticPdf[i] = (i >> 12) & 0xff;
+    }
+    syntheticPdf.set(trailer, totalLen - trailer.length);
+
+    const uploadedChunks: Uint8Array[] = [];
+    let storedRaw: Uint8Array | null = null;
+    const mockMediaId = '0123456789abcdef0123456789abcdef.pdf';
+    let chunkReadCalls = 0;
+
+    const prevApi = window.dmplanAPI;
+    window.dmplanAPI = {
+      getPlatformInfo: async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\mock',
+        storeFilePath: 'C:\\mock\\store.json',
+        appVersion: '1.0.7',
+        isElectron: false,
+      }),
+      loadDatabase: async () => null,
+      saveDatabase: async () => ({ ok: true, path: 'C:\\mock\\store.json' }),
+      openDataFolder: async () => 'C:\\mock',
+      exportFile: async () => ({ canceled: true }),
+      importFile: async () => ({ canceled: true, files: [] }),
+      beginMediaUpload: async (req) => {
+        expect(req.expectedBytes).toBe(totalLen);
+        expect(req.mimeType).toBe('application/pdf');
+        uploadedChunks.length = 0;
+        return { uploadId: 'up_test_1', mimeType: 'application/pdf' };
+      },
+      appendMediaChunk: async (req) => {
+        expect(req.uploadId).toBe('up_test_1');
+        const part = base64ToUint8(req.chunkBase64);
+        uploadedChunks.push(part);
+        const writtenBytes = uploadedChunks.reduce((s, c) => s + c.length, 0);
+        return { writtenBytes };
+      },
+      commitMediaUpload: async (uploadId) => {
+        expect(uploadId).toBe('up_test_1');
+        const total = uploadedChunks.reduce((s, c) => s + c.length, 0);
+        storedRaw = new Uint8Array(total);
+        let pos = 0;
+        for (const c of uploadedChunks) {
+          storedRaw.set(c, pos);
+          pos += c.length;
+        }
+        return {
+          mediaId: mockMediaId,
+          uri: `dmplan-media://${mockMediaId}`,
+          mimeType: 'application/pdf',
+        };
+      },
+      getMediaMeta: async (mediaId) => ({
+        found: mediaId === mockMediaId && storedRaw !== null,
+        mediaId,
+        mimeType: 'application/pdf',
+        size: storedRaw ? storedRaw.length : 0,
+      }),
+      loadMediaChunk: async ({ mediaId, offset, length }) => {
+        chunkReadCalls += 1;
+        if (mediaId !== mockMediaId || !storedRaw) {
+          return { found: false, mediaId, totalSize: 0, offset };
+        }
+        const sub = storedRaw.subarray(offset, Math.min(storedRaw.length, offset + length));
+        let bin = '';
+        for (let i = 0; i < sub.length; i += 0x8000) {
+          bin += String.fromCharCode(...sub.subarray(i, i + 0x8000));
+        }
+        return {
+          found: true,
+          mediaId,
+          mimeType: 'application/pdf',
+          totalSize: storedRaw.length,
+          offset,
+          chunkBase64: btoa(bin),
+        };
+      },
+    };
+
+    try {
+      const pdfBlob = new Blob([syntheticPdf], { type: 'application/pdf' });
+      const saved = await storeMediaBlob(pdfBlob, 'os-concepts-500mb-ready.pdf');
+      expect(saved.uri).toBe(`dmplan-media://${mockMediaId}`);
+      expect(uploadedChunks.length).toBe(2);
+
+      const roundTripped = await loadMediaBytes(saved.uri);
+      expect(chunkReadCalls).toBe(2);
+      expect(roundTripped).not.toBeNull();
+      expect(roundTripped!.length).toBe(totalLen);
+      expect(roundTripped![0]).toBe(syntheticPdf[0]);
+      expect(roundTripped![MEDIA_STREAM_CHUNK_BYTES + 4096]).toBe(
+        syntheticPdf[MEDIA_STREAM_CHUNK_BYTES + 4096]
+      );
+      expect(roundTripped![totalLen - 1]).toBe(syntheticPdf[totalLen - 1]);
+    } finally {
+      window.dmplanAPI = prevApi;
+    }
   });
 });

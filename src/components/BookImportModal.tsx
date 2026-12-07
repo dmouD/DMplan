@@ -274,7 +274,7 @@ export const BookImportModal: React.FC<BookImportModalProps> = ({
                 : '将 .md / .mdx / .pdf / .epub 拖入此处，或点击下方按钮选择'}
             </p>
             <p className="text-xs text-muted-foreground">
-              所有文件与提取图片 100% 存储于本地离线库，PDF 自动支持「原版画布 ⇄ 流式重排」双模阅读
+              所有文件 100% 离线存储于本地（单个 PDF 最高支持 500 MB），PDF 自动支持「原版画布 ⇄ 流式重排」双模阅读
             </p>
           </div>
 

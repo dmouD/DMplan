@@ -138,7 +138,7 @@ export const PdfCanvasReader: React.FC<PdfCanvasReaderProps> = ({
         }
 
         const task = pdfjs.getDocument({
-          data: bytes.slice(),
+          data: bytes,
           useSystemFonts: true,
         });
         loadingTaskRef.current = task;

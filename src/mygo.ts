@@ -4,6 +4,30 @@ import { bind, event } from "mygo-runtime";
 
 // ---- Types ----
 
+/** AppendMediaChunkRequest appends one base64-encoded binary slice (~8 MB) to an upload session. */
+export interface AppendMediaChunkRequest {
+  uploadId: string;
+  chunkBase64: string;
+}
+
+/** AppendMediaChunkResult reports cumulative bytes written in the active upload session. */
+export interface AppendMediaChunkResult {
+  writtenBytes: number;
+}
+
+/** BeginMediaUploadRequest initiates a chunked media upload session (supporting up to 500 MB PDFs). */
+export interface BeginMediaUploadRequest {
+  fileName?: string;
+  mimeType?: string;
+  expectedBytes?: number;
+}
+
+/** BeginMediaUploadResult returns the active upload session ID. */
+export interface BeginMediaUploadResult {
+  uploadId: string;
+  mimeType: string;
+}
+
 /** DownloadUpdateOptions controls interactive vs silent background downloads. */
 export interface DownloadUpdateOptions {
   silent: boolean;
@@ -43,13 +67,34 @@ export interface ImportFileResult {
 
 /**
  * ImportedFile represents a file read by ImportFile.
- * Text formats populate Content (UTF-8); binary book formats (.pdf, .epub) populate DataBase64.
+ * Text formats populate Content (UTF-8); binary book formats (.pdf, .epub) populate DataBase64
+ * for small payloads or stream directly into userData/media/ (MediaID + MediaURI) for large PDFs up to 500 MB.
  */
 export interface ImportedFile {
   name: string;
   path: string;
   content: string;
   dataBase64?: string;
+  mediaId?: string;
+  mediaUri?: string;
+  byteSize?: number;
+}
+
+/** LoadMediaChunkRequest requests a bounded byte range `[Offset, Offset+Length)` of a stored media asset. */
+export interface LoadMediaChunkRequest {
+  mediaId: string;
+  offset: number;
+  length: number;
+}
+
+/** LoadMediaChunkResult returns one base64-encoded slice of a stored media asset. */
+export interface LoadMediaChunkResult {
+  found: boolean;
+  mediaId: string;
+  mimeType?: string;
+  totalSize: number;
+  offset: number;
+  chunkBase64?: string;
 }
 
 /** LoadMediaResult returns base64-encoded media bytes for a given mediaId. */
@@ -58,6 +103,14 @@ export interface LoadMediaResult {
   mediaId: string;
   mimeType?: string;
   dataBase64?: string;
+}
+
+/** MediaMetaResult reports whether a stored media asset exists along with its byte size and MIME type. */
+export interface MediaMetaResult {
+  found: boolean;
+  mediaId: string;
+  mimeType?: string;
+  size: number;
 }
 
 /** PlatformInfo describes the host environment exposed to the frontend. */
@@ -139,6 +192,12 @@ export interface UpdateState {
 
 /** DMplanAPI exposes typed IPC methods bound via mygo.Bind. */
 export const DMplanAPI = {
+  /** AbortMediaUpload cancels an active upload session and removes temporary data. */
+  abortMediaUpload: bind<[string], void>("DMplanAPI.AbortMediaUpload", (uploadID: string) => [uploadID]),
+  /** AppendMediaChunk appends one base64-encoded slice to an active upload session. */
+  appendMediaChunk: bind<[AppendMediaChunkRequest], AppendMediaChunkResult>("DMplanAPI.AppendMediaChunk", (req: AppendMediaChunkRequest) => [req]),
+  /** BeginMediaUpload initiates a chunked media upload session in userData/media/ (up to 500 MB). */
+  beginMediaUpload: bind<[BeginMediaUploadRequest], BeginMediaUploadResult>("DMplanAPI.BeginMediaUpload", (req: BeginMediaUploadRequest) => [req]),
   /** CancelUpdateDownload cancels an active update download and resets state cleanly. */
   cancelUpdateDownload: bind<[], UpdateState>("DMplanAPI.CancelUpdateDownload", () => []),
   /**
@@ -147,6 +206,8 @@ export const DMplanAPI = {
    * back to the GitHub Releases API when native self-update is unavailable.
    */
   checkForUpdates: bind<[], UpdateCheckResult>("DMplanAPI.CheckForUpdates", () => []),
+  /** CommitMediaUpload finalizes an active upload session and returns its content-addressed `dmplan-media://` URI. */
+  commitMediaUpload: bind<[string], SaveMediaResult>("DMplanAPI.CommitMediaUpload", (uploadID: string) => [uploadID]),
   /** ConfigureUpdater updates mirror fallback and custom accelerator settings for in-app updates. */
   configureUpdater: bind<[UpdateConfigOptions], UpdateConfigOptions>("DMplanAPI.ConfigureUpdater", (opts: UpdateConfigOptions) => [opts]),
   /**
@@ -158,6 +219,8 @@ export const DMplanAPI = {
   exportAllMedia: bind<[], Record<string, string>>("DMplanAPI.ExportAllMedia", () => []),
   /** ExportFile opens a native save dialog and writes UTF-8 content to the chosen file. */
   exportFile: bind<[ExportFileOptions], ExportFileResult>("DMplanAPI.ExportFile", (opts: ExportFileOptions) => [opts]),
+  /** GetMediaMeta returns byte size and MIME metadata for a stored media asset without reading its contents into RAM. */
+  getMediaMeta: bind<[string], MediaMetaResult>("DMplanAPI.GetMediaMeta", (mediaID: string) => [mediaID]),
   /** GetPlatformInfo returns host platform, architecture, data paths, and version metadata. */
   getPlatformInfo: bind<[], PlatformInfo>("DMplanAPI.GetPlatformInfo", () => []),
   /** GetUpdateState returns the current live auto-update state snapshot. */
@@ -170,6 +233,8 @@ export const DMplanAPI = {
   loadDatabase: bind<[], string | null>("DMplanAPI.LoadDatabase", () => []),
   /** LoadMedia loads a persisted media file by mediaId from userData/media/. */
   loadMedia: bind<[string], LoadMediaResult>("DMplanAPI.LoadMedia", (mediaID: string) => [mediaID]),
+  /** LoadMediaChunk reads a bounded byte slice `[Offset, Offset+Length)` from userData/media/ for streaming large PDFs. */
+  loadMediaChunk: bind<[LoadMediaChunkRequest], LoadMediaChunkResult>("DMplanAPI.LoadMediaChunk", (req: LoadMediaChunkRequest) => [req]),
   /** OpenDataFolder ensures the userData directory exists and opens it in the OS file manager. */
   openDataFolder: bind<[], string>("DMplanAPI.OpenDataFolder", () => []),
   /**

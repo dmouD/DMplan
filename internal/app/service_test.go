@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -642,5 +643,110 @@ func TestDMplanAPI_MediaStoreAndMarkdownImageIngest(t *testing.T) {
 	}
 	if multiRes.Files[2].Content != "" || multiRes.Files[2].DataBase64 != base64.StdEncoding.EncodeToString(epubBytes) {
 		t.Fatalf("expected .epub binary DataBase64 preserved, got: %+v", multiRes.Files[2])
+	}
+
+	// 5. Verify 500 MB PDF ceiling, chunked upload/read IPC, and >16 MB ImportFile direct-disk MediaURI fast-path
+	if store.MaxMediaBytes != 500*1024*1024 {
+		t.Fatalf("expected store.MaxMediaBytes = 500 MB, got %d", store.MaxMediaBytes)
+	}
+
+	chunkA := []byte("%PDF-1.7\n%chunk-A-header\n")
+	chunkB := bytes.Repeat([]byte("DMPLAN-STREAM-BODY-"), 1024)
+	chunkC := []byte("\n%%EOF\n")
+	fullStreamed := append(append(append([]byte{}, chunkA...), chunkB...), chunkC...)
+
+	beginRes, err := api.BeginMediaUpload(BeginMediaUploadRequest{
+		FileName:      "large-textbook.pdf",
+		MimeType:      "application/pdf",
+		ExpectedBytes: int64(len(fullStreamed)),
+	})
+	if err != nil || beginRes.UploadID == "" || beginRes.MimeType != "application/pdf" {
+		t.Fatalf("BeginMediaUpload unexpected: res=%+v err=%v", beginRes, err)
+	}
+	for _, part := range [][]byte{chunkA, chunkB, chunkC} {
+		if _, err := api.AppendMediaChunk(AppendMediaChunkRequest{
+			UploadID:    beginRes.UploadID,
+			ChunkBase64: base64.StdEncoding.EncodeToString(part),
+		}); err != nil {
+			t.Fatalf("AppendMediaChunk error: %v", err)
+		}
+	}
+	committed, err := api.CommitMediaUpload(beginRes.UploadID)
+	if err != nil || !strings.HasSuffix(committed.MediaID, ".pdf") {
+		t.Fatalf("CommitMediaUpload unexpected: res=%+v err=%v", committed, err)
+	}
+
+	metaRes, err := api.GetMediaMeta(committed.MediaID)
+	if err != nil || !metaRes.Found || metaRes.Size != int64(len(fullStreamed)) {
+		t.Fatalf("GetMediaMeta unexpected: res=%+v err=%v", metaRes, err)
+	}
+
+	var reassembled []byte
+	for off := int64(0); off < metaRes.Size; {
+		sliceRes, chunkErr := api.LoadMediaChunk(LoadMediaChunkRequest{
+			MediaID: committed.MediaID,
+			Offset:  off,
+			Length:  4096,
+		})
+		if chunkErr != nil || !sliceRes.Found {
+			t.Fatalf("LoadMediaChunk at %d failed: %+v err=%v", off, sliceRes, chunkErr)
+		}
+		decoded, decErr := base64.StdEncoding.DecodeString(sliceRes.ChunkBase64)
+		if decErr != nil || len(decoded) == 0 {
+			t.Fatalf("decode LoadMediaChunk failed: len=%d err=%v", len(decoded), decErr)
+		}
+		reassembled = append(reassembled, decoded...)
+		off += int64(len(decoded))
+	}
+	if !bytes.Equal(reassembled, fullStreamed) {
+		t.Fatalf("reassembled chunked PDF mismatch: got %d bytes, want %d", len(reassembled), len(fullStreamed))
+	}
+
+	// Reject > 500 MB ExpectedBytes upfront without creating temporary data
+	if _, overErr := api.BeginMediaUpload(BeginMediaUploadRequest{
+		FileName:      "oversized.pdf",
+		MimeType:      "application/pdf",
+		ExpectedBytes: 500*1024*1024 + 1,
+	}); overErr == nil {
+		t.Fatalf("expected BeginMediaUpload to reject > 500 MB payload")
+	}
+
+	// Verify > 16 MB PDF picked via ImportFile bypasses Base64 IPC string and populates MediaURI directly
+	largePdfPath := filepath.Join(notesDir, "scanned-os-17mb.pdf")
+	largePdfSize := int64(17 * 1024 * 1024)
+	lf, err := os.Create(largePdfPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := lf.Write([]byte("%PDF-1.7\n")); err != nil {
+		_ = lf.Close()
+		t.Fatal(err)
+	}
+	if err := lf.Truncate(largePdfSize); err != nil {
+		_ = lf.Close()
+		t.Fatal(err)
+	}
+	if err := lf.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	apiLargeImport, err := NewDMplanAPI(Config{
+		Store: st,
+		Dialog: mockDialog{
+			openFn: func(_ context.Context, _ mygo.OpenDialogOptions) ([]string, error) {
+				return []string{largePdfPath}, nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	largeImportRes, err := apiLargeImport.ImportFile(context.Background(), nil)
+	if err != nil || largeImportRes.Canceled || len(largeImportRes.Files) != 1 {
+		t.Fatalf("ImportFile(17MB .pdf) unexpected: res=%+v err=%v", largeImportRes, err)
+	}
+	gotLarge := largeImportRes.Files[0]
+	if gotLarge.DataBase64 != "" || !strings.HasPrefix(gotLarge.MediaURI, "dmplan-media://") || gotLarge.ByteSize != largePdfSize {
+		t.Fatalf("expected >16MB PDF to use direct MediaURI with empty DataBase64, got: MediaURI=%q ByteSize=%d DataBase64Len=%d", gotLarge.MediaURI, gotLarge.ByteSize, len(gotLarge.DataBase64))
 	}
 }
