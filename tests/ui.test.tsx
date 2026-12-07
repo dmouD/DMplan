@@ -4410,4 +4410,330 @@ describe('DMplan End-to-End UI Integration', () => {
         .getAttribute('data-current-page')
     ).toBe('3');
   });
+
+  it('synchronizes 3D Bookshelf category folders (e.g. 六级 / 考研) bidirectionally with Classic Bookshelf and supports 3-mode PDF multi-page reading with odd-even spread offset', async () => {
+    const flushEffects = async () =>
+      act(async () => {
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+    const validMinimalPdf = [
+      '%PDF-1.4',
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+      '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+      '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj',
+      'xref',
+      '0 4',
+      '0000000000 65535 f ',
+      '0000000009 00000 n ',
+      '0000000058 00000 n ',
+      '0000000115 00000 n ',
+      'trailer << /Size 4 /Root 1 0 R >>',
+      'startxref',
+      '184',
+      '%%EOF',
+    ].join('\n');
+
+    const cet6PdfSaved = await storeMediaBlob(
+      new Blob([validMinimalPdf], { type: 'application/pdf' }),
+      'cet6-2026-06-set1.pdf'
+    );
+
+    const nowIso = new Date().toISOString();
+    const seedDb = createEmptyDatabase();
+    seedDb.settings.enable3DBookshelf = true;
+    seedDb.readerFolders = [
+      { id: 'cat_basic', name: '基础', kind: 'category', createdAt: nowIso },
+      { id: 'cat_kaoyan', name: '考研', kind: 'category', createdAt: nowIso },
+      { id: 'cat_cet6', name: '六级', kind: 'category', createdAt: nowIso },
+      {
+        id: 'vol_os',
+        name: '操作系统',
+        kind: 'volume',
+        categoryId: 'cat_kaoyan',
+        createdAt: nowIso,
+      },
+    ];
+
+    const makePdfDoc = (
+      id: string,
+      title: string,
+      categoryId: string | null,
+      lastPdfPage = 1
+    ) => ({
+      id,
+      title,
+      deckId: '',
+      folderId: null,
+      categoryId,
+      format: 'pdf' as const,
+      sourceFileName: `${id}.pdf`,
+      sourceMediaUri: cet6PdfSaved.uri,
+      pageCount: 15,
+      lastPdfPage,
+      pdfOutlineVersion: 2,
+      preferredPdfMode: 'canvas' as const,
+      markdown: `# ${title}\n\n## 真题试卷\n\n<!-- dmplan-pdf-page: 1 -->\n\nPassage Two and Questions.`,
+      sections: [
+        {
+          id: `sec_${id}`,
+          heading: '真题试卷',
+          level: 2,
+          content: '<!-- dmplan-pdf-page: 1 -->\n\nPassage Two and Questions.',
+          completed: false,
+          highlights: [],
+        },
+      ],
+      lastSectionId: `sec_${id}`,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    seedDb.documents = [
+      // 3 standalone CET-6 PDFs placed in `六级` on 3D Bookshelf (`categoryId: 'cat_cet6'`, `folderId: null`)
+      makePdfDoc('doc_cet6_1', '2026年6月大学英语六级真题（第1套）', 'cat_cet6', 12),
+      makePdfDoc('doc_cet6_2', '2026年6月大学英语六级真题（第2套）', 'cat_cet6', 1),
+      makePdfDoc('doc_cet6_3', '2026年6月大学英语六级真题（第3套）', 'cat_cet6', 1),
+      // 1 multi-chapter volume (`操作系统`, 2 chapters) + 1 standalone PDF inside `考研` -> total 2 items in `考研`
+      {
+        id: 'doc_os_ch1',
+        title: '第1章 操作系统引论',
+        deckId: '',
+        folderId: 'vol_os',
+        categoryId: 'cat_kaoyan',
+        markdown: '# 第1章 操作系统引论\n\n## 1.1 并发与共享\n\n并发与共享是两大最基本特征。',
+        sections: [
+          {
+            id: 'sec_os_ch1',
+            heading: '1.1 并发与共享',
+            level: 2,
+            content: '并发与共享是两大最基本特征。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_os_ch1',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'doc_os_ch2',
+        title: '第2章 进程的描述与控制',
+        deckId: '',
+        folderId: 'vol_os',
+        categoryId: 'cat_kaoyan',
+        markdown: '# 第2章 进程的描述与控制\n\n## 2.1 PCB\n\n进程控制块。',
+        sections: [
+          {
+            id: 'sec_os_ch2',
+            heading: '2.1 PCB',
+            level: 2,
+            content: '进程控制块。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_os_ch2',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      makePdfDoc('doc_kaoyan_math', '2026考研数学一真题解析', 'cat_kaoyan', 1),
+      // 1 unfiled CET-6 PDF
+      makePdfDoc('doc_cet6_unfiled', '2025年12月大学英语六级真题（第1套）', null, 1),
+    ];
+    window.localStorage.setItem('dmplan_database_v1', JSON.stringify(seedDb));
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushEffects();
+
+    // 1. Enter Reading Studio -> starts on 3D Bookshelf showing `六级 (3)` and `考研 (2)`
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
+    });
+    await flushEffects();
+
+    expect(
+      container.querySelector('[data-testid="shelf-3d-category-cat_cet6"]')?.textContent
+    ).toContain('六级 (3)');
+    expect(
+      container.querySelector('[data-testid="shelf-3d-category-cat_kaoyan"]')?.textContent
+    ).toContain('考研 (2)');
+
+    // 2. Switch to Classic Bookshelf -> `六级` MUST show `3` (not `0`!), `考研` shows `2` (nested `操作系统` volume + standalone PDF), and `未归档书目` shows `(1)`
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="shelf-3d-switch-classic-btn"]')!
+        .click();
+    });
+    await flushEffects();
+
+    expect(
+      container.querySelector('[data-testid="reader-folder-count-cat_cet6"]')?.textContent
+    ).toBe('3');
+    expect(
+      container.querySelector('[data-testid="reader-folder-count-cat_kaoyan"]')?.textContent
+    ).toBe('2');
+    expect(
+      container.querySelector('[data-testid="reader-unfiled-dropzone"]')?.textContent
+    ).toContain('未归档书目 (1)');
+
+    // Expand `六级` and `考研` in Classic Bookshelf -> verify nested contents
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="reader-folder-toggle-cat_cet6"]')!
+        .click();
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="reader-folder-toggle-cat_kaoyan"]')!
+        .click();
+    });
+    const cet6Body = container.querySelector<HTMLElement>(
+      '[data-testid="reader-folder-body-cat_cet6"]'
+    )!;
+    expect(cet6Body.getAttribute('data-expanded')).toBe('true');
+    expect(cet6Body.textContent).toContain('2026年6月大学英语六级真题（第1套）');
+    expect(cet6Body.textContent).toContain('2026年6月大学英语六级真题（第2套）');
+    expect(cet6Body.textContent).toContain('2026年6月大学英语六级真题（第3套）');
+
+    const kaoyanBody = container.querySelector<HTMLElement>(
+      '[data-testid="reader-folder-body-cat_kaoyan"]'
+    )!;
+    expect(kaoyanBody.querySelector('[data-testid="reader-folder-vol_os"]')).toBeTruthy();
+    expect(
+      kaoyanBody.querySelector('[data-testid="reader-folder-count-vol_os"]')?.textContent
+    ).toBe('2');
+    expect(kaoyanBody.textContent).toContain('2026考研数学一真题解析');
+
+    // 3. Move the unfiled CET-6 PDF into `六级` inside Classic Bookshelf -> updates `六级` to `4` AND syncs back to 3D Bookshelf as 4 separate CET-6 books!
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="reader-move-doc-btn-doc_cet6_unfiled"]'
+        )!
+        .click();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="reader-move-target-doc_cet6_unfiled-cat_cet6"]'
+        )!
+        .click();
+    });
+    await flushEffects();
+
+    expect(
+      container.querySelector('[data-testid="reader-folder-count-cat_cet6"]')?.textContent
+    ).toBe('4');
+    expect(container.querySelector('[data-testid="reader-unfiled-dropzone"]')).toBeNull();
+
+    // Switch back to 3D Bookshelf -> verify `六级 (4)` as 4 separate standalone books, then switch back to Classic to test multi-page PDF reader
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="reader-toggle-3d-shelf-btn"]')!
+        .click();
+    });
+    await flushEffects();
+    expect(
+      container.querySelector('[data-testid="shelf-3d-category-cat_cet6"]')?.textContent
+    ).toContain('六级 (4)');
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="shelf-3d-switch-classic-btn"]')!
+        .click();
+    });
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (container.querySelector('[data-testid="pdf-jsdom-stage"]')) break;
+      await flushEffects();
+    }
+
+    // 4. Verify 3-mode PDF multi-page reading on `2026年6月大学英语六级真题（第1套）` starting at Page 12/15
+    const pdfReader = container.querySelector<HTMLElement>(
+      '[data-testid="pdf-canvas-reader"]'
+    )!;
+    expect(pdfReader.getAttribute('data-current-page')).toBe('12');
+    expect(pdfReader.getAttribute('data-page-layout')).toBe('single');
+
+    // Switch to Two-Page Side-by-Side Spread (`双页`) -> default 1-2 pairing shows pages `11,12`
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="pdf-layout-double"]')!.click();
+    });
+    expect(pdfReader.getAttribute('data-page-layout')).toBe('double');
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="pdf-double-spread"]')
+        ?.getAttribute('data-spread-pages')
+    ).toBe('11,12');
+
+    // Click `奇偶错位` (`pdf-spread-offset-btn`) -> shifts immediately to `12,13` so Passage Two (p.12) & Questions (p.13) sit side-by-side!
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="pdf-spread-offset-btn"]')!
+        .click();
+    });
+    expect(pdfReader.getAttribute('data-spread-cover-solo')).toBe('true');
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="pdf-double-spread"]')
+        ?.getAttribute('data-spread-pages')
+    ).toBe('12,13');
+    expect(
+      container
+        .querySelector('[data-testid="pdf-jsdom-stage"]')
+        ?.getAttribute('data-pdf-page')
+    ).toBe('12');
+    expect(
+      container
+        .querySelector('[data-testid="pdf-jsdom-stage-right"]')
+        ?.getAttribute('data-pdf-page')
+    ).toBe('13');
+
+    // Next page in 2-page spread mode advances by +2 pages to `14,15`
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="pdf-next-page-btn"]')!.click();
+    });
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="pdf-double-spread"]')
+        ?.getAttribute('data-spread-pages')
+    ).toBe('14,15');
+
+    // Switch to Continuous Vertical Scroll (`连滚`) -> renders all 15 continuous page slots
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="pdf-layout-scroll"]')!.click();
+    });
+    expect(pdfReader.getAttribute('data-page-layout')).toBe('scroll');
+    expect(container.querySelector('[data-testid="pdf-scroll-list"]')).toBeTruthy();
+    expect(container.querySelector('[data-pdf-scroll-slot="1"]')).toBeTruthy();
+    expect(container.querySelector('[data-pdf-scroll-slot="15"]')).toBeTruthy();
+
+    // Enter Frosted-Glass Focus Mode -> preserves layout and allows switching back to 2-page spread inside Focus Mode
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="pdf-enter-focus-btn"]')!.click();
+    });
+    expect(document.body.querySelector('[data-testid="pdf-focus-scroll-list"]')).toBeTruthy();
+
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="pdf-focus-layout-double"]')!
+        .click();
+    });
+    expect(
+      document.body
+        .querySelector<HTMLElement>('[data-testid="pdf-focus-double-spread"]')
+        ?.getAttribute('data-spread-pages')
+    ).toBe('14,15');
+
+    // Verify per-book multi-page preference persisted to database (flush 180ms debounced save)
+    await act(async () => {
+      window.dispatchEvent(new Event('beforeunload'));
+    });
+    const persisted = JSON.parse(window.localStorage.getItem('dmplan_database_v1') || '{}');
+    const savedCet6Doc = persisted.documents?.find(
+      (d: { id: string }) => d.id === 'doc_cet6_1'
+    );
+    expect(savedCet6Doc?.pdfPageLayout).toBe('double');
+    expect(savedCet6Doc?.pdfSpreadCoverSolo).toBe(true);
+  });
 });

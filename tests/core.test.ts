@@ -53,6 +53,7 @@ import {
   loadMediaBytes,
   storeMediaBlob,
 } from '../src/core/mediaStorage';
+import { computePdfSpreadPages } from '../src/components/PdfCanvasReader';
 import {
   PDF_RANGE_CHUNK_BYTES,
   readDesktopPdfRange,
@@ -1892,5 +1893,27 @@ deck: 操作系统 / 第2章 进程与线程
     const pySummary = buildCleanDocumentSummaryPreview(migratedPy);
     expect(pySummary).toContain('本书讲的是利用 Python 进行数据控制');
     expect(pySummary).not.toContain('powered by Wes McKinney');
+  });
+
+  it('computes 2-page PDF spreads accurately across default 1-2 pairing and cover-solo odd-even offset (e.g. CET-6 Page 12 + Page 13 side-by-side)', () => {
+    // Default 1-2 pairing (`coverSolo = false`): [1,2], [3,4], ..., [11,12], [13,14], [15]
+    expect(computePdfSpreadPages(1, 15, false)).toEqual([1, 2]);
+    expect(computePdfSpreadPages(2, 15, false)).toEqual([1, 2]);
+    expect(computePdfSpreadPages(11, 15, false)).toEqual([11, 12]);
+    expect(computePdfSpreadPages(12, 15, false)).toEqual([11, 12]);
+    expect(computePdfSpreadPages(15, 15, false)).toEqual([15]);
+
+    // Odd-even offset / cover-solo (`coverSolo = true`): [1], [2,3], ..., [12,13], [14,15]
+    // Lets exam Page 12 (`Passage Two`) and Page 13 (questions) display side-by-side in one click!
+    expect(computePdfSpreadPages(1, 15, true)).toEqual([1]);
+    expect(computePdfSpreadPages(2, 15, true)).toEqual([2, 3]);
+    expect(computePdfSpreadPages(3, 15, true)).toEqual([2, 3]);
+    expect(computePdfSpreadPages(12, 15, true)).toEqual([12, 13]);
+    expect(computePdfSpreadPages(13, 15, true)).toEqual([12, 13]);
+    expect(computePdfSpreadPages(15, 15, true)).toEqual([14, 15]);
+
+    // Single-page PDF boundary
+    expect(computePdfSpreadPages(1, 1, false)).toEqual([1]);
+    expect(computePdfSpreadPages(1, 1, true)).toEqual([1]);
   });
 });

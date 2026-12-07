@@ -101,6 +101,7 @@ export interface ReadingSection {
 }
 
 export type BookFormat = 'md' | 'mdx' | 'pdf' | 'epub';
+export type PdfPageLayout = 'single' | 'double' | 'scroll';
 
 export type SpineThemeKey =
   | 'emerald'
@@ -140,6 +141,8 @@ export interface ReadingDocument {
   pageCount?: number;
   lastPdfPage?: number;
   preferredPdfMode?: 'canvas' | 'reflow';
+  pdfPageLayout?: PdfPageLayout;
+  pdfSpreadCoverSolo?: boolean;
   pdfOutlineVersion?: number;
   markdown: string;
   sections: ReadingSection[];
