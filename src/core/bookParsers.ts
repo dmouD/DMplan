@@ -16,6 +16,25 @@ import {
   openPdfSessionFromBlob,
   openPdfSessionFromMediaUri,
 } from './pdfRangeLoader';
+import {
+  buildCleanDocumentSummaryPreview,
+  decodePdfPossibleMojibake,
+  extractPdfPageMarker,
+  getPdfDocumentInitDefaults,
+  isGarbledPdfTextFragment,
+  sanitizeLegacyPdfDocument,
+  sanitizePdfExtractedText,
+} from './pdfTextSanitizer';
+
+export {
+  buildCleanDocumentSummaryPreview,
+  decodePdfPossibleMojibake,
+  extractPdfPageMarker,
+  getPdfDocumentInitDefaults,
+  isGarbledPdfTextFragment,
+  sanitizeLegacyPdfDocument,
+  sanitizePdfExtractedText,
+};
 
 export interface SpineThemePalette {
   key: SpineThemeKey;
@@ -224,13 +243,6 @@ export function resolveBookSpineTheme(
   }
   const label = item.title || item.name || '';
   return BOOK_SPINE_THEMES[pickDeterministicSpineKey(`${item.id}::${label}`)];
-}
-
-export function extractPdfPageMarker(sectionContent: string): number | null {
-  const m = sectionContent.match(/<!--\s*dmplan-pdf-page:\s*(\d+)\s*-->/i);
-  if (!m) return null;
-  const page = parseInt(m[1], 10);
-  return Number.isFinite(page) && page >= 1 ? page : null;
 }
 
 export interface NormalizedBookSource {
@@ -1070,7 +1082,7 @@ function reconstructPdfPageMarkdown(
   }
   if (buf.trim()) paragraphs.push(buf.trim());
 
-  return paragraphs.join('\n\n');
+  return sanitizePdfExtractedText(paragraphs.join('\n\n'));
 }
 
 async function renderPdfFirstPageCover(
@@ -1138,12 +1150,19 @@ async function extractNormalizedBookFromPdfDoc(
   try {
     const meta = await pdfDoc.getMetadata();
     const info = (meta?.info || {}) as Record<string, unknown>;
-    const rawTitle = typeof info.Title === 'string' ? info.Title.trim() : '';
-    const rawAuthor = typeof info.Author === 'string' ? info.Author.trim() : '';
-    if (rawTitle && rawTitle.length >= 2 && !/^untitled$/i.test(rawTitle)) {
+    const rawTitle =
+      typeof info.Title === 'string' ? decodePdfPossibleMojibake(info.Title) : '';
+    const rawAuthor =
+      typeof info.Author === 'string' ? decodePdfPossibleMojibake(info.Author) : '';
+    if (
+      rawTitle &&
+      rawTitle.length >= 2 &&
+      !/^untitled$/i.test(rawTitle) &&
+      !isGarbledPdfTextFragment(rawTitle)
+    ) {
       bookTitle = rawTitle;
     }
-    if (rawAuthor) {
+    if (rawAuthor && !isGarbledPdfTextFragment(rawAuthor)) {
       bookAuthor = rawAuthor;
     }
   } catch {
@@ -1165,8 +1184,10 @@ async function extractNormalizedBookFromPdfDoc(
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       const collectOutline = async (nodes: any[], depth: number) => {
         for (const node of nodes) {
-          const title = String(node?.title || '').replace(/\s+/g, ' ').trim();
-          if (title) {
+          const title = decodePdfPossibleMojibake(String(node?.title || ''))
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (title && !isGarbledPdfTextFragment(title)) {
             try {
               let dest = node.dest;
               if (typeof dest === 'string') {
@@ -1367,8 +1388,8 @@ export async function parsePdfBytesToBook(
   try {
     const pdfjs = await getPdfJsModule();
     loadingTask = pdfjs.getDocument({
+      ...getPdfDocumentInitDefaults(),
       data: options?.allowDetachBuffer ? pdfBytes : pdfBytes.slice(),
-      useSystemFonts: true,
     });
     const pdfDoc = await loadingTask.promise;
     return await extractNormalizedBookFromPdfDoc(

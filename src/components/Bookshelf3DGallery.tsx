@@ -25,6 +25,7 @@ import {
 import {
   BOOK_FORMAT_META,
   BOOK_SPINE_THEMES,
+  buildCleanDocumentSummaryPreview,
   inferBookFormat,
   resolveBookSpineTheme,
   SPINE_THEME_KEYS,
@@ -887,7 +888,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
             suppressClickTimerRef.current = window.setTimeout(() => {
               suppressClickTimerRef.current = null;
               suppressClickAfterDragRef.current = false;
-            }, 80);
+            }, 0);
           }
         };
 
@@ -916,7 +917,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
             suppressClickTimerRef.current = window.setTimeout(() => {
               suppressClickTimerRef.current = null;
               suppressClickAfterDragRef.current = false;
-            }, 80);
+            }, 0);
           }
         };
         window.addEventListener('mousemove', onMouseMove);
@@ -1385,10 +1386,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
           data-testid={`shelf-toc-direct-read-${ch.id}`}
           onClick={(e) => {
             e.stopPropagation();
-            onSelectAndOpenBook(
-              ch.id,
-              ch.lastSectionId || ch.sections[0]?.id
-            );
+            onSelectAndOpenBook(ch.id);
           }}
           title="跳过章节概览，直接进入本章双栏精读"
           className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-lg border border-transparent px-2 py-1 text-[11px] font-semibold text-brand-ink opacity-75 transition-all group-hover/ch:border-primary/25 group-hover/ch:bg-card group-hover/ch:opacity-100 hover:bg-primary hover:text-primary-foreground"
@@ -1986,11 +1984,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                     data-no-shelf-drag="true"
                     data-testid="shelf-3d-quick-read-btn"
                     onClick={() =>
-                      onSelectAndOpenBook(
-                        activeVolume.lastActiveDoc!.id,
-                        activeVolume.lastActiveDoc!.lastSectionId ||
-                          activeVolume.lastActiveDoc!.sections[0]?.id
-                      )
+                      onSelectAndOpenBook(activeVolume.lastActiveDoc!.id)
                     }
                   >
                     <BookOpen className="size-3.5" />
@@ -2560,13 +2554,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                     <Button
                       type="button"
                       data-testid="shelf-3d-enter-reader-btn"
-                      onClick={() =>
-                        onSelectAndOpenBook(
-                          activeChapterDoc.id,
-                          activeChapterDoc.lastSectionId ||
-                            activeChapterDoc.sections[0]?.id
-                        )
-                      }
+                      onClick={() => onSelectAndOpenBook(activeChapterDoc.id)}
                       className="flex-1"
                     >
                       <BookOpen className="size-4" />
@@ -2617,15 +2605,7 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                       </span>
                     </div>
                     <p className="line-clamp-3 text-muted-foreground">
-                      {activeChapterDoc.docNote?.trim()
-                        ? activeChapterDoc.docNote.trim()
-                        : activeChapterDoc.sections[0]?.content
-                            .replace(/<!--[\s\S]*?-->/g, '')
-                            .replace(/[#>*`[\]()!-]/g, ' ')
-                            .replace(/\s+/g, ' ')
-                            .trim()
-                            .slice(0, 140) ||
-                          '点击左侧「继续沉浸精读」，即可边读长文边在右侧吸顶笔记栏记录公式推导与读书心得。'}
+                      {buildCleanDocumentSummaryPreview(activeChapterDoc)}
                     </p>
                   </div>
                 </div>

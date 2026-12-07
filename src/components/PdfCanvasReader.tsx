@@ -29,7 +29,7 @@ interface PdfCanvasReaderProps {
   title: string;
   sourceMediaUri: string;
   initialPage?: number;
-  targetPage?: number | null;
+  jumpRequest?: { docId: string; page: number; seq: number } | null;
   fallbackPageCount?: number;
   noteValue?: string;
   noteTitleHint?: string;
@@ -48,7 +48,7 @@ export const PdfCanvasReader: React.FC<PdfCanvasReaderProps> = ({
   title,
   sourceMediaUri,
   initialPage = 1,
-  targetPage,
+  jumpRequest = null,
   fallbackPageCount = 1,
   noteValue = '',
   noteTitleHint = '本章随手记',
@@ -130,21 +130,36 @@ export const PdfCanvasReader: React.FC<PdfCanvasReaderProps> = ({
     [numPages, onPageChange]
   );
 
-  // Sync external TOC chapter page jumps
+  const lastHandledJumpSeqRef = useRef<number>(0);
+  // Sync explicit user TOC chapter page jumps only when a new jumpRequest arrives
   useEffect(() => {
-    if (targetPage && Number.isFinite(targetPage) && targetPage >= 1) {
-      const clamped = Math.max(1, Math.min(numPages, targetPage));
+    if (
+      jumpRequest &&
+      jumpRequest.docId === docId &&
+      jumpRequest.seq !== lastHandledJumpSeqRef.current &&
+      Number.isFinite(jumpRequest.page) &&
+      jumpRequest.page >= 1
+    ) {
+      lastHandledJumpSeqRef.current = jumpRequest.seq;
+      const clamped = Math.max(1, Math.min(Math.max(numPages, jumpRequest.page), jumpRequest.page));
+      currentPageRef.current = clamped;
       setCurrentPage(clamped);
       setPageInput(String(clamped));
+      onPageChange?.(clamped);
     }
-  }, [targetPage, numPages]);
+  }, [jumpRequest, docId, numPages, onPageChange]);
 
-  // Reset initial page when switching documents
+  // Reset initial page ONLY when switching to a different document ID!
+  const prevDocIdRef = useRef<string>(docId);
   useEffect(() => {
-    const start = Math.max(1, initialPage || 1);
-    setCurrentPage(start);
-    setPageInput(String(start));
-    setSelectedQuote('');
+    if (prevDocIdRef.current !== docId) {
+      prevDocIdRef.current = docId;
+      const start = Math.max(1, initialPage || 1);
+      currentPageRef.current = start;
+      setCurrentPage(start);
+      setPageInput(String(start));
+      setSelectedQuote('');
+    }
   }, [docId, initialPage]);
 
   // Switch default zoom gracefully when entering/leaving Focus Mode
@@ -548,7 +563,7 @@ export const PdfCanvasReader: React.FC<PdfCanvasReaderProps> = ({
           suppressBackdropTimerRef.current = window.setTimeout(() => {
             suppressBackdropTimerRef.current = null;
             suppressBackdropClickRef.current = false;
-          }, 80);
+          }, 0);
         }
       };
 

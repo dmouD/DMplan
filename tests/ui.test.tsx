@@ -4184,4 +4184,230 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(pdfReader.getAttribute('data-focus-mode')).toBe('false');
     expect(document.body.querySelector('[data-testid="pdf-focus-mode-overlay"]')).toBeNull();
   });
+
+  it('never jumps to another book when swiping PDF pages after importing a different book, and cleans garbled PDF previews on 3D Bookshelf', async () => {
+    const flushEffects = async () =>
+      act(async () => {
+        await new Promise((r) => setTimeout(r, 40));
+      });
+
+    // Build a valid minimal 1-page PDF so PDF.js opens cleanly in jsdom without warnings
+    const validMinimalPdf = [
+      '%PDF-1.4',
+      '1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj',
+      '2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj',
+      '3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj',
+      'xref',
+      '0 4',
+      '0000000000 65535 f ',
+      '0000000009 00000 n ',
+      '0000000058 00000 n ',
+      '0000000115 00000 n ',
+      'trailer << /Size 4 /Root 1 0 R >>',
+      'startxref',
+      '184',
+      '%%EOF',
+    ].join('\n');
+
+    const nlpPdfSaved = await storeMediaBlob(
+      new Blob([validMinimalPdf], { type: 'application/pdf' }),
+      'deep-learning-nlp.pdf'
+    );
+
+    const nowIso = new Date().toISOString();
+    const seedDb = createEmptyDatabase();
+    seedDb.settings.enable3DBookshelf = true;
+    seedDb.documents = [
+      {
+        id: 'doc_nlp_pdf',
+        title: '深度学习进阶：自然语言处理 (斋藤康毅)',
+        deckId: '',
+        folderId: null,
+        format: 'pdf',
+        sourceFileName: 'deep-learning-nlp.pdf',
+        sourceMediaUri: nlpPdfSaved.uri,
+        pageCount: 12,
+        lastPdfPage: 1,
+        preferredPdfMode: 'canvas',
+        markdown:
+          '# 深度学习进阶：自然语言处理 (斋藤康毅)\n\n## 前言与导读 (第 1–3 页)\n\n<!-- dmplan-pdf-page: 1 -->\n\n**[第 3 页]**\n\nහංෲ\u115f\u0dca\u0d9en',
+        sections: [
+          {
+            id: 'sec_nlp_front',
+            heading: '前言与导读 (第 1–3 页)',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 1 -->\n\n**[第 3 页]**\n\nහංෲ\u115f\u0dca\u0d9en',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_nlp_copy',
+            heading: '版权声明',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 4 -->\n\n> 本节位于第 4–5 页。',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_nlp_ch1',
+            heading: '第1章 神经网络的复习',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 8 -->\n\n> 本节位于第 8–12 页。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_nlp_front',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+    window.localStorage.setItem('dmplan_database_v1', JSON.stringify(seedDb));
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushEffects();
+
+    // 1. Navigate to 3D Bookshelf and import a SECOND book ("C++ Primer Plus 第6版"), which sets App's readerDocId to C++ Primer Plus!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
+    });
+    await flushEffects();
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-import-btn"]')!.click();
+    });
+    await flushEffects();
+
+    const fileInput = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="book-import-file-input"]'
+    )!;
+    const cppFile = new File(
+      ['# C++ Primer Plus 第6版\n\n## 第1章 预备知识\n\nC++ 编译与链接流程详解。'],
+      'cpp-primer-plus.md',
+      { type: 'text/markdown' }
+    );
+    await act(async () => {
+      Object.defineProperty(fileInput, 'files', {
+        value: [cppFile],
+        configurable: true,
+      });
+      fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    for (let i = 0; i < 15; i++) {
+      if (
+        document.body.querySelector('[data-testid="book-import-queue"]') &&
+        !document.body.querySelector<HTMLButtonElement>('[data-testid="book-import-confirm-btn"]')
+          ?.disabled
+      ) {
+        break;
+      }
+      await flushEffects();
+    }
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="book-import-confirm-btn"]')!
+        .click();
+    });
+    await flushEffects();
+
+    // 2. On the 3D Bookshelf, focus `深度学习进阶：自然语言处理 (斋藤康毅)` and open its Level 3 Chapter Detail spread
+    const nlpSpine = container.querySelector<HTMLButtonElement>(
+      '[data-testid="shelf-3d-spine-doc_nlp_pdf"]'
+    );
+    if (nlpSpine) {
+      await act(async () => {
+        nlpSpine.click();
+      });
+    }
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-open-spread-btn"]')!.click();
+    });
+
+    const openSpread = container.querySelector<HTMLElement>('[data-testid="shelf-3d-open-spread"]')!;
+    expect(openSpread).toBeTruthy();
+    expect(openSpread.textContent).toContain('深度学习进阶：自然语言处理');
+    // Legacy garbled text `හංෲ` must NEVER appear in the Chapter Detail preview!
+    expect(openSpread.textContent).not.toContain('හංෲ');
+    expect(openSpread.textContent).toContain('版权声明');
+
+    // 3. Enter Reading Studio for `深度学习进阶：自然语言处理` and swipe left twice (Page 1 -> Page 2 -> Page 3)
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-enter-reader-btn"]')!.click();
+    });
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (container.querySelector('[data-testid="pdf-jsdom-stage"]')) break;
+      await flushEffects();
+    }
+
+    const pdfReader = container.querySelector<HTMLElement>('[data-testid="pdf-canvas-reader"]')!;
+    expect(pdfReader).toBeTruthy();
+    expect(pdfReader.getAttribute('data-current-page')).toBe('1');
+    expect(container.textContent).toContain('深度学习进阶：自然语言处理');
+
+    const pdfStage = container.querySelector<HTMLElement>('[data-testid="pdf-normal-stage"]')!;
+    // First page swipe: Page 1 -> Page 2 (previously triggered setSelectedDocId(initialDocId) jumping to C++ Primer Plus!)
+    await act(async () => {
+      pdfStage.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 450, clientY: 240 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 310, clientY: 242 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 310, clientY: 242 })
+      );
+    });
+    await flushEffects();
+
+    // Must STILL be on `深度学习进阶：自然语言处理` Page 2, NOT jumped to `C++ Primer Plus 第6版`!
+    const pdfReaderAfterSwipe1 = container.querySelector<HTMLElement>(
+      '[data-testid="pdf-canvas-reader"]'
+    )!;
+    expect(pdfReaderAfterSwipe1).toBeTruthy();
+    expect(pdfReaderAfterSwipe1.getAttribute('data-current-page')).toBe('2');
+    expect(container.querySelector('h2')?.textContent).toContain('深度学习进阶：自然语言处理');
+    expect(container.querySelector('h2')?.textContent).not.toContain('C++ Primer Plus');
+
+    // Second page swipe: Page 2 -> Page 3
+    const pdfStage2 = container.querySelector<HTMLElement>('[data-testid="pdf-normal-stage"]')!;
+    await act(async () => {
+      pdfStage2.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 450, clientY: 240 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 310, clientY: 242 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 310, clientY: 242 })
+      );
+    });
+    await flushEffects();
+
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="pdf-canvas-reader"]')!
+        .getAttribute('data-current-page')
+    ).toBe('3');
+    expect(container.querySelector('h2')?.textContent).toContain('深度学习进阶：自然语言处理');
+
+    // 4. Return to 3D Bookshelf and click "继续沉浸精读与随书笔记" -> resumes directly at Page 3!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="reader-back-to-3d-shelf-btn"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-open-spread-btn"]')!.click();
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="shelf-3d-enter-reader-btn"]')!.click();
+    });
+    await flushEffects();
+
+    expect(
+      container
+        .querySelector<HTMLElement>('[data-testid="pdf-canvas-reader"]')!
+        .getAttribute('data-current-page')
+    ).toBe('3');
+  });
 });

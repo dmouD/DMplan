@@ -1347,6 +1347,7 @@ export const App: React.FC = () => {
             <ReaderStudio
               db={db}
               initialDocId={readerDocId}
+              onSelectDoc={setReaderDocId}
               onToggleSectionDone={(docId, secId) =>
                 setDb((prev) =>
                   prev

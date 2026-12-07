@@ -10,6 +10,7 @@ import {
   UpdateState,
 } from '../types/models';
 import { createEmptyDatabase } from './seedData';
+import { sanitizeLegacyPdfDocument } from './pdfTextSanitizer';
 
 const WEB_STORAGE_KEY = 'dmplan_database_v1';
 export const DEFAULT_APP_VERSION = '1.0.7';
@@ -291,7 +292,7 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
         : null;
     const migratedVolumeId =
       rawFolderId && validVolumeIds.has(rawFolderId) ? rawFolderId : null;
-    return {
+    return sanitizeLegacyPdfDocument({
       ...doc,
       deckId: doc.deckId && survivingDeckIds.has(doc.deckId) ? doc.deckId : '',
       folderId: migratedVolumeId,
@@ -302,7 +303,7 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
             highlights: Array.isArray(sec.highlights) ? sec.highlights : [],
           }))
         : [],
-    };
+    });
   });
 
   return {

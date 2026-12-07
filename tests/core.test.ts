@@ -31,10 +31,14 @@ import {
   unwrapExistingHighlights,
 } from '../src/core/domHighlighter';
 import {
+  buildCleanDocumentSummaryPreview,
+  decodePdfPossibleMojibake,
   extractPdfPageMarker,
+  isGarbledPdfTextFragment,
   normalizeMdxToMarkdown,
   parseEpubBytesToBook,
   parsePdfBytesToBook,
+  sanitizePdfExtractedText,
 } from '../src/core/bookParsers';
 import {
   MAX_PDF_MEDIA_BYTES,
@@ -1489,5 +1493,84 @@ deck: 操作系统 / 第2章 进程与线程
     expect(slice2?.length).toBe(4096);
     expect(slice2?.[0]).toBe(rawFile[8192]);
     expect(ipcChunkReads).toBe(1);
+  });
+
+  it('sanitizes unmapped CID subset font garbage (e.g. "第 3 页 හංෲ...n"), recovers Latin-1 CJK mojibake, and cleans legacy PDF books on database load', () => {
+    // 1. Detects unmapped Identity-H CID subset glyph garbage while preserving real Chinese + English + Greek math
+    expect(isGarbledPdfTextFragment('හංෲ\u115f\u0dca\u0d9en')).toBe(true);
+    expect(isGarbledPdfTextFragment('**[第 3 页]**\n\nහංෲ\u115f\u0dca\u0d9en')).toBe(true);
+    expect(
+      isGarbledPdfTextFragment('交叉熵损失 L = -∑ t_k log y_k，其中 θ ∈ ℝ^d 为词向量参数。')
+    ).toBe(false);
+
+    // 2. Strips both garbled paragraphs and orphan `**[第 N 页]**` headers while retaining `<!-- dmplan-pdf-page: N -->`
+    const cleaned = sanitizePdfExtractedText(
+      '<!-- dmplan-pdf-page: 1 -->\n\n**[第 3 页]**\n\nහංෲ\u115f\u0dca\u0d9en'
+    );
+    expect(cleaned).toBe('<!-- dmplan-pdf-page: 1 -->');
+    expect(cleaned).not.toContain('第 3 页');
+    expect(cleaned).not.toContain('හංෲ');
+
+    // 3. Recovers UTF-8 CJK bookmark titles stuffed byte-for-byte into Latin-1 strings
+    const utf8Bytes = new TextEncoder().encode('第1章 神经网络的复习');
+    const latin1Stuffed = Array.from(utf8Bytes, (b) => String.fromCharCode(b)).join('');
+    expect(decodePdfPossibleMojibake(latin1Stuffed)).toBe('第1章 神经网络的复习');
+
+    // 4. Automatically cleans already-imported legacy PDF books during `migrateDatabaseIfNeeded`
+    const nowIso = '2026-12-07T10:00:00Z';
+    const rawDb = createEmptyDatabase();
+    rawDb.documents = [
+      {
+        id: 'doc_nlp_legacy',
+        title: '深度学习进阶：自然语言处理 (斋藤康毅)',
+        deckId: '',
+        format: 'pdf',
+        sourceFileName: 'deep-learning-nlp.pdf',
+        pageCount: 320,
+        markdown:
+          '# 深度学习进阶：自然语言处理 (斋藤康毅)\n\n## 前言与导读 (第 1–3 页)\n\n<!-- dmplan-pdf-page: 1 -->\n\n**[第 3 页]**\n\nහංෲ\u115f\u0dca\u0d9en',
+        sections: [
+          {
+            id: 'sec_front',
+            heading: '前言与导读 (第 1–3 页)',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 1 -->\n\n**[第 3 页]**\n\nහංෲ\u115f\u0dca\u0d9en',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_copyright',
+            heading: '版权声明',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 4 -->\n\n> 本节位于第 4–5 页，请在上方「原版页面画布」视图中直接翻阅高清原页。',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_ch1',
+            heading: latin1Stuffed,
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 12 -->\n\n> 本节位于第 12–45 页，请在上方「原版页面画布」视图中直接翻阅高清原页。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_front',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    const migrated = migrateDatabaseIfNeeded(rawDb);
+    const cleanedDoc = migrated.documents[0];
+    expect(cleanedDoc.sections[0].content).not.toContain('හංෲ');
+    expect(cleanedDoc.markdown).not.toContain('හංෲ');
+    expect(extractPdfPageMarker(cleanedDoc.sections[0].content)).toBe(1);
+    expect(cleanedDoc.sections[2].heading).toBe('第1章 神经网络的复习');
+
+    const preview = buildCleanDocumentSummaryPreview(cleanedDoc);
+    expect(preview).not.toContain('හංෲ');
+    expect(preview).toContain('版权声明');
+    expect(preview).toContain('第1章 神经网络的复习');
   });
 });

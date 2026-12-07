@@ -90,6 +90,7 @@ import { cn } from '@/lib/utils';
 interface ReaderStudioProps {
   db: DMplanDatabase;
   initialDocId?: string | null;
+  onSelectDoc?: (docId: string) => void;
   onToggleSectionDone: (docId: string, sectionId: string) => void;
   onAddHighlightCard: (params: {
     docId: string;
@@ -193,6 +194,7 @@ function resolveRootDeckName(db: DMplanDatabase, deckId: string): string | null 
 export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   db,
   initialDocId,
+  onSelectDoc,
   onToggleSectionDone,
   onAddHighlightCard,
   onUpdateHighlight,
@@ -325,16 +327,69 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     }
     if (plan.documents[0]) {
       setSelectedDocId(plan.documents[0].id);
+      onSelectDoc?.(plan.documents[0].id);
       setSelectedSectionId(plan.documents[0].sections[0]?.id || '');
     }
   };
 
-  // Sync selectedDocId if initialDocId prop changes from external navigation
+  // Sync selectedDocId ONLY when external `initialDocId` prop genuinely changes to a different document
+  // (NEVER re-apply a stale `initialDocId` when `allDocuments` mutates during PDF page turns, notes, or highlights!)
+  const lastAppliedInitialDocIdRef = useRef<string | null | undefined>(initialDocId);
   useEffect(() => {
+    if (initialDocId === lastAppliedInitialDocIdRef.current) {
+      return;
+    }
+    lastAppliedInitialDocIdRef.current = initialDocId;
     if (initialDocId && allDocuments.some((d) => d.id === initialDocId)) {
       setSelectedDocId(initialDocId);
     }
   }, [initialDocId, allDocuments]);
+
+  const pdfJumpSeqRef = useRef<number>(0);
+  const [pdfJumpRequest, setPdfJumpRequest] = useState<{
+    docId: string;
+    page: number;
+    seq: number;
+  } | null>(null);
+
+  const selectDocumentInternal = (docId: string, explicitSectionId?: string) => {
+    const target = allDocuments.find((d) => d.id === docId);
+    setSelectedDocId(docId);
+    onSelectDoc?.(docId);
+    if (explicitSectionId) {
+      setSelectedSectionId(explicitSectionId);
+      const targetSec = target?.sections.find((s) => s.id === explicitSectionId);
+      if (target && inferBookFormat(target) === 'pdf' && targetSec) {
+        const markerPage = extractPdfPageMarker(targetSec.content);
+        if (markerPage) {
+          setPdfJumpRequest({
+            docId,
+            page: markerPage,
+            seq: ++pdfJumpSeqRef.current,
+          });
+        }
+      }
+    } else if (target) {
+      setSelectedSectionId(target.lastSectionId || target.sections[0]?.id || '');
+    }
+  };
+
+  const selectSectionWithOptionalPdfJump = (doc: ReadingDocument, secId: string) => {
+    setViewWholeDoc(false);
+    setSelectedSectionId(secId);
+    updateDocMetaInternal(doc.id, { lastSectionId: secId });
+    if (inferBookFormat(doc) === 'pdf') {
+      const sec = doc.sections.find((s) => s.id === secId);
+      const markerPage = sec ? extractPdfPageMarker(sec.content) : null;
+      if (markerPage) {
+        setPdfJumpRequest({
+          docId: doc.id,
+          page: markerPage,
+          seq: ++pdfJumpSeqRef.current,
+        });
+      }
+    }
+  };
 
   // Local fallback state when mounted standalone in tests without folder persistence callbacks
   const [localFolders, setLocalFolders] = useState<ReaderFolder[]>(
@@ -817,13 +872,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           selectedDocId={selectedDocId}
           getDocFolderId={getDocFolderId}
           onSelectAndOpenBook={(docId, secId) => {
-            const target = allDocuments.find((d) => d.id === docId);
-            setSelectedDocId(docId);
-            if (secId) {
-              setSelectedSectionId(secId);
-            } else if (target) {
-              setSelectedSectionId(target.lastSectionId || target.sections[0]?.id || '');
-            }
+            selectDocumentInternal(docId, secId);
             setShelfHallOpen(false);
           }}
           onOpenBookImportModal={openBookImportModal}
@@ -1189,8 +1238,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
               isActiveDoc && listBtnActiveClass
             )}
             onClick={() => {
-              setSelectedDocId(doc.id);
-              setSelectedSectionId(doc.lastSectionId || doc.sections[0]?.id || '');
+              selectDocumentInternal(doc.id);
             }}
             title={`${doc.title} (${fmtMeta.label} · 已读 ${docDone}/${docTotal} 节)`}
           >
@@ -1334,10 +1382,6 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   const pdfViewMode: 'canvas' | 'reflow' = isPdfWithMedia
     ? activeDoc.preferredPdfMode || 'canvas'
     : 'reflow';
-  const targetPdfPage =
-    isPdfWithMedia && activeSection
-      ? extractPdfPageMarker(activeSection.content)
-      : null;
 
   return (
     <div className="mx-auto flex w-full max-w-[1560px] flex-col gap-5">
@@ -1979,8 +2023,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                     aria-current={isCurrent ? 'true' : undefined}
                     className={cn(listBtnClass, isCurrent && listBtnActiveClass)}
                     onClick={() => {
-                      setViewWholeDoc(false);
-                      setSelectedSectionId(sec.id);
+                      selectSectionWithOptionalPdfJump(activeDoc, sec.id);
                       setBookshelfDrawerOpen(false);
                     }}
                   >
@@ -2062,7 +2105,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
               title={activeDoc.title}
               sourceMediaUri={activeDoc.sourceMediaUri}
               initialPage={activeDoc.lastPdfPage || 1}
-              targetPage={targetPdfPage}
+              jumpRequest={pdfJumpRequest}
               fallbackPageCount={activeDoc.pageCount || 1}
               noteValue={
                 noteScope === 'section' && activeSection
@@ -2081,9 +2124,25 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                   handleChangeDocNote(nextText);
                 }
               }}
-              onPageChange={(page) =>
-                updateDocMetaInternal(activeDoc.id, { lastPdfPage: page })
-              }
+              onPageChange={(page) => {
+                // Match current PDF page to its enclosing bookmark section without triggering a jump loop
+                let matchedSectionId: string | undefined;
+                let bestMarker = -1;
+                for (const s of activeDoc.sections) {
+                  const mp = extractPdfPageMarker(s.content);
+                  if (mp !== null && mp <= page && mp >= bestMarker) {
+                    bestMarker = mp;
+                    matchedSectionId = s.id;
+                  }
+                }
+                if (matchedSectionId && matchedSectionId !== selectedSectionId) {
+                  setSelectedSectionId(matchedSectionId);
+                }
+                updateDocMetaInternal(activeDoc.id, {
+                  lastPdfPage: page,
+                  ...(matchedSectionId ? { lastSectionId: matchedSectionId } : {}),
+                });
+              }}
               onSwitchToReflow={() =>
                 updateDocMetaInternal(activeDoc.id, { preferredPdfMode: 'reflow' })
               }
@@ -2475,8 +2534,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                               key={sec.id}
                               type="button"
                               onClick={() => {
-                                setViewWholeDoc(false);
-                                setSelectedSectionId(sec.id);
+                                selectSectionWithOptionalPdfJump(activeDoc, sec.id);
                               }}
                               className={cn(
                                 'flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors hover:bg-muted',

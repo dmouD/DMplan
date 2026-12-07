@@ -1,4 +1,5 @@
 import { getPdfJsModule } from './bookParsers';
+import { getPdfDocumentInitDefaults } from './pdfTextSanitizer';
 import {
   base64ToUint8,
   extractMediaIdFromUri,
@@ -227,11 +228,11 @@ export async function openPdfSessionFromMediaUri(
 
         const transport = new DesktopPdfRangeTransport();
         const loadingTask = pdfjs.getDocument({
+          ...getPdfDocumentInitDefaults(),
           range: transport,
           rangeChunkSize: PDF_RANGE_CHUNK_BYTES,
           disableAutoFetch: true,
           disableStream: true,
-          useSystemFonts: true,
         });
         try {
           const pdfDoc = await loadingTask.promise;
@@ -265,8 +266,8 @@ export async function openPdfSessionFromMediaUri(
   if (!bytes || bytes.length === 0) return null;
 
   const loadingTask = pdfjs.getDocument({
+    ...getPdfDocumentInitDefaults(),
     data: bytes,
-    useSystemFonts: true,
   });
   const pdfDoc = await loadingTask.promise;
   return {
@@ -324,11 +325,11 @@ export async function openPdfSessionFromBlob(
 
       const transport = new BlobPdfRangeTransport();
       const loadingTask = pdfjs.getDocument({
+        ...getPdfDocumentInitDefaults(),
         range: transport,
         rangeChunkSize: PDF_RANGE_CHUNK_BYTES,
         disableAutoFetch: true,
         disableStream: true,
-        useSystemFonts: true,
       });
       try {
         const pdfDoc = await loadingTask.promise;
@@ -359,8 +360,8 @@ export async function openPdfSessionFromBlob(
 
   const bytes = await readBlobRange(blob, 0, blob.size);
   const loadingTask = pdfjs.getDocument({
+    ...getPdfDocumentInitDefaults(),
     data: bytes,
-    useSystemFonts: true,
   });
   const pdfDoc = await loadingTask.promise;
   return {
