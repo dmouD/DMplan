@@ -2604,14 +2604,14 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
                   </div>
                 </div>
 
-                {/* RIGHT PAGE: Clean Cover Showcase + Chapter Summary Note Preview */}
+                {/* RIGHT PAGE: Clean Portrait Book Cover Showcase + Chapter Summary Note Preview */}
                 <div className="flex min-h-0 flex-col justify-between gap-4 border-t bg-subtle/35 p-6 sm:p-7 md:border-t-0">
-                  <div className="relative mx-auto flex h-[228px] w-full max-w-[280px] items-center justify-center overflow-hidden rounded-xl border bg-card shadow-sm sm:h-[248px]">
+                  <div className="relative mx-auto flex h-[228px] w-[174px] items-center justify-center overflow-hidden rounded-xl border bg-card shadow-md sm:h-[248px] sm:w-[190px]">
                     {activeChapterCoverUrl ? (
                       <img
                         src={activeChapterCoverUrl}
                         alt={activeChapterDoc.title}
-                        className="h-full w-full object-cover"
+                        className="h-full w-full object-cover object-top"
                       />
                     ) : (
                       <ProceduralCoverArtwork

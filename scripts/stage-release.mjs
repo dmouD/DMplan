@@ -15,6 +15,7 @@
  *       - dmplan-*-to-<version>-linux-amd64.delta (optional bsdiff deltas on Linux hosts)
  */
 import { spawnSync } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const version = pkg.version || '1.1.0';
+const version = pkg.version || '1.1.1';
 const shouldBuild = process.argv.includes('--build');
 
 function findDefaultUpdateKeyPath() {
@@ -256,6 +257,15 @@ if (staged.length === 0) {
   console.error('[release] No built deliverables found in build/. Run `pnpm run dist:all` first.');
   process.exit(1);
 }
+
+// Emit byte-accurate SHA256SUMS across all final staged assets (post Linux 0755 & Ed25519 re-sign)
+const shaLines = staged.map((item) => {
+  const hash = crypto.createHash('sha256').update(fs.readFileSync(item.path)).digest('hex');
+  return `${hash}  ${path.basename(item.path)}`;
+});
+const shaPath = path.join(distRelease, 'SHA256SUMS');
+fs.writeFileSync(shaPath, `${shaLines.join('\n')}\n`, 'utf8');
+staged.push({ platform: 'checksums', path: shaPath, size: fs.statSync(shaPath).size });
 
 console.log('\n[release] Organized release deliverables in dist-release/:');
 for (const item of staged) {

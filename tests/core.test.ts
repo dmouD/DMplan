@@ -37,10 +37,14 @@ import {
   escapeMarkdownHeadingsInPdfBody,
   extractPdfPageMarker,
   isGarbledPdfTextFragment,
+  isJunkPdfMetadataAuthor,
+  isJunkPdfMetadataTitle,
   normalizeMdxToMarkdown,
+  parseCleanBookFilenameMeta,
   parseEpubBytesToBook,
   parsePdfBytesToBook,
   sanitizePdfExtractedText,
+  shouldPreferFilenameTitleOverPdfMeta,
 } from '../src/core/bookParsers';
 import {
   MAX_PDF_MEDIA_BYTES,
@@ -49,6 +53,7 @@ import {
   loadMediaBytes,
   storeMediaBlob,
 } from '../src/core/mediaStorage';
+import { computePdfSpreadPages } from '../src/components/PdfCanvasReader';
 import {
   PDF_RANGE_CHUNK_BYTES,
   readDesktopPdfRange,
@@ -327,7 +332,7 @@ describe('Storage & MyGo Desktop Bridge', () => {
 
     const info = await fetchPlatformInfo();
     expect(info.isElectron).toBe(false);
-    expect(info.appVersion).toBe('1.1.0');
+    expect(info.appVersion).toBe('1.1.1');
     expect(info.storeFilePath).toBe('dmplan_database_v1');
 
     const firstDb = await loadDMplanDatabase();
@@ -1714,5 +1719,201 @@ deck: 操作系统 / 第2章 进程与线程
     expect(healedDoc.sections[0].note).toContain('注意 np.dot 的维度匹配规则');
     expect(healedDoc.sections[0].highlights?.length).toBe(1);
     expect(healedDoc.sections[0].highlights?.[0].sectionId).toBe('sec_ch1');
+  });
+
+  it('rejects printer-spooler PDF /Info metadata ("Microsoft Word - titlepage.doc", "user"), extracts clean title & author from watermarked filenames, and skips cover OCR fragments in preview', () => {
+    // 1. Spooler title, Calibre/GitBook TOC title, CJK-filename priority & OS account author rejection
+    expect(isJunkPdfMetadataTitle('Microsoft Word - titlepage.doc')).toBe(true);
+    expect(isJunkPdfMetadataTitle('Table of Contents')).toBe(true);
+    expect(isJunkPdfMetadataTitle('Contents')).toBe(true);
+    expect(isJunkPdfMetadataTitle('SUMMARY')).toBe(true);
+    expect(isJunkPdfMetadataTitle('cover.indd')).toBe(true);
+    expect(isJunkPdfMetadataTitle('C:\\Documents and Settings\\user\\book.doc')).toBe(true);
+    expect(isJunkPdfMetadataTitle('C++ Primer Plus 第6版 中文版')).toBe(false);
+
+    expect(
+      shouldPreferFilenameTitleOverPdfMeta(
+        '利用Python进行数据分析 原书第2版',
+        'Python for Data Analysis'
+      )
+    ).toBe(true);
+    expect(
+      shouldPreferFilenameTitleOverPdfMeta(
+        'C++ Primer Plus：中文版（第六版）',
+        'C++ Primer Plus 第6版 中文版'
+      )
+    ).toBe(false);
+
+    expect(isJunkPdfMetadataAuthor('user')).toBe(true);
+    expect(isJunkPdfMetadataAuthor('Administrator')).toBe(true);
+    expect(isJunkPdfMetadataAuthor('Microsoft Office User')).toBe(true);
+    expect(isJunkPdfMetadataAuthor('侯捷')).toBe(false);
+    expect(isJunkPdfMetadataAuthor('（美）普拉达著')).toBe(false);
+
+    // 2. Clean title & author extraction from mirror-watermarked filenames (preserving edition markers)
+    expect(
+      parseCleanBookFilenameMeta(
+        'STL源码剖析 (侯捷) (z-library.sk, 1lib.sk, z-lib.sk).pdf',
+        { isFileName: true, extractAuthor: true }
+      )
+    ).toEqual({
+      title: 'STL源码剖析',
+      author: '侯捷',
+      hadMirrorWatermark: true,
+    });
+
+    expect(
+      parseCleanBookFilenameMeta(
+        'C++ Primer Plus：中文版（第六版） (Stephen Prata) (z-library.sk, 1lib.sk, z-lib.sk).pdf',
+        { isFileName: true, extractAuthor: true }
+      )
+    ).toEqual({
+      title: 'C++ Primer Plus：中文版（第六版）',
+      author: 'Stephen Prata',
+      hadMirrorWatermark: true,
+    });
+
+    expect(
+      parseCleanBookFilenameMeta('离散数学 (第2版).pdf', {
+        isFileName: true,
+        extractAuthor: true,
+      })
+    ).toEqual({
+      title: '离散数学 (第2版)',
+      author: undefined,
+      hadMirrorWatermark: false,
+    });
+
+    // 3. Automatic migration healing of already-imported `STL源码剖析` + skipping `封面`/`扉頁` OCR fragments in preview
+    const nowIso = '2026-12-07T14:55:00Z';
+    const rawDb = createEmptyDatabase();
+    rawDb.documents = [
+      {
+        id: 'doc_stl_legacy',
+        title: 'Microsoft Word - titlepage.doc',
+        author: 'user',
+        deckId: '',
+        format: 'pdf',
+        sourceFileName: 'STL源码剖析 (侯捷) (z-library.sk, 1lib.sk, z-lib.sk).pdf',
+        pageCount: 512,
+        markdown: '# Microsoft Word - titlepage.doc',
+        sections: [
+          {
+            id: 'sec_cover',
+            heading: '封面',
+            level: 2,
+            content:
+              '<!-- dmplan-pdf-page: 1 -->\n\n庖ᵀ 解牛 恢恢乎游刃有餘 碁峰腦圖書資料股份有限公司 源碼剖析侯捷碁峰',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_titlepage',
+            heading: '扉頁',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 2 -->\n\nThe Annotated STL Source using SGI STL',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_preface',
+            heading: '庖丁解牛（侯捷自序）',
+            level: 2,
+            content:
+              '<!-- dmplan-pdf-page: 6 -->\n\n源码之前，了无秘密。深入剖析 SGI STL 空间配置器、迭代器、容器与泛型算法的设计哲学。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_cover',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    const migrated = migrateDatabaseIfNeeded(rawDb);
+    const healedStl = migrated.documents[0];
+    expect(healedStl.title).toBe('STL源码剖析');
+    expect(healedStl.author).toBe('侯捷');
+    expect(healedStl.markdown.startsWith('# STL源码剖析')).toBe(true);
+
+    const summary = buildCleanDocumentSummaryPreview(healedStl);
+    expect(summary).toContain('源码之前，了无秘密');
+    expect(summary).not.toContain('碁峰腦圖書資料股份有限公司');
+
+    // 4. Automatic migration healing of Calibre PDF (`Title: "Table of Contents"`, synthetic `前言与导读 (第 1–2 页)`)
+    const pyDb = createEmptyDatabase();
+    pyDb.documents = [
+      {
+        id: 'doc_py_data',
+        title: 'Table of Contents',
+        author: 'Wes McKinney',
+        deckId: '',
+        format: 'pdf',
+        sourceFileName:
+          '利用Python进行数据分析 原书第2版 (Wes McKinney) (z-library.sk, 1lib.sk, z-lib.sk).pdf',
+        pageCount: 540,
+        markdown: '# Table of Contents',
+        sections: [
+          {
+            id: 'sec_py_front',
+            heading: '前言与导读 (第 1–2 页)',
+            level: 2,
+            content:
+              '<!-- dmplan-pdf-page: 1 -->\n\npowered by Wes McKinney DATA WRANGLING WITH PANDAS 1.1 1.2 1.3',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_py_ch1',
+            heading: '第01章 准备工作',
+            level: 2,
+            content:
+              '<!-- dmplan-pdf-page: 3 -->\n\n本书讲的是利用 Python 进行数据控制、处理、整理、分析等方面的具体细节和基本要点。',
+            completed: false,
+            highlights: [],
+          },
+          {
+            id: 'sec_py_ch2',
+            heading: '第02章 Python语法基础',
+            level: 2,
+            content: '<!-- dmplan-pdf-page: 13 -->\n\nIPython 与 Jupyter Notebooks 基础交互。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_py_front',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+    const migratedPy = migrateDatabaseIfNeeded(pyDb).documents[0];
+    expect(migratedPy.title).toBe('利用Python进行数据分析 原书第2版');
+    expect(migratedPy.author).toBe('Wes McKinney');
+    const pySummary = buildCleanDocumentSummaryPreview(migratedPy);
+    expect(pySummary).toContain('本书讲的是利用 Python 进行数据控制');
+    expect(pySummary).not.toContain('powered by Wes McKinney');
+  });
+
+  it('computes 2-page PDF spreads accurately across default 1-2 pairing and cover-solo odd-even offset (e.g. CET-6 Page 12 + Page 13 side-by-side)', () => {
+    // Default 1-2 pairing (`coverSolo = false`): [1,2], [3,4], ..., [11,12], [13,14], [15]
+    expect(computePdfSpreadPages(1, 15, false)).toEqual([1, 2]);
+    expect(computePdfSpreadPages(2, 15, false)).toEqual([1, 2]);
+    expect(computePdfSpreadPages(11, 15, false)).toEqual([11, 12]);
+    expect(computePdfSpreadPages(12, 15, false)).toEqual([11, 12]);
+    expect(computePdfSpreadPages(15, 15, false)).toEqual([15]);
+
+    // Odd-even offset / cover-solo (`coverSolo = true`): [1], [2,3], ..., [12,13], [14,15]
+    // Lets exam Page 12 (`Passage Two`) and Page 13 (questions) display side-by-side in one click!
+    expect(computePdfSpreadPages(1, 15, true)).toEqual([1]);
+    expect(computePdfSpreadPages(2, 15, true)).toEqual([2, 3]);
+    expect(computePdfSpreadPages(3, 15, true)).toEqual([2, 3]);
+    expect(computePdfSpreadPages(12, 15, true)).toEqual([12, 13]);
+    expect(computePdfSpreadPages(13, 15, true)).toEqual([12, 13]);
+    expect(computePdfSpreadPages(15, 15, true)).toEqual([14, 15]);
+
+    // Single-page PDF boundary
+    expect(computePdfSpreadPages(1, 1, false)).toEqual([1]);
+    expect(computePdfSpreadPages(1, 1, true)).toEqual([1]);
   });
 });

@@ -25,8 +25,12 @@ import {
   getPdfDocumentInitDefaults,
   inferPdfSectionLevel,
   isGarbledPdfTextFragment,
+  isJunkPdfMetadataAuthor,
+  isJunkPdfMetadataTitle,
+  parseCleanBookFilenameMeta,
   sanitizeLegacyPdfDocument,
   sanitizePdfExtractedText,
+  shouldPreferFilenameTitleOverPdfMeta,
 } from './pdfTextSanitizer';
 
 export {
@@ -37,8 +41,12 @@ export {
   getPdfDocumentInitDefaults,
   inferPdfSectionLevel,
   isGarbledPdfTextFragment,
+  isJunkPdfMetadataAuthor,
+  isJunkPdfMetadataTitle,
+  parseCleanBookFilenameMeta,
   sanitizeLegacyPdfDocument,
   sanitizePdfExtractedText,
+  shouldPreferFilenameTitleOverPdfMeta,
 };
 
 export interface SpineThemePalette {
@@ -755,8 +763,23 @@ export async function parseEpubBytesToBook(
     return (found?.textContent || '').trim();
   };
 
-  const bookTitle = queryLocalText('title') || stripBookExt(fileName) || '未命名电子书';
-  const bookAuthor = queryLocalText('creator') || undefined;
+  const epubFileMeta = parseCleanBookFilenameMeta(fileName, {
+    isFileName: true,
+    extractAuthor: true,
+  });
+  const rawEpubTitle = queryLocalText('title');
+  const rawEpubAuthor = queryLocalText('creator');
+  const bookTitle =
+    (rawEpubTitle && !isJunkPdfMetadataTitle(rawEpubTitle) ? rawEpubTitle : '') ||
+    epubFileMeta.title ||
+    stripBookExt(fileName) ||
+    '未命名电子书';
+  const bookAuthor =
+    (rawEpubAuthor && !isJunkPdfMetadataAuthor(rawEpubAuthor)
+      ? rawEpubAuthor
+      : '') ||
+    epubFileMeta.author ||
+    undefined;
 
   // 2. Build manifest map: id -> { href, zipPath, mediaType, properties }
   interface ManifestItem {
@@ -1144,8 +1167,53 @@ async function renderPdfFirstPageCover(
 
     await page.render({ canvasContext: ctx, canvas, viewport }).promise;
 
+    // Trim excessive blank white bottom margin (common in Calibre/GitBook A4 PDFs where the cover banner sits at the top)
+    let exportCanvas = canvas;
+    try {
+      const { width: cw, height: ch } = canvas;
+      const imgData = ctx.getImageData(0, 0, cw, ch).data;
+      let lastNonWhiteRow = -1;
+      let firstNonWhiteRow = ch;
+      for (let y = 0; y < ch; y++) {
+        const rowOffset = y * cw * 4;
+        for (let x = 4; x < cw - 4; x += 2) {
+          const idx = rowOffset + x * 4;
+          if (imgData[idx] < 248 || imgData[idx + 1] < 248 || imgData[idx + 2] < 248) {
+            if (y < firstNonWhiteRow) firstNonWhiteRow = y;
+            lastNonWhiteRow = y;
+            break;
+          }
+        }
+      }
+      const contentH = lastNonWhiteRow - firstNonWhiteRow + 1;
+      const bottomBlankRatio = (ch - 1 - lastNonWhiteRow) / Math.max(1, ch);
+      if (
+        lastNonWhiteRow > 0 &&
+        contentH >= ch * 0.22 &&
+        bottomBlankRatio >= 0.24
+      ) {
+        const cropTop = Math.max(0, firstNonWhiteRow - 10);
+        const cropBottom = Math.min(ch, lastNonWhiteRow + 12);
+        const cropH = cropBottom - cropTop;
+        if (cropH >= 120 && cropH < ch * 0.85) {
+          const cropped = document.createElement('canvas');
+          cropped.width = cw;
+          cropped.height = cropH;
+          const cctx = cropped.getContext('2d');
+          if (cctx) {
+            cctx.fillStyle = '#ffffff';
+            cctx.fillRect(0, 0, cw, cropH);
+            cctx.drawImage(canvas, 0, cropTop, cw, cropH, 0, 0, cw, cropH);
+            exportCanvas = cropped;
+          }
+        }
+      }
+    } catch {
+      // Fall back to full uncropped page canvas
+    }
+
     const blob: Blob | null = await new Promise((resolve) =>
-      canvas.toBlob((b) => resolve(b), 'image/jpeg', 0.86)
+      exportCanvas.toBlob((b) => resolve(b), 'image/jpeg', 0.86)
     );
     if (!blob) return undefined;
     const saved = await storeMediaBlob(blob, `${stripBookExt(fileName)}-cover.jpg`);
@@ -1448,6 +1516,8 @@ export async function repairLegacyPdfOutlineFromMedia(
     ].join('\n\n');
 
     return {
+      title: sanitizedDoc.title,
+      author: sanitizedDoc.author,
       pageCount,
       sections: repairedSections,
       lastSectionId: nextLastSectionId,
@@ -1476,14 +1546,18 @@ async function extractNormalizedBookFromPdfDoc(
   fileName: string,
   sourceMediaUri: string
 ): Promise<NormalizedBookSource> {
-  const fallbackTitle = stripBookExt(fileName) || '未命名 PDF 文档';
+  const fileMeta = parseCleanBookFilenameMeta(fileName, {
+    isFileName: true,
+    extractAuthor: true,
+  });
+  const fallbackTitle = fileMeta.title || stripBookExt(fileName) || '未命名 PDF 文档';
   let bookTitle = fallbackTitle;
-  let bookAuthor: string | undefined;
+  let bookAuthor: string | undefined = fileMeta.author;
   let coverImageUri: string | undefined;
   const pageCount: number = pdfDoc.numPages || 1;
   const sectionBlocks: string[] = [];
 
-  // Metadata
+  // Metadata (filter out virtual printer / Office spooler job names like "Microsoft Word - titlepage.doc" and OS usernames like "user")
   try {
     const meta = await pdfDoc.getMetadata();
     const info = (meta?.info || {}) as Record<string, unknown>;
@@ -1493,13 +1567,15 @@ async function extractNormalizedBookFromPdfDoc(
       typeof info.Author === 'string' ? decodePdfPossibleMojibake(info.Author) : '';
     if (
       rawTitle &&
-      rawTitle.length >= 2 &&
-      !/^untitled$/i.test(rawTitle) &&
-      !isGarbledPdfTextFragment(rawTitle)
+      !shouldPreferFilenameTitleOverPdfMeta(fileMeta.title, rawTitle)
     ) {
-      bookTitle = rawTitle;
+      const cleanedMetaTitle = parseCleanBookFilenameMeta(rawTitle, {
+        isFileName: false,
+        extractAuthor: false,
+      });
+      bookTitle = cleanedMetaTitle.title || rawTitle;
     }
-    if (rawAuthor && !isGarbledPdfTextFragment(rawAuthor)) {
+    if (rawAuthor && !isJunkPdfMetadataAuthor(rawAuthor)) {
       bookAuthor = rawAuthor;
     }
   } catch {
@@ -1620,12 +1696,17 @@ function buildFallbackPdfBookSource(
   fileName: string,
   sourceMediaUri: string
 ): NormalizedBookSource {
-  const bookTitle = stripBookExt(fileName) || '未命名 PDF 文档';
+  const fileMeta = parseCleanBookFilenameMeta(fileName, {
+    isFileName: true,
+    extractAuthor: true,
+  });
+  const bookTitle = fileMeta.title || stripBookExt(fileName) || '未命名 PDF 文档';
   const section = `## 全文原版阅览\n\n<!-- dmplan-pdf-page: 1 -->\n\n> 已离线载入 PDF 文档《${bookTitle}》，可在「原版页面画布」视图中浏览页面并在右侧吸顶笔记栏记录精读笔记。`;
   return {
     fileName,
     format: 'pdf',
     title: bookTitle,
+    author: fileMeta.author,
     sourceMediaUri,
     pageCount: 1,
     markdown: `# ${bookTitle}\n\n${section}`,
@@ -1729,11 +1810,15 @@ export async function parseImportedDesktopFileToBook(
     });
   }
   const normalized = normalizeMdxToMarkdown(file.content, file.name);
+  const fileMeta = parseCleanBookFilenameMeta(file.name, {
+    isFileName: true,
+    extractAuthor: true,
+  });
   return {
     fileName: file.name,
     format,
-    title: normalized.title || stripBookExt(file.name) || '未命名文档',
-    author: normalized.author,
+    title: normalized.title || fileMeta.title || stripBookExt(file.name) || '未命名文档',
+    author: normalized.author || fileMeta.author,
     coverImageUri: normalized.coverImageUri,
     markdown: normalized.markdown,
   };
@@ -1799,11 +1884,15 @@ export async function parseBrowserFileToBook(
     );
   }
   const normalized = normalizeMdxToMarkdown(rawText, file.name);
+  const fileMeta = parseCleanBookFilenameMeta(file.name, {
+    isFileName: true,
+    extractAuthor: true,
+  });
   return {
     fileName: file.name,
     format,
-    title: normalized.title || stripBookExt(file.name) || '未命名文档',
-    author: normalized.author,
+    title: normalized.title || fileMeta.title || stripBookExt(file.name) || '未命名文档',
+    author: normalized.author || fileMeta.author,
     coverImageUri: normalized.coverImageUri,
     markdown: normalized.markdown,
   };

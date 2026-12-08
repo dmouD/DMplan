@@ -430,20 +430,74 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   const [localFolders, setLocalFolders] = useState<ReaderFolder[]>(
     () => db.readerFolders || []
   );
+  const [localFolderMeta, setLocalFolderMeta] = useState<
+    Record<string, Partial<ReaderFolder>>
+  >({});
   const [localDocFolderMap, setLocalDocFolderMap] = useState<Record<string, string | null>>({});
 
-  const folders: ReaderFolder[] = onCreateFolder
+  const rawFolders: ReaderFolder[] = onCreateFolder
     ? db.readerFolders || []
     : localFolders;
 
+  const folders = useMemo<ReaderFolder[]>(
+    () =>
+      Object.keys(localFolderMeta).length === 0
+        ? rawFolders
+        : rawFolders.map((f) =>
+            localFolderMeta[f.id] ? { ...f, ...localFolderMeta[f.id] } : f
+          ),
+    [rawFolders, localFolderMeta]
+  );
+
+  const categoryFolders = useMemo(
+    () => folders.filter((f) => f.kind === 'category'),
+    [folders]
+  );
+  const volumeFolders = useMemo(
+    () => folders.filter((f) => f.kind !== 'category'),
+    [folders]
+  );
+  const validCategoryIds = useMemo(
+    () => new Set(categoryFolders.map((f) => f.id)),
+    [categoryFolders]
+  );
+  const validVolumeIds = useMemo(
+    () => new Set(volumeFolders.map((f) => f.id)),
+    [volumeFolders]
+  );
+
   const getDocFolderId = (doc: ReadingDocument): string | null => {
-    const rawId = onMoveDocumentToFolder
-      ? doc.folderId ?? null
-      : doc.id in localDocFolderMap
-      ? localDocFolderMap[doc.id]
-      : doc.folderId ?? null;
+    const patched = localDocMetaPatch[doc.id];
+    const rawId =
+      patched && 'folderId' in patched
+        ? patched.folderId ?? null
+        : !onMoveDocumentToFolder && doc.id in localDocFolderMap
+        ? localDocFolderMap[doc.id]
+        : doc.folderId ?? null;
     if (!rawId) return null;
-    return folders.some((f) => f.id === rawId) ? rawId : null;
+    return validVolumeIds.has(rawId) ? rawId : null;
+  };
+
+  const getDocCategoryId = (doc: ReadingDocument): string | null => {
+    const patched = localDocMetaPatch[doc.id];
+    const rawCatId =
+      patched && 'categoryId' in patched
+        ? patched.categoryId ?? null
+        : doc.categoryId ?? null;
+    if (rawCatId && validCategoryIds.has(rawCatId)) {
+      return rawCatId;
+    }
+    // Self-heal legacy docs whose `folderId` pointed directly at a `category` folder
+    const rawFolderId =
+      patched && 'folderId' in patched
+        ? patched.folderId ?? null
+        : !onMoveDocumentToFolder && doc.id in localDocFolderMap
+        ? localDocFolderMap[doc.id]
+        : doc.folderId ?? null;
+    if (rawFolderId && validCategoryIds.has(rawFolderId)) {
+      return rawFolderId;
+    }
+    return null;
   };
 
   // Bookshelf search & folder expand/collapse state (default: collapsed on first entry)
@@ -453,11 +507,13 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   );
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [newFolderKind, setNewFolderKind] = useState<ReaderFolderKind>('category');
   const [editingFolderId, setEditingFolderId] = useState<string | null>(null);
   const [editingFolderName, setEditingFolderName] = useState('');
   const [movingDocId, setMovingDocId] = useState<string | null>(null);
   const [inlineMoveFolderName, setInlineMoveFolderName] = useState('');
   const [draggedDocId, setDraggedDocId] = useState<string | null>(null);
+  const [draggedVolumeId, setDraggedVolumeId] = useState<string | null>(null);
   const [dragOverTarget, setDragOverTarget] = useState<string | null>(null);
   const newFolderInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -593,89 +649,195 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     return fmt === classicFormatFilter;
   };
 
-  const { visibleFolderEntries, visibleUnfiledDocs, unfiledTotalCount } = useMemo(() => {
-    const docsByFolder = new Map<string, ReadingDocument[]>();
-    const unfiled: ReadingDocument[] = [];
-    for (const f of folders) {
-      docsByFolder.set(f.id, []);
-    }
-    for (const doc of allDocuments) {
-      const fId = getDocFolderId(doc);
-      if (fId && docsByFolder.has(fId)) {
-        docsByFolder.get(fId)!.push(doc);
-      } else {
-        unfiled.push(doc);
-      }
-    }
-
-    if (!isSearching && classicFormatFilter === 'all') {
-      return {
-        visibleFolderEntries: folders.map((folder) => ({
-          folder,
-          docs: docsByFolder.get(folder.id) || [],
-          folderMatched: false,
-        })),
-        visibleUnfiledDocs: unfiled,
-        unfiledTotalCount: unfiled.length,
-      };
-    }
-
-    const filteredFolders: Array<{
+  const {
+    visibleCategoryEntries,
+    visibleRootVolumeEntries,
+    visibleUnfiledDocs,
+    unfiledTotalCount,
+    resolvedCatByVolume,
+  } = useMemo(() => {
+    type VolumeShelfEntry = {
       folder: ReaderFolder;
       docs: ReadingDocument[];
       folderMatched: boolean;
-    }> = [];
+    };
+    type CategoryShelfEntry = {
+      folder: ReaderFolder;
+      nestedVolumes: VolumeShelfEntry[];
+      directDocs: ReadingDocument[];
+      totalItemCount: number;
+      folderMatched: boolean;
+    };
 
-    for (const folder of folders) {
-      const allInFolder = (docsByFolder.get(folder.id) || []).filter(matchesFormatFilter);
-      const folderNameMatches =
-        isSearching && folder.name.toLowerCase().includes(normalizedQuery);
-      if (folderNameMatches && (classicFormatFilter === 'all' || allInFolder.length > 0)) {
-        filteredFolders.push({
-          folder,
-          docs: allInFolder,
-          folderMatched: true,
-        });
+    const docsByVolume = new Map<string, ReadingDocument[]>();
+    const directDocsByCategory = new Map<string, ReadingDocument[]>();
+    const unfiled: ReadingDocument[] = [];
+
+    for (const vf of volumeFolders) {
+      docsByVolume.set(vf.id, []);
+    }
+    for (const cf of categoryFolders) {
+      directDocsByCategory.set(cf.id, []);
+    }
+
+    for (const doc of allDocuments) {
+      const vId = getDocFolderId(doc);
+      if (vId && docsByVolume.has(vId)) {
+        docsByVolume.get(vId)!.push(doc);
       } else {
-        const matchingDocs = isSearching
-          ? allInFolder.filter(
-              (d) =>
-                d.title.toLowerCase().includes(normalizedQuery) ||
-                (d.author || '').toLowerCase().includes(normalizedQuery)
-            )
-          : allInFolder;
-        if (matchingDocs.length > 0) {
-          filteredFolders.push({
-            folder,
-            docs: matchingDocs,
-            folderMatched: false,
-          });
+        const cId = getDocCategoryId(doc);
+        if (cId && directDocsByCategory.has(cId)) {
+          directDocsByCategory.get(cId)!.push(doc);
+        } else {
+          unfiled.push(doc);
         }
       }
     }
 
+    // Resolve each multi-chapter volume's parent category (identical rule to Bookshelf3DGallery)
+    const catByVol = new Map<string, string | null>();
+    const volumesByCategory = new Map<string, ReaderFolder[]>();
+    const rootVolumes: ReaderFolder[] = [];
+    for (const cf of categoryFolders) {
+      volumesByCategory.set(cf.id, []);
+    }
+    for (const vf of volumeFolders) {
+      const vDocs = docsByVolume.get(vf.id) || [];
+      const resolvedCatId =
+        vf.categoryId && validCategoryIds.has(vf.categoryId)
+          ? vf.categoryId
+          : vDocs.map((d) => getDocCategoryId(d)).find((cid) => cid !== null) ?? null;
+      catByVol.set(vf.id, resolvedCatId);
+      if (resolvedCatId && volumesByCategory.has(resolvedCatId)) {
+        volumesByCategory.get(resolvedCatId)!.push(vf);
+      } else {
+        rootVolumes.push(vf);
+      }
+    }
+
+    if (!isSearching && classicFormatFilter === 'all') {
+      const catEntries: CategoryShelfEntry[] = categoryFolders.map((cat) => {
+        const nestedVolumes: VolumeShelfEntry[] = (
+          volumesByCategory.get(cat.id) || []
+        ).map((vf) => ({
+          folder: vf,
+          docs: docsByVolume.get(vf.id) || [],
+          folderMatched: false,
+        }));
+        const directDocs = directDocsByCategory.get(cat.id) || [];
+        return {
+          folder: cat,
+          nestedVolumes,
+          directDocs,
+          totalItemCount: nestedVolumes.length + directDocs.length,
+          folderMatched: false,
+        };
+      });
+
+      const rootVolEntries: VolumeShelfEntry[] = rootVolumes.map((vf) => ({
+        folder: vf,
+        docs: docsByVolume.get(vf.id) || [],
+        folderMatched: false,
+      }));
+
+      return {
+        visibleCategoryEntries: catEntries,
+        visibleRootVolumeEntries: rootVolEntries,
+        visibleUnfiledDocs: unfiled,
+        unfiledTotalCount: unfiled.length,
+        resolvedCatByVolume: catByVol,
+      };
+    }
+
+    const docMatchesQuery = (d: ReadingDocument): boolean =>
+      d.title.toLowerCase().includes(normalizedQuery) ||
+      (d.author || '').toLowerCase().includes(normalizedQuery);
+
+    const filterVolumeEntry = (
+      vf: ReaderFolder,
+      parentCategoryMatched: boolean
+    ): VolumeShelfEntry | null => {
+      const allInVol = (docsByVolume.get(vf.id) || []).filter(matchesFormatFilter);
+      const volNameMatches =
+        isSearching && vf.name.toLowerCase().includes(normalizedQuery);
+      if (
+        (parentCategoryMatched || volNameMatches) &&
+        (classicFormatFilter === 'all' || allInVol.length > 0)
+      ) {
+        return {
+          folder: vf,
+          docs: allInVol,
+          folderMatched: Boolean(volNameMatches),
+        };
+      }
+      const matchingDocs = isSearching ? allInVol.filter(docMatchesQuery) : allInVol;
+      if (matchingDocs.length > 0) {
+        return {
+          folder: vf,
+          docs: matchingDocs,
+          folderMatched: false,
+        };
+      }
+      return null;
+    };
+
+    const filteredCategories: CategoryShelfEntry[] = [];
+    for (const cat of categoryFolders) {
+      const catNameMatches =
+        isSearching && cat.name.toLowerCase().includes(normalizedQuery);
+      const nestedVolumes = (volumesByCategory.get(cat.id) || [])
+        .map((vf) => filterVolumeEntry(vf, catNameMatches))
+        .filter((v): v is VolumeShelfEntry => v !== null);
+      const allDirect = (directDocsByCategory.get(cat.id) || []).filter(
+        matchesFormatFilter
+      );
+      const directDocs =
+        catNameMatches || !isSearching
+          ? allDirect
+          : allDirect.filter(docMatchesQuery);
+      const totalItemCount = nestedVolumes.length + directDocs.length;
+
+      if (
+        (catNameMatches && (classicFormatFilter === 'all' || totalItemCount > 0)) ||
+        totalItemCount > 0
+      ) {
+        filteredCategories.push({
+          folder: cat,
+          nestedVolumes,
+          directDocs,
+          totalItemCount,
+          folderMatched: Boolean(catNameMatches),
+        });
+      }
+    }
+
+    const filteredRootVolumes: VolumeShelfEntry[] = rootVolumes
+      .map((vf) => filterVolumeEntry(vf, false))
+      .filter((v): v is VolumeShelfEntry => v !== null);
+
     const filteredUnfiled = unfiled
       .filter(matchesFormatFilter)
-      .filter(
-        (d) =>
-          !isSearching ||
-          d.title.toLowerCase().includes(normalizedQuery) ||
-          (d.author || '').toLowerCase().includes(normalizedQuery)
-      );
+      .filter((d) => !isSearching || docMatchesQuery(d));
 
     return {
-      visibleFolderEntries: filteredFolders,
+      visibleCategoryEntries: filteredCategories,
+      visibleRootVolumeEntries: filteredRootVolumes,
       visibleUnfiledDocs: filteredUnfiled,
       unfiledTotalCount: unfiled.length,
+      resolvedCatByVolume: catByVol,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     allDocuments,
-    folders,
+    categoryFolders,
+    volumeFolders,
+    validCategoryIds,
+    validVolumeIds,
     isSearching,
     normalizedQuery,
     classicFormatFilter,
     localDocFolderMap,
+    localDocMetaPatch,
   ]);
 
   const allFoldersCollapsed =
@@ -769,6 +931,11 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   ) => {
     if (onUpdateFolderMeta) {
       onUpdateFolderMeta(folderId, patch);
+    } else if (onCreateFolder) {
+      setLocalFolderMeta((prev) => ({
+        ...prev,
+        [folderId]: { ...(prev[folderId] || {}), ...patch },
+      }));
     } else {
       setLocalFolders((prev) =>
         prev.map((f) => (f.id === folderId ? { ...f, ...patch } : f))
@@ -778,7 +945,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
   const handleSubmitNewFolder = (e: React.FormEvent) => {
     e.preventDefault();
-    const id = createFolderInternal(newFolderName);
+    const id = createFolderInternal(newFolderName, newFolderKind);
     if (id !== null || newFolderName.trim()) {
       setNewFolderName('');
       setCreatingFolder(false);
@@ -802,11 +969,30 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     if (onDeleteFolder) {
       onDeleteFolder(folderId);
     } else {
-      setLocalFolders((prev) => prev.filter((f) => f.id !== folderId));
+      setLocalFolders((prev) =>
+        prev
+          .filter((f) => f.id !== folderId)
+          .map((f) => (f.categoryId === folderId ? { ...f, categoryId: null } : f))
+      );
       setLocalDocFolderMap((prev) => {
         const next = { ...prev };
         for (const k of Object.keys(next)) {
           if (next[k] === folderId) next[k] = null;
+        }
+        return next;
+      });
+      setLocalDocMetaPatch((prev) => {
+        const next = { ...prev };
+        for (const doc of allDocuments) {
+          const curVol = getDocFolderId(doc);
+          const curCat = getDocCategoryId(doc);
+          if (curVol === folderId || curCat === folderId) {
+            next[doc.id] = {
+              ...(next[doc.id] || {}),
+              ...(curVol === folderId ? { folderId: null } : {}),
+              ...(curCat === folderId ? { categoryId: null } : {}),
+            };
+          }
         }
         return next;
       });
@@ -819,22 +1005,105 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     });
   };
 
-  const moveDocToFolder = (docId: string, folderId: string | null) => {
+  /** Updates ONLY a document's multi-chapter volume `folderId` (used by 3D Bookshelf chapter editor). */
+  const setDocVolumeIdOnly = (docId: string, volumeFolderId: string | null) => {
     if (onMoveDocumentToFolder) {
-      onMoveDocumentToFolder(docId, folderId);
+      onMoveDocumentToFolder(docId, volumeFolderId);
     } else {
-      setLocalDocFolderMap((prev) => ({ ...prev, [docId]: folderId }));
+      setLocalDocFolderMap((prev) => ({ ...prev, [docId]: volumeFolderId }));
+      setLocalDocMetaPatch((prev) => ({
+        ...prev,
+        [docId]: { ...(prev[docId] || {}), folderId: volumeFolderId },
+      }));
     }
-    if (folderId) {
+    if (volumeFolderId) {
       setExpandedFolderIds((prev) => {
-        if (prev.has(folderId)) return prev;
+        if (prev.has(volumeFolderId)) return prev;
         const next = new Set(prev);
-        next.add(folderId);
+        next.add(volumeFolderId);
+        return next;
+      });
+    }
+  };
+
+  /**
+   * Moves a document inside Classic Bookshelf while preserving 100% 3D Bookshelf semantics:
+   * - Moving to a `category` folder (e.g. `六级`): sets `{ folderId: null, categoryId: target.id }` (standalone book in category)
+   * - Moving to a `volume` folder (e.g. `操作系统`): sets `{ folderId: target.id, categoryId: inheritedCat }` (chapter of volume)
+   * - Moving to `null` (`未归档书目`): clears `{ folderId: null, categoryId: null }`
+   */
+  const moveDocToFolder = (docId: string, targetFolderId: string | null) => {
+    const targetFolder = targetFolderId
+      ? folders.find((f) => f.id === targetFolderId) || null
+      : null;
+
+    let nextVolumeId: string | null = null;
+    let nextCategoryId: string | null = null;
+
+    if (targetFolder) {
+      if (targetFolder.kind === 'category') {
+        nextVolumeId = null;
+        nextCategoryId = targetFolder.id;
+      } else {
+        nextVolumeId = targetFolder.id;
+        nextCategoryId = resolvedCatByVolume.get(targetFolder.id) ?? null;
+      }
+    }
+
+    if (onUpdateDocumentMeta) {
+      onUpdateDocumentMeta(docId, {
+        folderId: nextVolumeId,
+        categoryId: nextCategoryId,
+      });
+    } else {
+      if (onMoveDocumentToFolder) {
+        onMoveDocumentToFolder(docId, nextVolumeId);
+      } else {
+        setLocalDocFolderMap((prev) => ({ ...prev, [docId]: nextVolumeId }));
+      }
+      setLocalDocMetaPatch((prev) => ({
+        ...prev,
+        [docId]: {
+          ...(prev[docId] || {}),
+          folderId: nextVolumeId,
+          categoryId: nextCategoryId,
+        },
+      }));
+    }
+
+    if (targetFolder) {
+      setExpandedFolderIds((prev) => {
+        const next = new Set(prev);
+        next.add(targetFolder.id);
+        if (nextCategoryId) next.add(nextCategoryId);
         return next;
       });
     }
     setMovingDocId(null);
     setInlineMoveFolderName('');
+  };
+
+  /** Nests or unnests an entire multi-chapter Volume Folder into/from a Category Folder. */
+  const moveVolumeToCategory = (
+    volumeFolderId: string,
+    targetCategoryId: string | null
+  ) => {
+    handleUpdateFolderMetaInternal(volumeFolderId, {
+      categoryId: targetCategoryId,
+    });
+    for (const doc of allDocuments) {
+      if (getDocFolderId(doc) === volumeFolderId) {
+        updateDocMetaInternal(doc.id, { categoryId: targetCategoryId });
+      }
+    }
+    if (targetCategoryId) {
+      setExpandedFolderIds((prev) => {
+        if (prev.has(targetCategoryId)) return prev;
+        const next = new Set(prev);
+        next.add(targetCategoryId);
+        return next;
+      });
+    }
   };
 
   const handleAutoGroupInternal = () => {
@@ -918,7 +1187,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           onRenameFolder={handleRenameFolderDirect}
           onUpdateFolderMeta={handleUpdateFolderMetaInternal}
           onDeleteFolder={handleDeleteFolderInternal}
-          onMoveDocumentToFolder={moveDocToFolder}
+          onMoveDocumentToFolder={setDocVolumeIdOnly}
           onUpdateDocumentMeta={updateDocMetaInternal}
           onDeleteDocument={onDeleteDocument}
           onStartPassageSession={onStartPassageSession}
@@ -1238,7 +1507,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
   const renderBookRow = (doc: ReadingDocument) => {
     const isActiveDoc = doc.id === activeDoc.id;
-    const currentFolderId = getDocFolderId(doc);
+    const currentVolumeId = getDocFolderId(doc);
+    const currentCategoryId = getDocCategoryId(doc);
+    const currentAssignedId = currentVolumeId || currentCategoryId;
     const isMoveMenuOpen = movingDocId === doc.id;
     const fmt = inferBookFormat(doc);
     const fmtMeta = BOOK_FORMAT_META[fmt];
@@ -1251,6 +1522,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
         <div
           draggable
           onDragStart={(e) => {
+            setDraggedVolumeId(null);
             setDraggedDocId(doc.id);
             e.dataTransfer.effectAllowed = 'move';
             e.dataTransfer.setData('text/plain', doc.id);
@@ -1310,7 +1582,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
               setMovingDocId((prev) => (prev === doc.id ? null : doc.id));
               setInlineMoveFolderName('');
             }}
-            title="归入或移出文件夹"
+            title="归入分类文件夹或书卷"
           >
             <FolderInput className="size-[13px]" />
           </Button>
@@ -1329,14 +1601,14 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           )}
         </div>
 
-        {/* Inline Quick Folder Picker for Moving Book */}
+        {/* Inline Quick Folder / Volume Picker for Moving Book */}
         {isMoveMenuOpen && (
           <div
             data-testid={`reader-move-doc-panel-${doc.id}`}
             className="mx-1 mb-1 flex flex-col gap-1.5 rounded-lg border border-primary/30 bg-subtle p-2 text-xs animate-fade-in"
           >
             <div className="flex items-center justify-between text-[11px] font-semibold text-muted-foreground">
-              <span>选择目标文件夹</span>
+              <span>归入分类文件夹或书卷</span>
               <button
                 type="button"
                 onClick={() => setMovingDocId(null)}
@@ -1347,14 +1619,22 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
             </div>
             {folders.length > 0 && (
               <div className="flex flex-wrap gap-1">
-                {folders.map((f) => {
-                  const active = currentFolderId === f.id;
+                {[...categoryFolders, ...volumeFolders].map((f) => {
+                  const isCat = f.kind === 'category';
+                  const active = isCat
+                    ? !currentVolumeId && currentCategoryId === f.id
+                    : currentVolumeId === f.id;
                   return (
                     <button
                       key={f.id}
                       type="button"
                       data-testid={`reader-move-target-${doc.id}-${f.id}`}
                       onClick={() => moveDocToFolder(doc.id, f.id)}
+                      title={
+                        isCat
+                          ? `归入分类文件夹「${f.name}」（保持独立单本）`
+                          : `并入多章书卷《${f.name}》作为章节`
+                      }
                       className={cn(
                         'inline-flex max-w-full cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-semibold transition-colors',
                         active
@@ -1362,12 +1642,16 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                           : 'border-border bg-card text-foreground hover:border-primary/40 hover:bg-primary/8'
                       )}
                     >
-                      <Folder className="size-3 shrink-0 text-primary" />
+                      {isCat ? (
+                        <Folder className="size-3 shrink-0 text-primary" />
+                      ) : (
+                        <BookOpen className="size-3 shrink-0 text-primary/80" />
+                      )}
                       <span className="truncate">{f.name}</span>
                     </button>
                   );
                 })}
-                {currentFolderId && (
+                {currentAssignedId && (
                   <button
                     type="button"
                     data-testid={`reader-move-unfile-${doc.id}`}
@@ -1382,7 +1666,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
             <form
               onSubmit={(e) => {
                 e.preventDefault();
-                const createdId = createFolderInternal(inlineMoveFolderName);
+                const createdId = createFolderInternal(inlineMoveFolderName, 'category');
                 if (createdId) {
                   moveDocToFolder(doc.id, createdId);
                 }
@@ -1392,7 +1676,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
               <Input
                 value={inlineMoveFolderName}
                 onChange={(e) => setInlineMoveFolderName(e.target.value)}
-                placeholder="新建文件夹并移入..."
+                placeholder="新建分类文件夹并移入..."
                 className="h-7 bg-card px-2 text-xs"
               />
               <Button type="submit" size="xs" className="h-7 shrink-0 px-2 text-[11px]">
@@ -1407,7 +1691,8 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
   const nothingMatchedSearch =
     isFilteringShelf &&
-    visibleFolderEntries.length === 0 &&
+    visibleCategoryEntries.length === 0 &&
+    visibleRootVolumeEntries.length === 0 &&
     visibleUnfiledDocs.length === 0;
 
   const activeDocFormat = inferBookFormat(activeDoc);
@@ -1765,42 +2050,78 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
               </div>
             </button>
 
-            {/* Inline New Folder Form */}
+            {/* Inline New Folder / Volume Form */}
             {creatingFolder && (
               <form
                 onSubmit={handleSubmitNewFolder}
                 data-testid="reader-create-folder-form"
-                className="flex items-center gap-1 rounded-lg border border-primary/35 bg-primary/[0.06] p-1.5 animate-fade-in"
+                className="flex flex-col gap-1.5 rounded-lg border border-primary/35 bg-primary/[0.06] p-1.5 animate-fade-in"
               >
-                <Input
-                  ref={newFolderInputRef}
-                  value={newFolderName}
-                  onChange={(e) => setNewFolderName(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      setCreatingFolder(false);
-                      setNewFolderName('');
+                <div className="grid grid-cols-2 gap-1 rounded-md bg-card/85 p-0.5 text-[10.5px]">
+                  <button
+                    type="button"
+                    data-testid="reader-new-folder-kind-category"
+                    onClick={() => setNewFolderKind('category')}
+                    className={cn(
+                      'inline-flex cursor-pointer items-center justify-center gap-1 rounded py-0.5 font-semibold transition-colors',
+                      newFolderKind === 'category'
+                        ? 'bg-primary text-primary-foreground shadow-2xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    <Folder className="size-3" />
+                    <span>分类文件夹</span>
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="reader-new-folder-kind-volume"
+                    onClick={() => setNewFolderKind('volume')}
+                    className={cn(
+                      'inline-flex cursor-pointer items-center justify-center gap-1 rounded py-0.5 font-semibold transition-colors',
+                      newFolderKind === 'volume'
+                        ? 'bg-primary text-primary-foreground shadow-2xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    )}
+                  >
+                    <BookOpen className="size-3" />
+                    <span>多章书卷</span>
+                  </button>
+                </div>
+                <div className="flex items-center gap-1">
+                  <Input
+                    ref={newFolderInputRef}
+                    value={newFolderName}
+                    onChange={(e) => setNewFolderName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Escape') {
+                        setCreatingFolder(false);
+                        setNewFolderName('');
+                      }
+                    }}
+                    data-testid="reader-new-folder-input"
+                    placeholder={
+                      newFolderKind === 'category'
+                        ? '分类名称，如：六级 / 考研...'
+                        : '书卷名称，如：操作系统...'
                     }
-                  }}
-                  data-testid="reader-new-folder-input"
-                  placeholder="文件夹名称，如：操作系统..."
-                  className="h-7 bg-card px-2 text-xs"
-                />
-                <Button
-                  type="submit"
-                  size="xs"
-                  data-testid="reader-new-folder-submit"
-                  className="h-7 shrink-0 px-2 text-xs"
-                >
-                  新建
-                </Button>
+                    className="h-7 bg-card px-2 text-xs"
+                  />
+                  <Button
+                    type="submit"
+                    size="xs"
+                    data-testid="reader-new-folder-submit"
+                    className="h-7 shrink-0 px-2 text-xs"
+                  >
+                    新建
+                  </Button>
+                </div>
               </form>
             )}
 
-            {/* Scrollable Folder & Document Tree */}
+            {/* Scrollable 2-Level Category / Volume / Document Tree (Synced 1-to-1 with 3D Bookshelf) */}
             <div
               data-testid="reader-bookshelf-list"
-              className="flex max-h-[340px] flex-col gap-1 overflow-y-auto pr-0.5"
+              className="flex max-h-[360px] flex-col gap-1 overflow-y-auto pr-0.5"
             >
               {nothingMatchedSearch && (
                 <div
@@ -1811,219 +2132,489 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                 </div>
               )}
 
-              {/* Folder Accordions */}
-              {visibleFolderEntries.map(({ folder, docs, folderMatched }) => {
-                // Auto-expand matching folders during search or format filtering; otherwise collapsed by default unless expanded
-                const isExpanded = isFilteringShelf
-                  ? true
-                  : expandedFolderIds.has(folder.id);
-                const isEditingThis = editingFolderId === folder.id;
-                const isDropOver = dragOverTarget === folder.id;
-                const containsActiveDoc = docs.some((d) => d.id === activeDoc.id);
+              {(() => {
+                const renderVolumeAccordion = (
+                  entry: {
+                    folder: ReaderFolder;
+                    docs: ReadingDocument[];
+                    folderMatched: boolean;
+                  },
+                  isNestedInCategory: boolean
+                ) => {
+                  const { folder, docs, folderMatched } = entry;
+                  const isExpanded = isFilteringShelf
+                    ? true
+                    : expandedFolderIds.has(folder.id);
+                  const isEditingThis = editingFolderId === folder.id;
+                  const isDropOver = dragOverTarget === folder.id;
+                  const containsActiveDoc = docs.some((d) => d.id === activeDoc.id);
 
-                return (
-                  <div
-                    key={folder.id}
-                    data-testid={`reader-folder-${folder.id}`}
-                    className="flex flex-col"
-                  >
+                  return (
                     <div
-                      data-testid={`reader-folder-header-${folder.id}`}
-                      onDragOver={(e) => {
-                        if (!draggedDocId && !e.dataTransfer?.types?.includes('Files')) {
-                          return;
-                        }
-                        e.preventDefault();
-                        e.stopPropagation();
-                        e.dataTransfer.dropEffect = draggedDocId ? 'move' : 'copy';
-                        if (dragOverTarget !== folder.id) {
-                          setDragOverTarget(folder.id);
-                        }
-                      }}
-                      onDragLeave={() => {
-                        if (dragOverTarget === folder.id) {
+                      key={folder.id}
+                      data-testid={`reader-folder-${folder.id}`}
+                      data-folder-kind="volume"
+                      className="flex flex-col"
+                    >
+                      <div
+                        data-testid={`reader-folder-header-${folder.id}`}
+                        draggable={!isEditingThis}
+                        onDragStart={(e) => {
+                          e.stopPropagation();
+                          setDraggedDocId(null);
+                          setDraggedVolumeId(folder.id);
+                          e.dataTransfer.effectAllowed = 'move';
+                          e.dataTransfer.setData('application/x-dmplan-volume', folder.id);
+                        }}
+                        onDragEnd={() => {
+                          setDraggedVolumeId(null);
                           setDragOverTarget(null);
-                        }
-                      }}
-                      onDrop={(e) => {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        setDragOverTarget(null);
-                        if (
-                          !draggedDocId &&
-                          e.dataTransfer?.files &&
-                          e.dataTransfer.files.length > 0
-                        ) {
-                          openBookImportModal(folder.id, Array.from(e.dataTransfer.files));
-                          return;
-                        }
-                        const droppedId =
-                          draggedDocId || e.dataTransfer.getData('text/plain');
-                        setDraggedDocId(null);
-                        if (droppedId) {
-                          moveDocToFolder(droppedId, folder.id);
-                        }
-                      }}
-                      className={cn(
-                        'group/folder flex min-w-0 items-center gap-1 rounded-lg px-1.5 py-1.5 text-[13px] transition-all duration-200',
-                        isDropOver
-                          ? 'bg-primary/14 ring-2 ring-primary/45'
-                          : containsActiveDoc && !isExpanded
-                          ? 'bg-primary/[0.08] text-brand-ink'
-                          : folderMatched
-                          ? 'bg-primary/[0.07]'
-                          : 'hover:bg-muted/80'
-                      )}
-                    >
-                      {isEditingThis ? (
-                        <form
-                          onSubmit={(e) => {
-                            e.preventDefault();
-                            handleCommitRenameFolder(folder.id);
-                          }}
-                          className="flex min-w-0 flex-1 items-center gap-1"
-                        >
-                          <Input
-                            autoFocus
-                            value={editingFolderName}
-                            onChange={(e) => setEditingFolderName(e.target.value)}
-                            onBlur={() => handleCommitRenameFolder(folder.id)}
-                            onKeyDown={(e) => {
-                              if (e.key === 'Escape') setEditingFolderId(null);
+                        }}
+                        onDragOver={(e) => {
+                          if (
+                            !draggedDocId &&
+                            !e.dataTransfer?.types?.includes('Files')
+                          ) {
+                            return;
+                          }
+                          e.preventDefault();
+                          e.stopPropagation();
+                          e.dataTransfer.dropEffect = draggedDocId ? 'move' : 'copy';
+                          if (dragOverTarget !== folder.id) {
+                            setDragOverTarget(folder.id);
+                          }
+                        }}
+                        onDragLeave={() => {
+                          if (dragOverTarget === folder.id) {
+                            setDragOverTarget(null);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setDragOverTarget(null);
+                          if (
+                            !draggedDocId &&
+                            !draggedVolumeId &&
+                            e.dataTransfer?.files &&
+                            e.dataTransfer.files.length > 0
+                          ) {
+                            openBookImportModal(
+                              folder.id,
+                              Array.from(e.dataTransfer.files),
+                              resolvedCatByVolume.get(folder.id) ?? null
+                            );
+                            return;
+                          }
+                          const droppedId =
+                            draggedDocId || e.dataTransfer.getData('text/plain');
+                          setDraggedDocId(null);
+                          if (droppedId) {
+                            moveDocToFolder(droppedId, folder.id);
+                          }
+                        }}
+                        className={cn(
+                          'group/folder flex min-w-0 items-center gap-1 rounded-lg px-1.5 py-1.5 text-[13px] transition-all duration-200',
+                          draggedVolumeId === folder.id && 'opacity-50',
+                          isDropOver
+                            ? 'bg-primary/14 ring-2 ring-primary/45'
+                            : containsActiveDoc && !isExpanded
+                            ? 'bg-primary/[0.08] text-brand-ink'
+                            : folderMatched
+                            ? 'bg-primary/[0.07]'
+                            : 'hover:bg-muted/80'
+                        )}
+                      >
+                        {isEditingThis ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              handleCommitRenameFolder(folder.id);
                             }}
-                            className="h-6 bg-card px-1.5 text-xs"
-                          />
-                          <button
-                            type="submit"
-                            className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-primary hover:bg-primary/12"
+                            className="flex min-w-0 flex-1 items-center gap-1"
                           >
-                            <Check className="size-3.5" />
-                          </button>
-                        </form>
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            aria-expanded={isExpanded}
-                            data-testid={`reader-folder-toggle-${folder.id}`}
-                            onClick={() => toggleFolderExpanded(folder.id)}
-                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none"
-                          >
-                            <ChevronRight
-                              className={cn(
-                                'size-3.5 shrink-0 text-muted-foreground transition-transform duration-250 ease-smooth motion-reduce:transition-none',
-                                isExpanded && 'rotate-90 text-primary'
-                              )}
+                            <Input
+                              autoFocus
+                              value={editingFolderName}
+                              onChange={(e) => setEditingFolderName(e.target.value)}
+                              onBlur={() => handleCommitRenameFolder(folder.id)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Escape') setEditingFolderId(null);
+                              }}
+                              className="h-6 bg-card px-1.5 text-xs"
                             />
-                            {isExpanded ? (
-                              <FolderOpen className="size-4 shrink-0 text-primary" />
-                            ) : (
-                              <Folder className="size-4 shrink-0 text-primary/80" />
+                            <button
+                              type="submit"
+                              className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-primary hover:bg-primary/12"
+                            >
+                              <Check className="size-3.5" />
+                            </button>
+                          </form>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              data-testid={`reader-folder-toggle-${folder.id}`}
+                              onClick={() => toggleFolderExpanded(folder.id)}
+                              title={
+                                isNestedInCategory
+                                  ? `多章书卷《${folder.name}》（共 ${docs.length} 章，可拖拽移出分类）`
+                                  : `多章书卷《${folder.name}》（共 ${docs.length} 章，可拖入分类文件夹）`
+                              }
+                              className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none"
+                            >
+                              <ChevronRight
+                                className={cn(
+                                  'size-3.5 shrink-0 text-muted-foreground transition-transform duration-250 ease-smooth motion-reduce:transition-none',
+                                  isExpanded && 'rotate-90 text-primary'
+                                )}
+                              />
+                              <BookOpen
+                                className={cn(
+                                  'size-3.5 shrink-0',
+                                  isExpanded ? 'text-primary' : 'text-primary/80'
+                                )}
+                              />
+                              <span className="truncate font-semibold text-foreground">
+                                {folder.name}
+                              </span>
+                            </button>
+
+                            <Badge
+                              variant="soft"
+                              data-testid={`reader-folder-count-${folder.id}`}
+                              className="h-4.5 shrink-0 px-1.5 text-[10.5px] tabular-nums"
+                            >
+                              {docs.length}
+                            </Badge>
+
+                            <button
+                              type="button"
+                              data-testid={`reader-rename-folder-btn-${folder.id}`}
+                              onClick={() => {
+                                setEditingFolderId(folder.id);
+                                setEditingFolderName(folder.name);
+                              }}
+                              title="重命名书卷"
+                              className="hidden size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground group-hover/folder:inline-flex hover:bg-background hover:text-foreground"
+                            >
+                              <Pencil className="size-3" />
+                            </button>
+                            <button
+                              type="button"
+                              data-testid={`reader-delete-folder-btn-${folder.id}`}
+                              onClick={() => handleDeleteFolderInternal(folder.id)}
+                              title="解散书卷（保留内部章节书目）"
+                              className="hidden size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground group-hover/folder:inline-flex hover:bg-again-soft hover:text-again"
+                            >
+                              <Trash2 className="size-3" />
+                            </button>
+                          </>
+                        )}
+                      </div>
+
+                      <div
+                        data-testid={`reader-folder-body-${folder.id}`}
+                        data-expanded={isExpanded ? 'true' : 'false'}
+                        className={cn(
+                          'grid transition-[grid-template-rows,opacity] duration-300 ease-smooth motion-reduce:transition-none',
+                          isExpanded
+                            ? 'grid-rows-[1fr] opacity-100'
+                            : 'pointer-events-none grid-rows-[0fr] opacity-0'
+                        )}
+                      >
+                        <div className="min-h-0 overflow-hidden">
+                          <div
+                            className={cn(
+                              'mt-0.5 ml-3 flex flex-col gap-0.5 border-l border-primary/25 py-0.5 pl-2 transition-transform duration-300 ease-smooth motion-reduce:transition-none',
+                              isExpanded ? 'translate-y-0' : '-translate-y-1'
                             )}
-                            <span className="truncate font-semibold text-foreground">
-                              {folder.name}
-                            </span>
-                          </button>
-
-                          <Badge
-                            variant="soft"
-                            className="h-4.5 shrink-0 px-1.5 text-[10.5px] tabular-nums"
                           >
-                            {docs.length}
-                          </Badge>
-
-                          <button
-                            type="button"
-                            data-testid={`reader-rename-folder-btn-${folder.id}`}
-                            onClick={() => {
-                              setEditingFolderId(folder.id);
-                              setEditingFolderName(folder.name);
-                            }}
-                            title="重命名文件夹"
-                            className="hidden size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground group-hover/folder:inline-flex hover:bg-background hover:text-foreground"
-                          >
-                            <Pencil className="size-3" />
-                          </button>
-                          <button
-                            type="button"
-                            data-testid={`reader-delete-folder-btn-${folder.id}`}
-                            onClick={() => handleDeleteFolderInternal(folder.id)}
-                            title="解散文件夹（保留内部书目）"
-                            className="hidden size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground group-hover/folder:inline-flex hover:bg-again-soft hover:text-again"
-                          >
-                            <Trash2 className="size-3" />
-                          </button>
-                        </>
-                      )}
-                    </div>
-
-                    {/* Smooth CSS Grid 0fr <-> 1fr Expand / Collapse Accordion */}
-                    <div
-                      data-testid={`reader-folder-body-${folder.id}`}
-                      data-expanded={isExpanded ? 'true' : 'false'}
-                      className={cn(
-                        'grid transition-[grid-template-rows,opacity] duration-300 ease-smooth motion-reduce:transition-none',
-                        isExpanded
-                          ? 'grid-rows-[1fr] opacity-100'
-                          : 'pointer-events-none grid-rows-[0fr] opacity-0'
-                      )}
-                    >
-                      <div className="min-h-0 overflow-hidden">
-                        <div
-                          className={cn(
-                            'mt-0.5 ml-3 flex flex-col gap-0.5 border-l border-primary/25 py-0.5 pl-2 transition-transform duration-300 ease-smooth motion-reduce:transition-none',
-                            isExpanded ? 'translate-y-0' : '-translate-y-1'
-                          )}
-                        >
-                          {docs.length === 0 ? (
-                            <div className="px-2 py-1.5 text-[11.5px] text-muted-foreground/75">
-                              拖拽书目到此或点书目右侧图标移入
-                            </div>
-                          ) : (
-                            docs.map((doc) => renderBookRow(doc))
-                          )}
+                            {docs.length === 0 ? (
+                              <div className="px-2 py-1.5 text-[11.5px] text-muted-foreground/75">
+                                拖拽章节到此或点书目右侧图标并入书卷
+                              </div>
+                            ) : (
+                              docs.map((doc) => renderBookRow(doc))
+                            )}
+                          </div>
                         </div>
                       </div>
                     </div>
-                  </div>
+                  );
+                };
+
+                return (
+                  <>
+                    {/* Level 1: Category Folders (e.g. 基础 / 考研 / 六级 — synced 1-to-1 with 3D Bookshelf) */}
+                    {visibleCategoryEntries.map(
+                      ({
+                        folder,
+                        nestedVolumes,
+                        directDocs,
+                        totalItemCount,
+                        folderMatched,
+                      }) => {
+                        const isExpanded = isFilteringShelf
+                          ? true
+                          : expandedFolderIds.has(folder.id);
+                        const isEditingThis = editingFolderId === folder.id;
+                        const isDropOver = dragOverTarget === folder.id;
+                        const containsActiveDoc =
+                          directDocs.some((d) => d.id === activeDoc.id) ||
+                          nestedVolumes.some((nv) =>
+                            nv.docs.some((d) => d.id === activeDoc.id)
+                          );
+
+                        return (
+                          <div
+                            key={folder.id}
+                            data-testid={`reader-folder-${folder.id}`}
+                            data-folder-kind="category"
+                            className="flex flex-col"
+                          >
+                            <div
+                              data-testid={`reader-folder-header-${folder.id}`}
+                              onDragOver={(e) => {
+                                if (
+                                  !draggedDocId &&
+                                  !draggedVolumeId &&
+                                  !e.dataTransfer?.types?.includes('Files')
+                                ) {
+                                  return;
+                                }
+                                e.preventDefault();
+                                e.stopPropagation();
+                                e.dataTransfer.dropEffect =
+                                  draggedDocId || draggedVolumeId ? 'move' : 'copy';
+                                if (dragOverTarget !== folder.id) {
+                                  setDragOverTarget(folder.id);
+                                }
+                              }}
+                              onDragLeave={() => {
+                                if (dragOverTarget === folder.id) {
+                                  setDragOverTarget(null);
+                                }
+                              }}
+                              onDrop={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                setDragOverTarget(null);
+                                if (
+                                  !draggedDocId &&
+                                  !draggedVolumeId &&
+                                  e.dataTransfer?.files &&
+                                  e.dataTransfer.files.length > 0
+                                ) {
+                                  openBookImportModal(
+                                    null,
+                                    Array.from(e.dataTransfer.files),
+                                    folder.id
+                                  );
+                                  return;
+                                }
+                                const droppedVolId =
+                                  draggedVolumeId ||
+                                  e.dataTransfer.getData('application/x-dmplan-volume');
+                                if (droppedVolId) {
+                                  setDraggedVolumeId(null);
+                                  moveVolumeToCategory(droppedVolId, folder.id);
+                                  return;
+                                }
+                                const droppedDocId =
+                                  draggedDocId || e.dataTransfer.getData('text/plain');
+                                setDraggedDocId(null);
+                                if (droppedDocId) {
+                                  moveDocToFolder(droppedDocId, folder.id);
+                                }
+                              }}
+                              className={cn(
+                                'group/folder flex min-w-0 items-center gap-1 rounded-lg px-1.5 py-1.5 text-[13px] transition-all duration-200',
+                                isDropOver
+                                  ? 'bg-primary/14 ring-2 ring-primary/45'
+                                  : containsActiveDoc && !isExpanded
+                                  ? 'bg-primary/[0.08] text-brand-ink'
+                                  : folderMatched
+                                  ? 'bg-primary/[0.07]'
+                                  : 'hover:bg-muted/80'
+                              )}
+                            >
+                              {isEditingThis ? (
+                                <form
+                                  onSubmit={(e) => {
+                                    e.preventDefault();
+                                    handleCommitRenameFolder(folder.id);
+                                  }}
+                                  className="flex min-w-0 flex-1 items-center gap-1"
+                                >
+                                  <Input
+                                    autoFocus
+                                    value={editingFolderName}
+                                    onChange={(e) =>
+                                      setEditingFolderName(e.target.value)
+                                    }
+                                    onBlur={() => handleCommitRenameFolder(folder.id)}
+                                    onKeyDown={(e) => {
+                                      if (e.key === 'Escape') setEditingFolderId(null);
+                                    }}
+                                    className="h-6 bg-card px-1.5 text-xs"
+                                  />
+                                  <button
+                                    type="submit"
+                                    className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-primary hover:bg-primary/12"
+                                  >
+                                    <Check className="size-3.5" />
+                                  </button>
+                                </form>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    aria-expanded={isExpanded}
+                                    data-testid={`reader-folder-toggle-${folder.id}`}
+                                    onClick={() => toggleFolderExpanded(folder.id)}
+                                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left outline-none"
+                                  >
+                                    <ChevronRight
+                                      className={cn(
+                                        'size-3.5 shrink-0 text-muted-foreground transition-transform duration-250 ease-smooth motion-reduce:transition-none',
+                                        isExpanded && 'rotate-90 text-primary'
+                                      )}
+                                    />
+                                    {isExpanded ? (
+                                      <FolderOpen className="size-4 shrink-0 text-primary" />
+                                    ) : (
+                                      <Folder className="size-4 shrink-0 text-primary/80" />
+                                    )}
+                                    <span className="truncate font-semibold text-foreground">
+                                      {folder.name}
+                                    </span>
+                                  </button>
+
+                                  <Badge
+                                    variant="soft"
+                                    data-testid={`reader-folder-count-${folder.id}`}
+                                    className="h-4.5 shrink-0 px-1.5 text-[10.5px] tabular-nums"
+                                  >
+                                    {totalItemCount}
+                                  </Badge>
+
+                                  <button
+                                    type="button"
+                                    data-testid={`reader-rename-folder-btn-${folder.id}`}
+                                    onClick={() => {
+                                      setEditingFolderId(folder.id);
+                                      setEditingFolderName(folder.name);
+                                    }}
+                                    title="重命名分类文件夹"
+                                    className="hidden size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground group-hover/folder:inline-flex hover:bg-background hover:text-foreground"
+                                  >
+                                    <Pencil className="size-3" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    data-testid={`reader-delete-folder-btn-${folder.id}`}
+                                    onClick={() => handleDeleteFolderInternal(folder.id)}
+                                    title="移除分类文件夹（保留内部藏书）"
+                                    className="hidden size-5 shrink-0 cursor-pointer items-center justify-center rounded text-muted-foreground group-hover/folder:inline-flex hover:bg-again-soft hover:text-again"
+                                  >
+                                    <Trash2 className="size-3" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+
+                            {/* Smooth CSS Grid 0fr <-> 1fr Expand / Collapse Accordion */}
+                            <div
+                              data-testid={`reader-folder-body-${folder.id}`}
+                              data-expanded={isExpanded ? 'true' : 'false'}
+                              className={cn(
+                                'grid transition-[grid-template-rows,opacity] duration-300 ease-smooth motion-reduce:transition-none',
+                                isExpanded
+                                  ? 'grid-rows-[1fr] opacity-100'
+                                  : 'pointer-events-none grid-rows-[0fr] opacity-0'
+                              )}
+                            >
+                              <div className="min-h-0 overflow-hidden">
+                                <div
+                                  className={cn(
+                                    'mt-0.5 ml-3 flex flex-col gap-0.5 border-l border-primary/25 py-0.5 pl-2 transition-transform duration-300 ease-smooth motion-reduce:transition-none',
+                                    isExpanded ? 'translate-y-0' : '-translate-y-1'
+                                  )}
+                                >
+                                  {totalItemCount === 0 ? (
+                                    <div className="px-2 py-1.5 text-[11.5px] text-muted-foreground/75">
+                                      拖拽书目或书卷到此，或点右侧图标归入
+                                    </div>
+                                  ) : (
+                                    <>
+                                      {nestedVolumes.map((nv) =>
+                                        renderVolumeAccordion(nv, true)
+                                      )}
+                                      {directDocs.map((doc) => renderBookRow(doc))}
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      }
+                    )}
+
+                    {/* Level 1 Root Multi-Chapter Volumes (uncategorized volumes) */}
+                    {visibleRootVolumeEntries.map((rv) =>
+                      renderVolumeAccordion(rv, false)
+                    )}
+                  </>
                 );
-              })}
+              })()}
 
               {/* Unfiled Documents Section */}
-              {folders.length > 0 && (visibleUnfiledDocs.length > 0 || draggedDocId) && (
-                <div
-                  data-testid="reader-unfiled-dropzone"
-                  onDragOver={(e) => {
-                    if (!draggedDocId) return;
-                    e.preventDefault();
-                    if (dragOverTarget !== '__unfiled__') {
-                      setDragOverTarget('__unfiled__');
-                    }
-                  }}
-                  onDragLeave={() => {
-                    if (dragOverTarget === '__unfiled__') {
+              {folders.length > 0 &&
+                (visibleUnfiledDocs.length > 0 || draggedDocId || draggedVolumeId) && (
+                  <div
+                    data-testid="reader-unfiled-dropzone"
+                    onDragOver={(e) => {
+                      if (!draggedDocId && !draggedVolumeId) return;
+                      e.preventDefault();
+                      if (dragOverTarget !== '__unfiled__') {
+                        setDragOverTarget('__unfiled__');
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverTarget === '__unfiled__') {
+                        setDragOverTarget(null);
+                      }
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
                       setDragOverTarget(null);
-                    }
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    const droppedId =
-                      draggedDocId || e.dataTransfer.getData('text/plain');
-                    setDragOverTarget(null);
-                    setDraggedDocId(null);
-                    if (droppedId) {
-                      moveDocToFolder(droppedId, null);
-                    }
-                  }}
-                  className={cn(
-                    'mt-1 rounded-md px-2 py-1 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase transition-colors',
-                    dragOverTarget === '__unfiled__' &&
-                      'bg-primary/12 text-brand-ink ring-1 ring-primary/40'
-                  )}
-                >
-                  未归档书目 ({visibleUnfiledDocs.length})
-                </div>
-              )}
+                      const droppedVolId =
+                        draggedVolumeId ||
+                        e.dataTransfer.getData('application/x-dmplan-volume');
+                      if (droppedVolId) {
+                        setDraggedVolumeId(null);
+                        moveVolumeToCategory(droppedVolId, null);
+                        return;
+                      }
+                      const droppedId =
+                        draggedDocId || e.dataTransfer.getData('text/plain');
+                      setDraggedDocId(null);
+                      if (droppedId) {
+                        moveDocToFolder(droppedId, null);
+                      }
+                    }}
+                    className={cn(
+                      'mt-1 rounded-md px-2 py-1 text-[10.5px] font-semibold tracking-wider text-muted-foreground uppercase transition-colors',
+                      dragOverTarget === '__unfiled__' &&
+                        'bg-primary/12 text-brand-ink ring-1 ring-primary/40'
+                    )}
+                  >
+                    未归档书目 ({visibleUnfiledDocs.length})
+                  </div>
+                )}
 
               <div className="flex flex-col gap-0.5">
                 {visibleUnfiledDocs.map((doc) => renderBookRow(doc))}
@@ -2167,8 +2758,13 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
               title={activeDoc.title}
               sourceMediaUri={activeDoc.sourceMediaUri}
               initialPage={activeDoc.lastPdfPage || 1}
+              initialPageLayout={activeDoc.pdfPageLayout || 'single'}
+              initialSpreadCoverSolo={Boolean(activeDoc.pdfSpreadCoverSolo)}
               jumpRequest={pdfJumpRequest}
               fallbackPageCount={activeDoc.pageCount || 1}
+              onLayoutMetaChange={(patch) =>
+                updateDocMetaInternal(activeDoc.id, patch)
+              }
               noteValue={
                 noteScope === 'section' && activeSection
                   ? getEffectiveSectionNote(activeSection)
