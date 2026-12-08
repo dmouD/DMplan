@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	defaultAppVersion            = "1.1.0"
+	defaultAppVersion            = "1.1.1"
 	defaultReleaseAPIURL         = "https://api.github.com/repos/dmouD/DMplan/releases/latest"
 	defaultReleasesURL           = "https://github.com/dmouD/DMplan/releases"
 	inlineImportedBinaryMaxBytes = 16 * 1024 * 1024
