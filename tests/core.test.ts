@@ -9,6 +9,7 @@ import {
 } from '../src/core/fsrs';
 import {
   computeDhpRecallProb,
+  computeEmpiricalForgettingPoints,
   computeMemoryPersistence,
   getSspMmcPolicyTable,
   lookupSspOptimalSchedule,
@@ -79,7 +80,7 @@ import {
   migrateDatabaseIfNeeded,
   saveDMplanDatabase,
 } from '../src/core/storage';
-import type { DMplanDesktopAPI } from '../src/types/models';
+import type { DMplanDesktopAPI, ReviewLogEntry } from '../src/types/models';
 
 describe('FSRS v5 Spaced Repetition Engine', () => {
   it('guarantees R(S, S) == 0.90 mathematical identity', () => {
@@ -1915,5 +1916,60 @@ deck: 操作系统 / 第2章 进程与线程
     // Single-page PDF boundary
     expect(computePdfSpreadPages(1, 1, false)).toEqual([1]);
     expect(computePdfSpreadPages(1, 1, true)).toEqual([1]);
+  });
+
+  it('groups empirical recall points by the ACTUAL elapsed interval, not the next scheduledDays assigned after rating', () => {
+    const base = Date.parse('2026-12-01T09:00:00Z');
+    const at = (days: number) => new Date(base + days * 86_400_000).toISOString();
+    const mk = (
+      id: string,
+      cardId: string,
+      days: number,
+      rating: 1 | 2 | 3 | 4,
+      scheduledDays: number,
+      extra: Partial<ReviewLogEntry> = {}
+    ): ReviewLogEntry => ({
+      id,
+      cardId,
+      deckId: 'd',
+      rating,
+      stateBefore: 'review',
+      stateAfter: 'review',
+      stabilityBefore: 3,
+      stabilityAfter: 5,
+      difficultyAfter: 5,
+      scheduledDays,
+      durationMs: 1000,
+      reviewedAt: at(days),
+      dateKey: at(days).slice(0, 10),
+      ...extra,
+    });
+
+    const logs: ReviewLogEntry[] = [
+      // card A: first exposure, then a 5-day gap -> forgotten (next interval = 1 day)
+      mk('a0', 'A', 0, 3, 5, { stateBefore: 'new' }),
+      mk('a1', 'A', 5, 1, 1),
+      // card B: 5-day gap -> recalled (next interval = 12 days)
+      mk('b0', 'B', 0, 3, 5, { stateBefore: 'new' }),
+      mk('b1', 'B', 5, 3, 12),
+      // same-day consolidation repeat must be ignored
+      mk('b2', 'B', 5.01, 3, 12, { isSameDayConsolidation: true }),
+      // explicit elapsedDays recorded at rating time wins over the log sequence
+      mk('c1', 'C', 20, 4, 30, { elapsedDays: 1 }),
+    ];
+
+    const points = computeEmpiricalForgettingPoints(logs);
+    const five = points.find((p) => p.dayBucket === 5)!;
+    expect(five.sampleCount).toBe(2);
+    expect(five.empiricalRetention).toBe(50); // 1 of 2 recalled, NOT 100% by construction
+    expect(five.meanElapsedDays).toBe(5);
+
+    const one = points.find((p) => p.dayBucket === 1)!;
+    expect(one.sampleCount).toBe(1);
+    expect(one.empiricalRetention).toBe(100);
+
+    // Old (buggy) grouping would have put the forgotten review in the 1-day bucket
+    // and the recalled one in the 12-day bucket.
+    expect(points.find((p) => p.dayBucket === 12)).toBeUndefined();
   });
 });

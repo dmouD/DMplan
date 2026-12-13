@@ -724,6 +724,10 @@ export const App: React.FC = () => {
       const logId = `log_${Date.now().toString(36)}_${Math.random()
         .toString(36)
         .slice(2, 6)}`;
+      const lastReviewMs = card.fsrs.lastReview ? Date.parse(card.fsrs.lastReview) : NaN;
+      const elapsedDays = Number.isFinite(lastReviewMs)
+        ? Number(Math.max(0, (now.getTime() - lastReviewMs) / 86_400_000).toFixed(3))
+        : undefined;
       const logEntry: ReviewLogEntry = {
         id: logId,
         cardId: card.id,
@@ -735,6 +739,7 @@ export const App: React.FC = () => {
         stabilityAfter: nextState.stability,
         difficultyAfter: nextState.difficulty,
         scheduledDays: nextState.scheduledDays,
+        elapsedDays,
         durationMs,
         reviewedAt: now.toISOString(),
         dateKey: toLocalDateKey(now),

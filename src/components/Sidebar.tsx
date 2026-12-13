@@ -104,9 +104,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const navRef = useRef<HTMLElement | null>(null);
   const [indicator, setIndicator] = useState({ top: 0, height: 0 });
 
-  // Quick deck tree collapse/expand state (whole section + per-parent-deck)
-  const [treeSectionCollapsed, setTreeSectionCollapsed] = useState(false);
-  const [collapsedDeckIds, setCollapsedDeckIds] = useState<Set<string>>(() => new Set());
+  // Quick deck tree collapse/expand state (default: collapsed on launch, sub-chapters collapsed via whitelist)
+  const [treeSectionCollapsed, setTreeSectionCollapsed] = useState(true);
+  const [expandedDeckIds, setExpandedDeckIds] = useState<Set<string>>(() => new Set());
 
   const expandableDeckIds = useMemo(() => {
     const ids: string[] = [];
@@ -124,11 +124,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const allSubtreesCollapsed =
     expandableDeckIds.length > 0 &&
-    deckTree.every((r) => r.children.length === 0 || collapsedDeckIds.has(r.id));
+    !expandableDeckIds.some((id) => expandedDeckIds.has(id));
 
   const toggleDeckSubtree = (e: React.MouseEvent, deckId: string) => {
     e.stopPropagation();
-    setCollapsedDeckIds((prev) => {
+    setExpandedDeckIds((prev) => {
       const next = new Set(prev);
       if (next.has(deckId)) {
         next.delete(deckId);
@@ -142,9 +142,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const toggleAllSubtrees = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (allSubtreesCollapsed) {
-      setCollapsedDeckIds(new Set());
+      setExpandedDeckIds(new Set(expandableDeckIds));
     } else {
-      setCollapsedDeckIds(new Set(expandableDeckIds));
+      setExpandedDeckIds(new Set());
     }
   };
 
@@ -237,7 +237,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     nodes.map((node) => {
       const dueCount = dueByDeckId.get(node.id) ?? 0;
       const hasChildren = node.children.length > 0;
-      const isCollapsed = collapsedDeckIds.has(node.id);
+      const isCollapsed = !expandedDeckIds.has(node.id);
       const isSelected = activeTab === 'decks' && selectedDeckId === node.id;
 
       return (

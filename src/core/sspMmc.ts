@@ -569,11 +569,21 @@ export function computePersistenceBreakdown(cards: StudyCard[]): PersistenceStag
 }
 
 export interface EmpiricalCurvePoint {
+  /** Stable bucket label in days (used as React key). */
   dayBucket: number;
+  /** Mean actual elapsed interval (days) of the samples in this bucket — the x position. */
+  meanElapsedDays: number;
   empiricalRetention: number;
   sampleCount: number;
 }
 
+/**
+ * Empirical recall rate grouped by the ACTUAL interval since the previous review.
+ *
+ * Note: `scheduledDays` on a log is the NEXT interval assigned after rating, which is
+ * determined by the rating itself (忘记 → 1 day, 熟知 → ≥ 7 days). Grouping by it is
+ * circular and makes longer buckets ~100% by construction, so we never use it here.
+ */
 export function computeEmpiricalForgettingPoints(
   reviewLogs: ReviewLogEntry[]
 ): EmpiricalCurvePoint[] {
@@ -581,21 +591,44 @@ export function computeEmpiricalForgettingPoints(
     { labelDay: 1, min: 0.5, max: 2.5 },
     { labelDay: 5, min: 2.5, max: 8 },
     { labelDay: 12, min: 8, max: 18 },
-    { labelDay: 24, min: 18, max: 45 },
+    { labelDay: 24, min: 18, max: 31 },
   ];
+
+  // Derive each review's real elapsed interval: prefer the value recorded at rating time,
+  // otherwise fall back to the time since the same card's previous logged review.
+  const ordered = reviewLogs
+    .map((l) => ({ log: l, t: Date.parse(l.reviewedAt) }))
+    .filter((x) => Number.isFinite(x.t))
+    .sort((a, b) => a.t - b.t);
+
+  const lastReviewByCard = new Map<string, number>();
+  const samples: { elapsed: number; recalled: boolean }[] = [];
+  for (const { log, t } of ordered) {
+    const prevT = lastReviewByCard.get(log.cardId);
+    lastReviewByCard.set(log.cardId, t);
+
+    // First exposures and same-day consolidation repeats aren't retention measurements
+    if (log.stateBefore === 'new' || log.isSameDayConsolidation) continue;
+
+    const elapsed =
+      typeof log.elapsedDays === 'number' && Number.isFinite(log.elapsedDays)
+        ? log.elapsedDays
+        : prevT !== undefined
+          ? (t - prevT) / 86_400_000
+          : NaN;
+    if (!Number.isFinite(elapsed)) continue;
+    samples.push({ elapsed, recalled: log.rating >= 3 });
+  }
 
   return buckets
     .map((b) => {
-      const matching = reviewLogs.filter(
-        (l) =>
-          l.stateBefore !== 'new' &&
-          l.scheduledDays >= b.min &&
-          l.scheduledDays < b.max
-      );
+      const matching = samples.filter((s) => s.elapsed >= b.min && s.elapsed < b.max);
       if (matching.length === 0) return null;
-      const recalled = matching.filter((l) => l.rating >= 3).length;
+      const recalled = matching.filter((s) => s.recalled).length;
+      const meanElapsed = matching.reduce((sum, s) => sum + s.elapsed, 0) / matching.length;
       return {
         dayBucket: b.labelDay,
+        meanElapsedDays: Number(meanElapsed.toFixed(1)),
         empiricalRetention: Number(((recalled / matching.length) * 100).toFixed(1)),
         sampleCount: matching.length,
       };

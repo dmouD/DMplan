@@ -164,6 +164,11 @@ export interface ReviewLogEntry {
   stabilityAfter: number;
   difficultyAfter: number;
   scheduledDays: number;
+  /**
+   * Actual days elapsed since this card's previous review, measured at rating time.
+   * Optional: older logs don't have it and are derived from the log sequence instead.
+   */
+  elapsedDays?: number;
   durationMs: number;
   reviewedAt: string;
   dateKey: string; // Local YYYY-MM-DD
