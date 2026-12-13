@@ -12,11 +12,14 @@ import {
   ShieldCheck,
   Sparkles,
   Trash2,
+  Undo2,
   Unlock,
 } from 'lucide-react';
-import { DMplanDatabase, PlanTask } from '../types/models';
-import { computeDeckStats } from '../core/analytics';
+import { DMplanDatabase, PlanTask, PostponeMode } from '../types/models';
+import { buildDeckTree, computeDeckStats, DeckNode } from '../core/analytics';
 import { toLocalDateKey } from '../core/fsrs';
+import { planSmartPostpone, PostponePlanOptions } from '../core/postpone';
+import { useStudyClock } from '../core/studyClock';
 import { PomodoroController, usePomodoro } from '../core/usePomodoro';
 import { PlannerDatePicker } from './PlannerDatePicker';
 import {
@@ -63,6 +66,7 @@ import { cn } from '@/lib/utils';
 interface PlannerFocusViewProps {
   db: DMplanDatabase;
   pomodoro?: PomodoroController;
+  initialPostponeMode?: PostponeMode;
   onAddTask: (task: Omit<PlanTask, 'id' | 'createdAt'>) => void;
   onToggleTask: (taskId: string) => void;
   onDeleteTask: (taskId: string) => void;
@@ -72,21 +76,27 @@ interface PlannerFocusViewProps {
     linkedDeckId?: string;
     note?: string;
   }) => void;
-  onPostponeAllDue: (days: number) => void;
+  onPostponeAllDue?: (days: number) => void;
+  onApplySmartPostpone?: (options: PostponePlanOptions) => void;
+  onUndoLastPostpone?: () => void;
   onStartDeckStudy?: (deckId: string) => void;
 }
 
 export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
   db,
   pomodoro: externalPomodoro,
+  initialPostponeMode,
   onAddTask,
   onToggleTask,
   onDeleteTask,
   onRecordFocusSession,
   onPostponeAllDue,
+  onApplySmartPostpone,
+  onUndoLastPostpone,
   onStartDeckStudy,
 }) => {
-  const todayKey = toLocalDateKey(new Date());
+  const liveNow = useStudyClock(db.settings.dayRolloverHour);
+  const todayKey = toLocalDateKey(liveNow);
 
   // Fallback local Pomodoro controller when mounted standalone (e.g. unit tests)
   const fallbackPomodoro = usePomodoro({
@@ -103,9 +113,64 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
   const [estimatedMinutes] = useState(25);
   const [linkedDeckId, setLinkedDeckId] = useState('');
 
-  // Local UI state for emergency exit dialog & vacation postpone selector
+  // Local UI state for emergency exit dialog & smart workload relief controls
   const [abandonDialogOpen, setAbandonDialogOpen] = useState(false);
+  const [postponeMode, setPostponeMode] = useState<PostponeMode>(
+    initialPostponeMode ?? 'vacation'
+  );
+  const [postponeDeckId, setPostponeDeckId] = useState<string>('');
   const [postponeDays, setPostponeDays] = useState(1);
+  const [keepTodayLimit, setKeepTodayLimit] = useState(35);
+  const [mercySpreadDays, setMercySpreadDays] = useState(5);
+
+  React.useEffect(() => {
+    if (initialPostponeMode) {
+      setPostponeMode(initialPostponeMode);
+    }
+  }, [initialPostponeMode]);
+
+  const flattenedDeckOptions = useMemo(() => {
+    const out: Array<{ id: string; label: string }> = [];
+    const walk = (nodes: DeckNode[]) => {
+      for (const n of nodes) {
+        const indent = n.depth > 0 ? `${'　'.repeat(n.depth)}└ ` : '';
+        const suffix = n.children.length > 0 ? '（含子章节）' : '';
+        out.push({ id: n.id, label: `${indent}${n.name}${suffix}` });
+        if (n.children.length > 0) walk(n.children);
+      }
+    };
+    walk(buildDeckTree(db.decks));
+    return out;
+  }, [db.decks]);
+
+  const currentPostponeOptions = useMemo<PostponePlanOptions>(
+    () => ({
+      mode: postponeMode,
+      deckId: postponeDeckId || null,
+      vacationDays: postponeDays,
+      keepTodayLimit,
+      spreadDays: mercySpreadDays,
+    }),
+    [postponeMode, postponeDeckId, postponeDays, keepTodayLimit, mercySpreadDays]
+  );
+
+  const postponePreview = useMemo(
+    () => planSmartPostpone(db, currentPostponeOptions, liveNow),
+    [db, currentPostponeOptions, liveNow]
+  );
+
+  const previewBuckets7 = useMemo(
+    () => postponePreview.buckets.slice(0, 7),
+    [postponePreview.buckets]
+  );
+  const previewChartMax = useMemo(
+    () =>
+      Math.max(
+        4,
+        ...previewBuckets7.map((b) => Math.max(b.beforeCount, b.afterCount))
+      ),
+    [previewBuckets7]
+  );
 
   const {
     presetMinutes,
@@ -520,38 +585,321 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
             </CardContent>
           </Card>
 
-          {/* Workload / Vacation Postpone Card */}
-          <Card className="gap-4 py-5">
-            <CardHeader>
+          {/* Smart Workload Relief: Vacation Freeze & Backlog Mercy Card */}
+          <Card id="workload-postpone-card" className="gap-4 py-5">
+            <CardHeader className="pb-0">
               <CardTitle className="flex items-center gap-2 text-[15.5px] font-bold">
                 <Coffee className="size-[18px] text-chart-3" />
-                复习压力调节 · 假期免堆积顺延
+                复习压力调节 · 智能顺延与抗雪崩削峰
               </CardTitle>
               <CardDescription className="text-[12.5px] leading-relaxed">
-                遇到考试周、出差或休息日导致卡片堆积时，可将所有在学卡片的计划复习时间整体向后平移，避免任务雪崩带来畏难情绪。
+                不篡改真实记忆半衰期与历史记录；支持假期零打扰休眠，或按预测遗忘风险将超额积压柔和平摊到未来多天。
               </CardDescription>
             </CardHeader>
-            <CardContent>
-              <div className="flex gap-2">
-                <NativeSelect
-                  className="select-field"
-                  value={postponeDays}
-                  onChange={(e) => setPostponeDays(Number(e.target.value))}
-                >
-                  <NativeSelectOption value={1}>整体顺延 1 天</NativeSelectOption>
-                  <NativeSelectOption value={2}>整体顺延 2 天</NativeSelectOption>
-                  <NativeSelectOption value={3}>整体顺延 3 天</NativeSelectOption>
-                  <NativeSelectOption value={7}>整体顺延 7 天（长假模式）</NativeSelectOption>
-                </NativeSelect>
-                <Button
+
+            <CardContent className="flex flex-col gap-3.5">
+              {/* Dual Mode Segmented Switch */}
+              <div
+                role="tablist"
+                aria-label="复习压力调节模式"
+                data-testid="postpone-mode-tabs"
+                className="grid grid-cols-2 gap-1 rounded-xl border bg-muted/70 p-1"
+              >
+                <button
                   type="button"
-                  variant="outline"
-                  className="shrink-0"
-                  onClick={() => onPostponeAllDue(postponeDays)}
+                  role="tab"
+                  aria-selected={postponeMode === 'vacation'}
+                  data-testid="postpone-mode-vacation"
+                  onClick={() => setPostponeMode('vacation')}
+                  className={cn(
+                    'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all',
+                    postponeMode === 'vacation'
+                      ? 'bg-card text-foreground shadow-xs ring-1 ring-border'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
                 >
-                  执行顺延
-                </Button>
+                  假期休眠顺延
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={postponeMode === 'mercy'}
+                  data-testid="postpone-mode-mercy"
+                  onClick={() => setPostponeMode('mercy')}
+                  className={cn(
+                    'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all',
+                    postponeMode === 'mercy'
+                      ? 'bg-card text-foreground shadow-xs ring-1 ring-border'
+                      : 'text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  积压智能削峰
+                </button>
               </div>
+
+              {/* Target Deck Scope */}
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="postpone-deck-select" className="text-xs text-muted-foreground">
+                  作用牌组范围
+                </Label>
+                <NativeSelect
+                  id="postpone-deck-select"
+                  data-testid="postpone-deck-select"
+                  className="select-field"
+                  value={postponeDeckId}
+                  onChange={(e) => setPostponeDeckId(e.target.value)}
+                >
+                  <NativeSelectOption value="">
+                    全部知识牌组（全局统一调配）
+                  </NativeSelectOption>
+                  {flattenedDeckOptions.map((opt) => (
+                    <NativeSelectOption key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </NativeSelectOption>
+                  ))}
+                </NativeSelect>
+              </div>
+
+              {/* Mode-Specific Controls */}
+              {postponeMode === 'vacation' ? (
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-muted-foreground">休假免打扰天数（1 ~ 60 天）</span>
+                    <span className="font-semibold text-foreground tabular-nums">
+                      休眠 {postponeDays} 天后复工
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {[
+                      { days: 1, label: '1 天' },
+                      { days: 2, label: '2 天' },
+                      { days: 3, label: '3 天' },
+                      { days: 7, label: '7 天长假' },
+                    ].map((preset) => (
+                      <button
+                        key={preset.days}
+                        type="button"
+                        data-testid={`postpone-preset-${preset.days}`}
+                        onClick={() => setPostponeDays(preset.days)}
+                        className={cn(
+                          'cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-semibold transition-colors',
+                          postponeDays === preset.days
+                            ? 'border-primary bg-primary/12 text-primary'
+                            : 'bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
+                        )}
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                    <div className="ml-auto flex items-center gap-1.5">
+                      <Input
+                        type="number"
+                        min={1}
+                        max={60}
+                        aria-label="自定义休假天数"
+                        data-testid="postpone-vacation-days-input"
+                        value={postponeDays}
+                        onChange={(e) => {
+                          const raw = parseInt(e.target.value, 10);
+                          if (Number.isFinite(raw)) {
+                            setPostponeDays(Math.max(1, Math.min(60, raw)));
+                          }
+                        }}
+                        className="h-7 w-16 px-2 text-center text-xs tabular-nums"
+                      />
+                      <span className="text-xs text-muted-foreground">天</span>
+                    </div>
+                  </div>
+                  <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+                    将历史逾期积压卡与未来 {postponeDays} 天内到期卡推迟至复工后并自动平摊防爆仓；远期稳固卡保持原计划不动。
+                  </p>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2.5">
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-muted-foreground">今日优先保留张数（先救易忘卡）</span>
+                      <div className="flex items-center gap-1">
+                        <Input
+                          type="number"
+                          min={0}
+                          max={500}
+                          aria-label="今日保留复习张数"
+                          data-testid="postpone-mercy-keep-input"
+                          value={keepTodayLimit}
+                          onChange={(e) => {
+                            const raw = parseInt(e.target.value, 10);
+                            if (Number.isFinite(raw)) {
+                              setKeepTodayLimit(Math.max(0, Math.min(500, raw)));
+                            }
+                          }}
+                          className="h-7 w-16 px-2 text-center text-xs tabular-nums"
+                        />
+                        <span className="text-xs text-muted-foreground">张</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {[0, 20, 35, 50, 80].map((cap) => (
+                        <button
+                          key={cap}
+                          type="button"
+                          data-testid={`mercy-keep-preset-${cap}`}
+                          onClick={() => setKeepTodayLimit(cap)}
+                          className={cn(
+                            'cursor-pointer rounded-lg border px-2 py-1 text-xs font-semibold transition-colors',
+                            keepTodayLimit === cap
+                              ? 'border-primary bg-primary/12 text-primary'
+                              : 'bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
+                          )}
+                        >
+                          {cap === 0 ? '今日清零' : `留 ${cap} 张`}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2">
+                    <Label
+                      htmlFor="postpone-mercy-spread"
+                      className="text-xs text-muted-foreground"
+                    >
+                      超额稳固卡向后平摊窗口
+                    </Label>
+                    <NativeSelect
+                      id="postpone-mercy-spread"
+                      data-testid="postpone-mercy-spread-select"
+                      className="select-field w-36"
+                      value={mercySpreadDays}
+                      onChange={(e) => setMercySpreadDays(Number(e.target.value))}
+                    >
+                      <NativeSelectOption value={3}>未来 3 天均衡</NativeSelectOption>
+                      <NativeSelectOption value={5}>未来 5 天均衡</NativeSelectOption>
+                      <NativeSelectOption value={7}>未来 7 天均衡</NativeSelectOption>
+                      <NativeSelectOption value={14}>未来 14 天均衡</NativeSelectOption>
+                    </NativeSelect>
+                  </div>
+                </div>
+              )}
+
+              {/* Live Before/After Impact & 7-Day Load Preview */}
+              <div
+                data-testid="postpone-live-preview"
+                className="flex flex-col gap-2.5 rounded-xl border bg-subtle/60 p-3 text-xs"
+              >
+                <div className="grid grid-cols-3 gap-2 text-center">
+                  <div className="rounded-lg bg-card px-2 py-1.5">
+                    <div className="text-[11px] text-muted-foreground">今日待复习</div>
+                    <div
+                      data-testid="postpone-preview-today-delta"
+                      className="mt-0.5 font-bold text-foreground tabular-nums"
+                    >
+                      {postponePreview.dueTodayBefore} →{' '}
+                      <span className="text-primary">{postponePreview.dueTodayAfter}</span>
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-card px-2 py-1.5">
+                    <div className="text-[11px] text-muted-foreground">本次调配</div>
+                    <div
+                      data-testid="postpone-preview-affected"
+                      className="mt-0.5 font-bold text-foreground tabular-nums"
+                    >
+                      {postponePreview.affectedCount} 张
+                    </div>
+                  </div>
+                  <div className="rounded-lg bg-card px-2 py-1.5">
+                    <div className="text-[11px] text-muted-foreground">保护远期卡</div>
+                    <div
+                      data-testid="postpone-preview-protected"
+                      className="mt-0.5 font-bold text-muted-foreground tabular-nums"
+                    >
+                      {postponePreview.protectedFutureCount} 张不动
+                    </div>
+                  </div>
+                </div>
+
+                {/* Mini 7-day bar strip */}
+                <div className="grid grid-cols-7 gap-1.5 pt-1">
+                  {previewBuckets7.map((b) => {
+                    const barPct =
+                      b.afterCount === 0
+                        ? 0
+                        : Math.max(12, Math.round((b.afterCount / previewChartMax) * 100));
+                    return (
+                      <div
+                        key={b.dateKey}
+                        title={`${b.shortLabel} (${b.dateKey})：调配前 ${b.beforeCount} 张 → 调配后 ${b.afterCount} 张`}
+                        className="flex flex-col items-center gap-1"
+                      >
+                        <span className="text-[10.5px] font-semibold text-foreground tabular-nums">
+                          {b.isVacationOffDay && b.afterCount === 0 ? '休' : b.afterCount}
+                        </span>
+                        <div className="flex h-10 w-full items-end rounded-md bg-muted/80 p-0.5">
+                          <div
+                            style={{ height: `${barPct}%` }}
+                            className={cn(
+                              'w-full rounded-sm transition-all',
+                              b.addedCount > 0
+                                ? 'bg-primary'
+                                : b.afterCount > 0
+                                ? 'bg-primary/45'
+                                : 'bg-transparent'
+                            )}
+                          />
+                        </div>
+                        <span className="text-[10px] text-muted-foreground">
+                          {b.shortLabel}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Execute & Review-Safe Undo Actions */}
+              <Button
+                type="button"
+                data-testid="postpone-apply-btn"
+                disabled={postponePreview.affectedCount === 0}
+                onClick={() => {
+                  if (onApplySmartPostpone) {
+                    onApplySmartPostpone(currentPostponeOptions);
+                  } else if (onPostponeAllDue) {
+                    onPostponeAllDue(postponeDays);
+                  }
+                }}
+                className="w-full"
+              >
+                <span>
+                  {postponePreview.affectedCount === 0
+                    ? '当前范围内无需顺延或削峰'
+                    : postponeMode === 'vacation'
+                    ? `执行休眠顺延（调配 ${postponePreview.affectedCount} 张卡片）`
+                    : `执行智能削峰（平摊 ${postponePreview.affectedCount} 张稳固卡）`}
+                </span>
+              </Button>
+
+              {db.lastPostponeSnapshot && onUndoLastPostpone && (
+                <div
+                  data-testid="postpone-undo-banner"
+                  className="flex items-center justify-between gap-2 rounded-xl border border-border/80 bg-card px-3 py-2 text-xs"
+                >
+                  <span className="line-clamp-1 text-muted-foreground">
+                    上次调配：{db.lastPostponeSnapshot.deckLabel}（
+                    {db.lastPostponeSnapshot.entries.length} 张）
+                  </span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    data-testid="postpone-undo-btn"
+                    onClick={onUndoLastPostpone}
+                    className="shrink-0 text-primary"
+                  >
+                    <Undo2 className="size-3.5" />
+                    <span>撤回上次顺延</span>
+                  </Button>
+                </div>
+              )}
             </CardContent>
           </Card>
         </div>

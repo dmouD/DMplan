@@ -200,6 +200,24 @@ export interface FocusSession {
 
 export type SchedulerAlgorithm = 'ssp-mmc' | 'fsrs';
 
+export type PostponeMode = 'vacation' | 'mercy';
+
+export interface PostponeUndoEntry {
+  cardId: string;
+  previousDue: string;
+  appliedDue: string;
+}
+
+export interface PostponeUndoSnapshot {
+  id: string;
+  mode: PostponeMode;
+  deckId: string | null;
+  deckLabel: string;
+  createdAt: string;
+  summary: string;
+  entries: PostponeUndoEntry[];
+}
+
 export interface AppSettings {
   theme: 'light' | 'dark';
   fontScale: 'compact' | 'normal' | 'comfortable';
@@ -230,6 +248,7 @@ export interface DMplanDatabase {
   reviewLogs: ReviewLogEntry[];
   tasks: PlanTask[];
   focusSessions: FocusSession[];
+  lastPostponeSnapshot?: PostponeUndoSnapshot;
   settings: AppSettings;
 }
 

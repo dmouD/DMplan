@@ -24,6 +24,7 @@ import {
   PassageHighlight,
   PlanTask,
   PlatformInfo,
+  PostponeMode,
   Rating,
   ReaderFolder,
   ReadingDocument,
@@ -36,11 +37,15 @@ import {
 } from './types/models';
 import {
   createInitialFSRSState,
-  postponeCardDue,
   scheduleFSRS,
   toLocalDateKey,
   toStudyDateKey,
 } from './core/fsrs';
+import {
+  applyPostponePlan,
+  planSmartPostpone,
+  undoLastPostpone,
+} from './core/postpone';
 import { useStudyClock } from './core/studyClock';
 import {
   estimatePersonalMemoryFactor,
@@ -146,6 +151,8 @@ export const App: React.FC = () => {
   const [editingCard, setEditingCard] = useState<StudyCard | null>(null);
   const [editorDefaultDeckId, setEditorDefaultDeckId] = useState<string | null>(null);
   const [editorSubTab, setEditorSubTab] = useState<'create' | 'import' | 'agent'>('create');
+  const [plannerPostponeMode, setPlannerPostponeMode] =
+    useState<PostponeMode>('vacation');
 
   // Active Study Session
   const [activeSession, setActiveSession] = useState<{
@@ -1314,6 +1321,15 @@ export const App: React.FC = () => {
               streak={streak}
               onStartSession={handleStartSession}
               onOpenCalendar={() => setActiveTab('calendar')}
+              onOpenWorkloadRelief={() => {
+                setPlannerPostponeMode('mercy');
+                setActiveTab('planner');
+                window.setTimeout(() => {
+                  document
+                    .getElementById('workload-postpone-card')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }, 80);
+              }}
               onOpenReaderDoc={(docId) => {
                 if (docId) setReaderDocId(docId);
                 setActiveTab('reader');
@@ -2098,6 +2114,7 @@ export const App: React.FC = () => {
             <PlannerFocusView
               db={db}
               pomodoro={pomodoro}
+              initialPostponeMode={plannerPostponeMode}
               onStartDeckStudy={(dId) => handleStartSession(dId, 'smart')}
               onAddTask={(taskInput: Omit<PlanTask, 'id' | 'createdAt'>) => {
                 const task: PlanTask = {
@@ -2132,19 +2149,36 @@ export const App: React.FC = () => {
                     : prev
                 )
               }
-              onPostponeAllDue={(days) => {
+              onApplySmartPostpone={(opts) => {
+                const now = new Date();
+                const previewOutcome = applyPostponePlan(
+                  db,
+                  planSmartPostpone(db, opts, now),
+                  now
+                );
                 setDb((prev) =>
                   prev
-                    ? {
-                        ...prev,
-                        cards: prev.cards.map((c) => ({
-                          ...c,
-                          fsrs: postponeCardDue(c.fsrs, days),
-                        })),
-                      }
+                    ? applyPostponePlan(
+                        prev,
+                        planSmartPostpone(prev, opts, now),
+                        now
+                      ).db
                     : prev
                 );
-                showToast(`已将所有在学卡片复习日期顺延 ${days} 天`);
+                showToast(previewOutcome.summary);
+              }}
+              onUndoLastPostpone={() => {
+                const previewUndo = undoLastPostpone(db);
+                setDb((prev) => (prev ? undoLastPostpone(prev).db : prev));
+                if (previewUndo.restoredCount > 0) {
+                  showToast(
+                    previewUndo.skippedReviewedCount > 0
+                      ? `已撤回顺延并恢复 ${previewUndo.restoredCount} 张卡片原计划（${previewUndo.skippedReviewedCount} 张已新复习卡片保留最新进度）`
+                      : `已撤回上次顺延，${previewUndo.restoredCount} 张卡片已恢复原计划日期`
+                  );
+                } else {
+                  showToast('上次调配的卡片均已更新复习进度，无需回滚');
+                }
               }}
             />
           )}

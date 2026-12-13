@@ -5,6 +5,8 @@ import {
   DMplanDesktopAPI,
   DownloadUpdateOptions,
   PlatformInfo,
+  PostponeUndoEntry,
+  PostponeUndoSnapshot,
   UpdateCheckResult,
   UpdateConfigOptions,
   UpdateState,
@@ -306,6 +308,46 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
     });
   });
 
+  let sanitizedPostponeSnap: PostponeUndoSnapshot | undefined;
+  const rawSnap = db.lastPostponeSnapshot;
+  if (
+    rawSnap &&
+    typeof rawSnap === 'object' &&
+    typeof rawSnap.id === 'string' &&
+    (rawSnap.mode === 'vacation' || rawSnap.mode === 'mercy') &&
+    Array.isArray(rawSnap.entries)
+  ) {
+    const validCardIds = new Set(rawCards.map((c) => c.id));
+    const entries: PostponeUndoEntry[] = rawSnap.entries.filter(
+      (e): e is PostponeUndoEntry =>
+        Boolean(
+          e &&
+            typeof e === 'object' &&
+            typeof e.cardId === 'string' &&
+            validCardIds.has(e.cardId) &&
+            typeof e.previousDue === 'string' &&
+            typeof e.appliedDue === 'string'
+        )
+    );
+    if (entries.length > 0) {
+      sanitizedPostponeSnap = {
+        id: rawSnap.id,
+        mode: rawSnap.mode,
+        deckId: typeof rawSnap.deckId === 'string' ? rawSnap.deckId : null,
+        deckLabel:
+          typeof rawSnap.deckLabel === 'string' && rawSnap.deckLabel
+            ? rawSnap.deckLabel
+            : '全部知识牌组',
+        createdAt:
+          typeof rawSnap.createdAt === 'string'
+            ? rawSnap.createdAt
+            : new Date().toISOString(),
+        summary: typeof rawSnap.summary === 'string' ? rawSnap.summary : '',
+        entries,
+      };
+    }
+  }
+
   return {
     schemaVersion:
       typeof db.schemaVersion === 'number' &&
@@ -320,6 +362,7 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
     reviewLogs: Array.isArray(db.reviewLogs) ? db.reviewLogs || [] : [],
     tasks: rawTasks,
     focusSessions: rawFocusSessions,
+    ...(sanitizedPostponeSnap ? { lastPostponeSnapshot: sanitizedPostponeSnap } : {}),
     settings: {
       theme:
         rawSettings.theme === 'dark' || rawSettings.theme === 'light'

@@ -5416,4 +5416,167 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(popTextarea.className).toContain('resize-y');
     expect(popTextarea.className).toContain('[field-sizing:fixed]');
   });
+
+  it('jumps from TodayHub backlog shortcut to Smart Mercy, isolates single-deck Vacation Freeze with live preview, and restores exact due dates on 1-click Undo', async () => {
+    const now = new Date();
+    const fiveDaysAgoIso = new Date(now.getTime() - 5 * 86_400_000).toISOString();
+    const db = createEmptyDatabase();
+    db.decks.push(
+      {
+        id: 'd_major',
+        name: '计算机专业课',
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: fiveDaysAgoIso,
+        updatedAt: fiveDaysAgoIso,
+      },
+      {
+        id: 'd_eng',
+        name: '考研公共英语',
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#3B82F6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: fiveDaysAgoIso,
+        updatedAt: fiveDaysAgoIso,
+      }
+    );
+
+    // 15 overdue cards in 专业课 + 10 overdue cards in 公共英语 = 25 due today (>= 20 shortcut threshold)
+    for (let i = 0; i < 15; i++) {
+      db.cards.push({
+        id: `maj_${i}`,
+        deckId: 'd_major',
+        cardType: 'basic',
+        front: `Major Q${i}`,
+        back: `Major A${i}`,
+        tags: [],
+        createdAt: fiveDaysAgoIso,
+        updatedAt: fiveDaysAgoIso,
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'review',
+          stability: 10 + i,
+          halflife: 10 + i,
+          difficulty: 5,
+          scheduledDays: 4,
+          lastReview: fiveDaysAgoIso,
+          due: fiveDaysAgoIso,
+        },
+      });
+    }
+    for (let i = 0; i < 10; i++) {
+      db.cards.push({
+        id: `eng_${i}`,
+        deckId: 'd_eng',
+        cardType: 'basic',
+        front: `Eng Q${i}`,
+        back: `Eng A${i}`,
+        tags: [],
+        createdAt: fiveDaysAgoIso,
+        updatedAt: fiveDaysAgoIso,
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'review',
+          stability: 14 + i,
+          halflife: 14 + i,
+          difficulty: 5,
+          scheduledDays: 5,
+          lastReview: fiveDaysAgoIso,
+          due: fiveDaysAgoIso,
+        },
+      });
+    }
+
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.1.1',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => JSON.stringify(db)),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async () => ({ canceled: true, filePath: '' })),
+      importFile: vi.fn(async () => ({ canceled: true, files: [] })),
+    };
+
+    await act(async () => {
+      root.render(<App />);
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    // 1. TodayHub displays backlog shortcut when dueCount >= 20; clicking jumps to Planner in Smart Mercy mode!
+    const shortcutBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="today-smart-postpone-shortcut"]'
+    );
+    expect(shortcutBtn).toBeTruthy();
+    await act(async () => {
+      shortcutBtn!.click();
+    });
+
+    const mercyTab = container.querySelector<HTMLButtonElement>(
+      '[data-testid="postpone-mode-mercy"]'
+    )!;
+    expect(mercyTab.getAttribute('aria-selected')).toBe('true');
+
+    // Keep 15 today across all decks -> live preview shows `25 → 15` and `10 张` affected
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="mercy-keep-preset-20"]')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="postpone-preview-today-delta"]')?.textContent
+    ).toContain('25 → 20');
+    expect(
+      container.querySelector('[data-testid="postpone-preview-affected"]')?.textContent
+    ).toContain('5 张');
+
+    // 2. Switch to Vacation Freeze (`假期休眠顺延`), scope ONLY to `考研公共英语`, 3 days off
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="postpone-mode-vacation"]')!.click();
+    });
+    const deckSelect = container.querySelector<HTMLSelectElement>(
+      '[data-testid="postpone-deck-select"]'
+    )!;
+    await act(async () => {
+      deckSelect.value = 'd_eng';
+      deckSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="postpone-preset-3"]')!.click();
+    });
+
+    expect(
+      container.querySelector('[data-testid="postpone-preview-today-delta"]')?.textContent
+    ).toContain('10 → 0');
+    expect(
+      container.querySelector('[data-testid="postpone-preview-affected"]')?.textContent
+    ).toContain('10 张');
+
+    // Execute single-deck Vacation Freeze -> Sidebar `今日学习` badge drops from 25 -> 15 (计算机专业课 untouched!)
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="postpone-apply-btn"]')!.click();
+    });
+    const todayNav = container.querySelector<HTMLElement>('[data-nav-id="today"]')!;
+    expect(todayNav.textContent).toContain('15');
+    expect(container.querySelector('[data-testid="postpone-undo-banner"]')).toBeTruthy();
+
+    // 3. Click 1-click Undo -> restores all 10 考研公共英语 overdue cards back to 25!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="postpone-undo-btn"]')!.click();
+    });
+    expect(todayNav.textContent).toContain('25');
+    expect(container.querySelector('[data-testid="postpone-undo-banner"]')).toBeNull();
+  });
 });

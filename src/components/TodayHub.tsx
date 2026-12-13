@@ -57,6 +57,7 @@ interface TodayHubProps {
   onOpenNewCard: (deckId?: string) => void;
   onToggleTask: (taskId: string) => void;
   onOpenCalendar?: () => void;
+  onOpenWorkloadRelief?: () => void;
 }
 
 export const TodayHub: React.FC<TodayHubProps> = ({
@@ -68,6 +69,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
   onOpenNewCard,
   onToggleTask,
   onOpenCalendar,
+  onOpenWorkloadRelief,
 }) => {
   const [selectedMode, setSelectedMode] = useState<StudySessionMode>('smart');
   const modeBarRef = useRef<HTMLDivElement | null>(null);
@@ -258,7 +260,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
             闪卡快刷与长文公式精读，一键进入专注记忆流。
           </p>
 
-          <div className="stagger-children mt-5 mb-6 grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-3">
+          <div className="stagger-children mt-5 mb-4 grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-3">
             {kpis.map((kpi) => (
               <div
                 key={kpi.label}
@@ -276,6 +278,26 @@ export const TodayHub: React.FC<TodayHubProps> = ({
               </div>
             ))}
           </div>
+
+          {onOpenWorkloadRelief && globalStats.dueCount >= 20 && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/8 px-3.5 py-2 text-xs">
+              <span className="text-muted-foreground">
+                今日待复习积压较多（
+                <strong className="font-bold text-foreground tabular-nums">
+                  {globalStats.dueCount}
+                </strong>{' '}
+                张），可按记忆稳固度一键平摊至未来数天
+              </span>
+              <button
+                type="button"
+                data-testid="today-smart-postpone-shortcut"
+                onClick={onOpenWorkloadRelief}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-semibold text-primary hover:underline"
+              >
+                <span>积压减负 · 智能削峰 →</span>
+              </button>
+            </div>
+          )}
 
           <div className="mb-5">
             <div
