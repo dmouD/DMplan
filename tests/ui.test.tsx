@@ -5194,4 +5194,226 @@ describe('DMplan End-to-End UI Integration', () => {
       vi.useRealTimers();
     }
   });
+
+  it('renders concise "导入" top-right button and supports dragging, vertically resizing, and draft-protecting both highlight thought popovers', async () => {
+    const now = new Date('2026-12-13T10:00:00Z');
+    const pack = parseMarkdownToStudyPack({
+      fileName: '强化学习讲义.md',
+      markdown: [
+        '## 1. 贝尔曼方程',
+        '',
+        '贝尔曼方程揭示了当前状态价值与后继状态期望价值之间的自洽关系，是动态规划与时序差分算法的共同基石。',
+      ].join('\n'),
+      deckId: 'd_drag',
+      now,
+    });
+    const db = createEmptyDatabase();
+    db.settings.enable3DBookshelf = false;
+    db.decks.push({
+      id: 'd_drag',
+      name: '强化学习精读组',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 20,
+      dailyReviewLimit: 120,
+      desiredRetention: 0.9,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+    db.documents.push(pack.document);
+    db.cards.push(...pack.generatedCards);
+
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.1.1',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => JSON.stringify(db)),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async () => ({ canceled: true, filePath: '' })),
+      importFile: vi.fn(async () => ({ canceled: true, files: [] })),
+    };
+
+    await act(async () => {
+      root.render(<App />);
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    // 1. Verify top-right header button displays concise "导入" instead of "导入 README" and opens importer tab
+    const headerImportBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="header-import-btn"]'
+    );
+    expect(headerImportBtn).toBeTruthy();
+    expect(headerImportBtn!.textContent?.trim()).toBe('导入');
+    expect(headerImportBtn!.textContent).not.toContain('README');
+    await act(async () => {
+      headerImportBtn!.click();
+    });
+    expect(container.textContent).toContain('批量导入');
+
+    // 2. Switch to ReaderStudio, select a phrase, and open "写想法"
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
+    });
+
+    const sectionPane = container.querySelector<HTMLElement>(
+      '[data-testid="reader-section-pane"]'
+    )!;
+    const pNode = Array.from(sectionPane.querySelectorAll('p')).find((p) =>
+      p.textContent?.includes('当前状态价值与后继状态期望价值')
+    )!;
+    expect(pNode).toBeTruthy();
+    const textNode = pNode.firstChild as Text;
+    const phrase = '当前状态价值与后继状态期望价值';
+    const startIdx = textNode.nodeValue!.indexOf(phrase);
+    const selRange = document.createRange();
+    selRange.setStart(textNode, startIdx);
+    selRange.setEnd(textNode, startIdx + phrase.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(selRange);
+
+    await act(async () => {
+      sectionPane.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+
+    const toolbar = document.body.querySelector<HTMLElement>(
+      '[data-testid="passage-selection-toolbar"]'
+    )!;
+    expect(toolbar).toBeTruthy();
+
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="hl-open-note-btn"]')!.click();
+    });
+
+    const noteTextarea = document.body.querySelector<HTMLTextAreaElement>(
+      '[data-testid="hl-note-textarea"]'
+    )!;
+    expect(noteTextarea).toBeTruthy();
+    expect(noteTextarea.className).toContain('resize-y');
+    expect(noteTextarea.className).toContain('[field-sizing:fixed]');
+
+    // 3. Drag the "写想法" floating window aside via its drag handle, verify coordinates move, double-click to reset, then drag again
+    const initialTop = parseInt(toolbar.style.top, 10);
+    const initialLeft = parseInt(toolbar.style.left, 10);
+    const dragHandle = document.body.querySelector<HTMLElement>(
+      '[data-testid="hl-drag-handle"]'
+    )!;
+    expect(dragHandle).toBeTruthy();
+
+    await act(async () => {
+      dragHandle.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 120, clientY: 80 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 300, clientY: 210 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 300, clientY: 210 })
+      );
+    });
+
+    const movedTop = parseInt(toolbar.style.top, 10);
+    const movedLeft = parseInt(toolbar.style.left, 10);
+    expect(movedLeft).toBeGreaterThan(initialLeft + 100);
+    expect(movedTop).toBeGreaterThan(initialTop + 80);
+
+    // Double-clicking the drag handle snaps back to initial selection-anchored position
+    await act(async () => {
+      dragHandle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    expect(parseInt(toolbar.style.top, 10)).toBe(initialTop);
+    expect(parseInt(toolbar.style.left, 10)).toBe(initialLeft);
+
+    // Drag aside again and write an unsaved thought
+    await act(async () => {
+      dragHandle.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 100, clientY: 80 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 260, clientY: 190 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 260, clientY: 190 })
+      );
+    });
+
+    const textareaSetter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value'
+    )?.set;
+    await act(async () => {
+      textareaSetter?.call(noteTextarea, '拖开浮窗边看底下公式边写：贝尔曼最优算子具有压缩映射性质');
+      noteTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    // 4. Clicking on the underlying passage MUST NOT dismiss the popover or wipe out the unsaved draft!
+    await act(async () => {
+      sectionPane.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      sectionPane.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    expect(
+      document.body.querySelector('[data-testid="passage-selection-toolbar"]')
+    ).toBeTruthy();
+    expect(
+      document.body.querySelector<HTMLTextAreaElement>('[data-testid="hl-note-textarea"]')
+        ?.value
+    ).toContain('贝尔曼最优算子具有压缩映射性质');
+
+    // Save the highlight note
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="hl-save-note-btn"]')!.click();
+    });
+    expect(
+      document.body.querySelector('[data-testid="passage-selection-toolbar"]')
+    ).toBeNull();
+
+    // 5. Click painted <mark> -> ActiveHighlightPopover ALSO supports dragging and resizable textarea!
+    sel.removeAllRanges();
+    const paintedMark = sectionPane.querySelector<HTMLElement>('mark[data-hl-id]')!;
+    expect(paintedMark).toBeTruthy();
+    await act(async () => {
+      paintedMark.click();
+    });
+
+    const activePop = document.body.querySelector<HTMLElement>(
+      '[data-testid="passage-highlight-popover"]'
+    )!;
+    expect(activePop).toBeTruthy();
+    const popStartLeft = parseInt(activePop.style.left, 10);
+    const popStartTop = parseInt(activePop.style.top, 10);
+    const popDragHandle = document.body.querySelector<HTMLElement>(
+      '[data-testid="hl-pop-drag-handle"]'
+    )!;
+
+    await act(async () => {
+      popDragHandle.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 100, clientY: 100 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 250, clientY: 220 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 250, clientY: 220 })
+      );
+    });
+    expect(parseInt(activePop.style.left, 10)).toBeGreaterThan(popStartLeft + 100);
+    expect(parseInt(activePop.style.top, 10)).toBeGreaterThan(popStartTop + 80);
+
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="hl-pop-edit-btn"]')!.click();
+    });
+    const popTextarea = document.body.querySelector<HTMLTextAreaElement>(
+      '[data-testid="hl-pop-textarea"]'
+    )!;
+    expect(popTextarea.className).toContain('resize-y');
+    expect(popTextarea.className).toContain('[field-sizing:fixed]');
+  });
 });

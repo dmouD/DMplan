@@ -557,6 +557,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   const rightDrawerCardRef = useRef<HTMLDivElement | null>(null);
   const [colorFilter, setColorFilter] = useState<'all' | HighlightColor>('all');
   const [selectionAnchor, setSelectionAnchor] = useState<SelectionAnchorPayload | null>(null);
+  const selectionDraftLockedRef = useRef(false);
   const [activePopoverHl, setActivePopoverHl] = useState<{
     highlightId: string;
     sectionId: string;
@@ -1165,6 +1166,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   };
 
   const handleMouseUp = () => {
+    if (selectionDraftLockedRef.current) return;
     const activeRoot = viewWholeDoc ? wholeProseRef.current : sectionProseRef.current;
     if (!activeRoot || typeof window === 'undefined') return;
     const sel = window.getSelection();
@@ -1473,6 +1475,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   };
 
   const handleOpenHighlightPopover = (highlightId: string, rect: DOMRect) => {
+    if (selectionDraftLockedRef.current) return;
     for (const sec of activeDoc.sections) {
       const hit = getEffectiveSectionHighlights(sec).find((h) => h.id === highlightId);
       if (hit) {
@@ -3300,6 +3303,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
         selection={selectionAnchor}
         onCreateHighlight={handleCreateHighlightFromSelection}
         onDismiss={() => setSelectionAnchor(null)}
+        onDraftLockChange={(locked) => {
+          selectionDraftLockedRef.current = locked;
+        }}
       />
 
       <ActiveHighlightPopover

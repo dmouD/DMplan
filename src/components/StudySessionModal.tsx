@@ -197,6 +197,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   const [forceReaderLayout, setForceReaderLayout] = useState<boolean | null>(null);
   const [selectedQuote, setSelectedQuote] = useState('');
   const [selectionAnchor, setSelectionAnchor] = useState<SelectionAnchorPayload | null>(null);
+  const selectionDraftLockedRef = useRef(false);
   const [activePopoverHl, setActivePopoverHl] = useState<{
     highlightId: string;
     rect: DOMRect;
@@ -574,6 +575,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   };
 
   const handleTextMouseUp = () => {
+    if (selectionDraftLockedRef.current) return;
     if (isLongPassage && frontProseRef.current && typeof window !== 'undefined') {
       const anchor = extractSelectionAnchorFromRoot(
         frontProseRef.current,
@@ -782,6 +784,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         onClickHighlight={
           isLongPassage
             ? (hlId, rect) => {
+                if (selectionDraftLockedRef.current) return;
                 setSelectionAnchor(null);
                 setActivePopoverHl({ highlightId: hlId, rect });
               }
@@ -1614,6 +1617,9 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
               }
             }}
             onDismiss={() => setSelectionAnchor(null)}
+            onDraftLockChange={(locked) => {
+              selectionDraftLockedRef.current = locked;
+            }}
           />
 
           <ActiveHighlightPopover

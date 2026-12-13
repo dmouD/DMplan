@@ -1,7 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check,
+  GripHorizontal,
   MessageSquarePlus,
   Pencil,
   Sparkles,
@@ -47,6 +48,23 @@ export const HIGHLIGHT_COLOR_META: Array<{
   },
 ];
 
+function clampFloatingPosition(
+  top: number,
+  left: number,
+  popWidth: number,
+  popHeight: number
+): { top: number; left: number } {
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+  const margin = 8;
+  const maxLeft = Math.max(margin, vw - popWidth - margin);
+  const maxTop = Math.max(margin, vh - popHeight - margin);
+  return {
+    top: Math.max(margin, Math.min(maxTop, Math.round(top))),
+    left: Math.max(margin, Math.min(maxLeft, Math.round(left))),
+  };
+}
+
 function computeFloatingPosition(
   rect: DOMRect,
   popWidth: number,
@@ -70,6 +88,142 @@ function computeFloatingPosition(
   return { top, left: clampedLeft };
 }
 
+function isInteractiveDragTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  return Boolean(
+    target.closest(
+      'button, textarea, input, select, a, [role="button"], [data-no-floating-drag="true"]'
+    )
+  );
+}
+
+function useFloatingDrag(params: {
+  resetKey: string | null;
+  anchorRect: DOMRect | null;
+  width: number;
+  heightEst: number;
+  boxRef: React.RefObject<HTMLDivElement | null>;
+}) {
+  const { resetKey, anchorRect, width, heightEst, boxRef } = params;
+  const [draggedPos, setDraggedPos] = useState<{ top: number; left: number } | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
+  const cleanupDragRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    setDraggedPos(null);
+    setIsDragging(false);
+  }, [resetKey]);
+
+  useEffect(() => {
+    return () => {
+      cleanupDragRef.current?.();
+      cleanupDragRef.current = null;
+    };
+  }, []);
+
+  const effectivePos = useMemo(() => {
+    if (!anchorRect) return { top: 12, left: 12 };
+    if (draggedPos) {
+      const actualH = boxRef.current?.offsetHeight || heightEst;
+      return clampFloatingPosition(draggedPos.top, draggedPos.left, width, actualH);
+    }
+    return computeFloatingPosition(anchorRect, width, heightEst);
+  }, [anchorRect, draggedPos, width, heightEst, boxRef]);
+
+  const effectivePosRef = useRef(effectivePos);
+  effectivePosRef.current = effectivePos;
+
+  useEffect(() => {
+    if (!draggedPos || typeof window === 'undefined') return;
+    const onResize = () => {
+      const actualH = boxRef.current?.offsetHeight || heightEst;
+      setDraggedPos((prev) =>
+        prev ? clampFloatingPosition(prev.top, prev.left, width, actualH) : prev
+      );
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, [draggedPos, width, heightEst, boxRef]);
+
+  const beginDragAt = useCallback(
+    (startX: number, startY: number) => {
+      if (typeof window === 'undefined') return;
+      cleanupDragRef.current?.();
+
+      const originTop = effectivePosRef.current.top;
+      const originLeft = effectivePosRef.current.left;
+      const prevUserSelect =
+        typeof document !== 'undefined' ? document.body.style.userSelect : '';
+      if (typeof document !== 'undefined') {
+        document.body.style.userSelect = 'none';
+      }
+      setIsDragging(true);
+
+      const onMove = (ev: MouseEvent) => {
+        const dx = ev.clientX - startX;
+        const dy = ev.clientY - startY;
+        const actualW = boxRef.current?.offsetWidth || width;
+        const actualH = boxRef.current?.offsetHeight || heightEst;
+        setDraggedPos(
+          clampFloatingPosition(originTop + dy, originLeft + dx, actualW, actualH)
+        );
+      };
+
+      const cleanup = () => {
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+        if (typeof document !== 'undefined') {
+          document.body.style.userSelect = prevUserSelect;
+        }
+        setIsDragging(false);
+        cleanupDragRef.current = null;
+      };
+
+      const onUp = () => {
+        cleanup();
+      };
+
+      cleanupDragRef.current = cleanup;
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    },
+    [boxRef, width, heightEst]
+  );
+
+  const onHandleMouseDown = useCallback(
+    (e: React.MouseEvent) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      beginDragAt(e.clientX, e.clientY);
+    },
+    [beginDragAt]
+  );
+
+  const onHeaderBarMouseDown = useCallback(
+    (e: React.MouseEvent) => {
+      if (e.button !== 0) return;
+      if (isInteractiveDragTarget(e.target)) return;
+      e.preventDefault();
+      beginDragAt(e.clientX, e.clientY);
+    },
+    [beginDragAt]
+  );
+
+  const resetPosition = useCallback(() => {
+    setDraggedPos(null);
+  }, []);
+
+  return {
+    pos: effectivePos,
+    isDragged: draggedPos !== null,
+    isDragging,
+    onHandleMouseDown,
+    onHeaderBarMouseDown,
+    resetPosition,
+  };
+}
+
 interface SelectionFloatingToolbarProps {
   selection: SelectionAnchorPayload | null;
   onCreateHighlight: (params: {
@@ -78,28 +232,52 @@ interface SelectionFloatingToolbarProps {
     makeCloze?: boolean;
   }) => void;
   onDismiss: () => void;
+  onDraftLockChange?: (locked: boolean) => void;
 }
 
 export const SelectionFloatingToolbar: React.FC<SelectionFloatingToolbarProps> = ({
   selection,
   onCreateHighlight,
   onDismiss,
+  onDraftLockChange,
 }) => {
   const [composingNote, setComposingNote] = useState(false);
   const [pickedColor, setPickedColor] = useState<HighlightColor>('emerald');
   const [draftNote, setDraftNote] = useState('');
   const toolbarRef = useRef<HTMLDivElement | null>(null);
 
+  const selectionResetKey = selection
+    ? `${selection.quote}::${selection.prefix}::${selection.suffix}`
+    : null;
+
   useEffect(() => {
     setComposingNote(false);
     setDraftNote('');
     setPickedColor('emerald');
-  }, [selection?.quote, selection?.prefix]);
+  }, [selectionResetKey]);
+
+  const hasUnsavedDraft = Boolean(
+    selection && composingNote && draftNote.trim().length > 0
+  );
+  const hasUnsavedDraftRef = useRef(hasUnsavedDraft);
+  hasUnsavedDraftRef.current = hasUnsavedDraft;
+
+  useEffect(() => {
+    onDraftLockChange?.(hasUnsavedDraft);
+  }, [hasUnsavedDraft, onDraftLockChange]);
+
+  useEffect(() => {
+    return () => {
+      onDraftLockChange?.(false);
+    };
+  }, [onDraftLockChange]);
 
   useEffect(() => {
     if (!selection) return;
     const onPointerDown = (e: MouseEvent) => {
       if (toolbarRef.current?.contains(e.target as Node | null)) return;
+      // Protect unsaved thought draft when user clicks/scrolls/copies underlying passage text
+      if (hasUnsavedDraftRef.current) return;
       onDismiss();
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -115,11 +293,25 @@ export const SelectionFloatingToolbar: React.FC<SelectionFloatingToolbarProps> =
     };
   }, [selection, onDismiss]);
 
-  if (!selection || typeof document === 'undefined') return null;
+  const width = composingNote ? 360 : 308;
+  const heightEst = composingNote ? 206 : 46;
 
-  const width = composingNote ? 340 : 284;
-  const heightEst = composingNote ? 186 : 46;
-  const pos = computeFloatingPosition(selection.rect, width, heightEst);
+  const {
+    pos,
+    isDragged,
+    isDragging,
+    onHandleMouseDown,
+    onHeaderBarMouseDown,
+    resetPosition,
+  } = useFloatingDrag({
+    resetKey: selectionResetKey,
+    anchorRect: selection?.rect ?? null,
+    width,
+    heightEst,
+    boxRef: toolbarRef,
+  });
+
+  if (!selection || typeof document === 'undefined') return null;
 
   return createPortal(
     <div
@@ -134,30 +326,57 @@ export const SelectionFloatingToolbar: React.FC<SelectionFloatingToolbarProps> =
           e.preventDefault();
         }
       }}
-      className="fixed z-[65] rounded-xl border bg-popover/95 p-1.5 text-popover-foreground shadow-float backdrop-blur-md animate-pop-in"
+      className={cn(
+        'fixed z-[65] rounded-xl border bg-popover/95 p-1.5 text-popover-foreground shadow-float backdrop-blur-md',
+        !isDragged && !isDragging && 'animate-pop-in',
+        isDragging && 'ring-2 ring-primary/35'
+      )}
     >
-      <div className="flex items-center justify-between gap-1 px-1">
-        <div className="flex items-center gap-1.5" role="group" aria-label="选择荧光笔颜色">
-          {HIGHLIGHT_COLOR_META.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              data-testid={`hl-color-btn-${c.id}`}
-              title={composingNote ? `设为${c.label}` : `以「${c.label}」直接划线`}
-              onClick={() => {
-                if (composingNote) {
-                  setPickedColor(c.id);
-                } else {
-                  onCreateHighlight({ color: c.id });
-                }
-              }}
-              className={cn(
-                'size-5 cursor-pointer rounded-full transition-transform hover:scale-115 focus-visible:ring-2',
-                c.swatchClass,
-                composingNote && pickedColor === c.id && 'scale-115 ring-2 ring-offset-1 ring-offset-popover'
-              )}
-            />
-          ))}
+      <div
+        onMouseDown={onHeaderBarMouseDown}
+        className={cn(
+          'flex items-center justify-between gap-1 px-1',
+          isDragging ? 'cursor-grabbing' : 'cursor-grab'
+        )}
+      >
+        <div className="flex items-center gap-1.5">
+          <div
+            role="separator"
+            aria-label="按住拖动批注窗口"
+            data-testid="hl-drag-handle"
+            title="按住自由拖动位置（双击复位）"
+            onMouseDown={onHandleMouseDown}
+            onDoubleClick={resetPosition}
+            className={cn(
+              'inline-flex h-6 w-4 shrink-0 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground',
+              isDragging ? 'cursor-grabbing text-primary' : 'cursor-grab'
+            )}
+          >
+            <GripHorizontal className="size-3.5 rotate-90" />
+          </div>
+
+          <div className="flex items-center gap-1.5" role="group" aria-label="选择荧光笔颜色">
+            {HIGHLIGHT_COLOR_META.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                data-testid={`hl-color-btn-${c.id}`}
+                title={composingNote ? `设为${c.label}` : `以「${c.label}」直接划线`}
+                onClick={() => {
+                  if (composingNote) {
+                    setPickedColor(c.id);
+                  } else {
+                    onCreateHighlight({ color: c.id });
+                  }
+                }}
+                className={cn(
+                  'size-5 cursor-pointer rounded-full transition-transform hover:scale-115 focus-visible:ring-2',
+                  c.swatchClass,
+                  composingNote && pickedColor === c.id && 'scale-115 ring-2 ring-offset-1 ring-offset-popover'
+                )}
+              />
+            ))}
+          </div>
         </div>
 
         <div className="mx-0.5 h-4 w-px bg-border" />
@@ -192,6 +411,19 @@ export const SelectionFloatingToolbar: React.FC<SelectionFloatingToolbarProps> =
             <Sparkles className="size-3.5" />
             <span>转闪卡</span>
           </button>
+
+          {composingNote && (
+            <button
+              type="button"
+              data-testid="hl-close-btn"
+              aria-label="关闭写想法窗口"
+              title="关闭窗口 (Esc)"
+              onClick={onDismiss}
+              className="inline-flex size-6 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+            >
+              <X className="size-3.5" />
+            </button>
+          )}
         </div>
       </div>
 
@@ -216,10 +448,12 @@ export const SelectionFloatingToolbar: React.FC<SelectionFloatingToolbarProps> =
               }
             }}
             placeholder="记录对此句的推导理解、反例或疑问（支持 Markdown 与 $公式$，Ctrl+Enter 保存）..."
-            className="min-h-[68px] resize-none bg-card text-xs"
+            className="min-h-[76px] max-h-[50vh] resize-y bg-card text-xs leading-relaxed [field-sizing:fixed]"
           />
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] text-muted-foreground">Ctrl + Enter 快捷保存</span>
+            <span className="text-[11px] text-muted-foreground">
+              Ctrl + Enter 保存 · 顶部可拖动
+            </span>
             <div className="flex items-center gap-1.5">
               <Button
                 type="button"
@@ -282,10 +516,21 @@ export const ActiveHighlightPopover: React.FC<ActiveHighlightPopoverProps> = ({
     setEditing(!highlight.note);
   }, [highlight?.id]);
 
+  const savedNote = highlight?.note || '';
+  const hasUnsavedEdit = Boolean(
+    highlight &&
+      editing &&
+      draftNote.trim().length > 0 &&
+      draftNote.trim() !== savedNote.trim()
+  );
+  const hasUnsavedEditRef = useRef(hasUnsavedEdit);
+  hasUnsavedEditRef.current = hasUnsavedEdit;
+
   useEffect(() => {
     if (!highlight) return;
     const onPointerDown = (e: MouseEvent) => {
       if (popRef.current?.contains(e.target as Node | null)) return;
+      if (hasUnsavedEditRef.current) return;
       onClose();
     };
     const onKeyDown = (e: KeyboardEvent) => {
@@ -299,9 +544,25 @@ export const ActiveHighlightPopover: React.FC<ActiveHighlightPopoverProps> = ({
     };
   }, [highlight, onClose]);
 
-  if (!highlight || !anchorRect || typeof document === 'undefined') return null;
+  const width = 356;
+  const heightEst = 206;
 
-  const pos = computeFloatingPosition(anchorRect, 344, 196);
+  const {
+    pos,
+    isDragged,
+    isDragging,
+    onHandleMouseDown,
+    onHeaderBarMouseDown,
+    resetPosition,
+  } = useFloatingDrag({
+    resetKey: highlight?.id ?? null,
+    anchorRect,
+    width,
+    heightEst,
+    boxRef: popRef,
+  });
+
+  if (!highlight || !anchorRect || typeof document === 'undefined') return null;
 
   return createPortal(
     <div
@@ -309,11 +570,36 @@ export const ActiveHighlightPopover: React.FC<ActiveHighlightPopoverProps> = ({
       role="dialog"
       aria-label="编辑划线批注"
       data-testid="passage-highlight-popover"
-      style={{ top: pos.top, left: pos.left, width: 344 }}
-      className="fixed z-[65] flex flex-col gap-2.5 rounded-xl border bg-popover p-3 text-popover-foreground shadow-float animate-pop-in"
+      style={{ top: pos.top, left: pos.left, width }}
+      className={cn(
+        'fixed z-[65] flex flex-col gap-2.5 rounded-xl border bg-popover p-3 text-popover-foreground shadow-float',
+        !isDragged && !isDragging && 'animate-pop-in',
+        isDragging && 'ring-2 ring-primary/35'
+      )}
     >
-      <div className="flex items-center justify-between gap-2">
+      <div
+        onMouseDown={onHeaderBarMouseDown}
+        className={cn(
+          'flex items-center justify-between gap-2',
+          isDragging ? 'cursor-grabbing' : 'cursor-grab'
+        )}
+      >
         <div className="flex items-center gap-1.5">
+          <div
+            role="separator"
+            aria-label="按住拖动批注气泡"
+            data-testid="hl-pop-drag-handle"
+            title="按住自由拖动位置（双击复位）"
+            onMouseDown={onHandleMouseDown}
+            onDoubleClick={resetPosition}
+            className={cn(
+              'inline-flex h-6 w-4 shrink-0 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:bg-muted hover:text-foreground',
+              isDragging ? 'cursor-grabbing text-primary' : 'cursor-grab'
+            )}
+          >
+            <GripHorizontal className="size-3.5 rotate-90" />
+          </div>
+
           {HIGHLIGHT_COLOR_META.map((c) => (
             <button
               key={c.id}
@@ -403,38 +689,52 @@ export const ActiveHighlightPopover: React.FC<ActiveHighlightPopoverProps> = ({
               }
             }}
             placeholder="补充个人思考或公式注记（支持 Markdown / KaTeX）..."
-            className="min-h-[68px] resize-none bg-card text-xs"
+            className="min-h-[76px] max-h-[50vh] resize-y bg-card text-xs leading-relaxed [field-sizing:fixed]"
           />
-          <div className="flex justify-end gap-1.5">
-            {highlight.note && (
+          <div className="flex items-center justify-between gap-1.5">
+            <span className="text-[11px] text-muted-foreground">
+              Ctrl + Enter 保存 · 顶部可拖动
+            </span>
+            <div className="flex items-center gap-1.5">
+              {highlight.note ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    setDraftNote(highlight.note || '');
+                    setEditing(false);
+                  }}
+                >
+                  取消
+                </Button>
+              ) : (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={onClose}
+                >
+                  取消
+                </Button>
+              )}
               <Button
                 type="button"
-                variant="ghost"
                 size="xs"
+                data-testid="hl-pop-save-btn"
                 onClick={() => {
-                  setDraftNote(highlight.note || '');
-                  setEditing(false);
+                  onUpdateHighlight(highlight.id, { note: draftNote.trim() || undefined });
+                  if (draftNote.trim()) {
+                    setEditing(false);
+                  } else {
+                    onClose();
+                  }
                 }}
               >
-                取消
+                <Check className="size-3" />
+                <span>保存</span>
               </Button>
-            )}
-            <Button
-              type="button"
-              size="xs"
-              data-testid="hl-pop-save-btn"
-              onClick={() => {
-                onUpdateHighlight(highlight.id, { note: draftNote.trim() || undefined });
-                if (draftNote.trim()) {
-                  setEditing(false);
-                } else {
-                  onClose();
-                }
-              }}
-            >
-              <Check className="size-3" />
-              <span>保存</span>
-            </Button>
+            </div>
           </div>
         </div>
       ) : highlight.note ? (

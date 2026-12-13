@@ -1252,10 +1252,11 @@ export const App: React.FC = () => {
                 setEditorSubTab('import');
                 handleSelectTab('editor');
               }}
-              title="导入 README.md 或词库 (Ctrl+I)"
+              title="导入卡片或笔记 (Ctrl+I)"
+              data-testid="header-import-btn"
             >
               <Upload />
-              <span className="max-[1180px]:hidden">导入 README</span>
+              <span className="max-[1180px]:hidden">导入</span>
             </Button>
             <Button
               type="button"
