@@ -7,6 +7,7 @@ import {
   computeReviewForecast,
   StreakSummary,
 } from '../core/analytics';
+import { useStudyClock } from '../core/studyClock';
 import {
   buildDhpCurves,
   computeEmpiricalForgettingPoints,
@@ -63,12 +64,24 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
     useState<EmpiricalCurvePoint | null>(null);
 
   const useSspMmc = (db.settings.schedulerAlgorithm || 'ssp-mmc') === 'ssp-mmc';
+  const liveNow = useStudyClock(db.settings.dayRolloverHour);
 
   const heatmap = useMemo(
-    () => computeHeatmapGrid(db.reviewLogs, db.focusSessions, 168),
-    [db.reviewLogs, db.focusSessions]
+    () =>
+      computeHeatmapGrid(
+        db.reviewLogs,
+        db.focusSessions,
+        168,
+        liveNow,
+        db.settings.dayRolloverHour
+      ),
+    [db.reviewLogs, db.focusSessions, liveNow, db.settings.dayRolloverHour]
   );
-  const forecast = useMemo(() => computeReviewForecast(db.cards, 14), [db.cards]);
+  const forecast = useMemo(
+    () =>
+      computeReviewForecast(db.cards, 14, liveNow, db.settings.dayRolloverHour),
+    [db.cards, liveNow, db.settings.dayRolloverHour]
+  );
   const persistence = useMemo(
     () => computePersistenceBreakdown(db.cards),
     [db.cards]

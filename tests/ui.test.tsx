@@ -5075,4 +5075,123 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(readerRightDrawer.style.getPropertyValue('--reader-right-h')).toBe('820px');
     expect(window.localStorage.getItem('dmplan_reader_note_height_v1')).toBe('820');
   });
+
+  it('persists dayRolloverHour in Settings and live-refreshes TodayHub & Sidebar due counts on window wake-up across rollover', async () => {
+    vi.useFakeTimers();
+    try {
+      // Start at 03:50 AM on Dec 14 (10 minutes BEFORE the 04:00 AM daily rollover)
+      const preRollover = new Date(2026, 11, 14, 3, 50, 0, 0);
+      vi.setSystemTime(preRollover);
+
+      const db = createEmptyDatabase();
+      db.settings.dayRolloverHour = 4;
+      db.decks.push({
+        id: 'd_roll',
+        name: '早起刷新牌组',
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 100,
+        desiredRetention: 0.9,
+        createdAt: preRollover.toISOString(),
+        updatedAt: preRollover.toISOString(),
+      });
+      // Card scheduled for Dec 14's study day (due at Dec 14 22:30 from a late-night review yesterday)
+      db.cards.push({
+        id: 'c_morning',
+        deckId: 'd_roll',
+        cardType: 'basic',
+        front: 'Morning Q',
+        back: 'Morning A',
+        tags: [],
+        createdAt: preRollover.toISOString(),
+        updatedAt: preRollover.toISOString(),
+        fsrs: {
+          ...createInitialFSRSState(preRollover),
+          state: 'review',
+          stability: 4,
+          difficulty: 5,
+          scheduledDays: 1,
+          due: new Date(2026, 11, 14, 22, 30, 0, 0).toISOString(),
+        },
+      });
+
+      const streakZero = {
+        currentStreak: 1,
+        longestStreak: 1,
+        totalActiveDays: 1,
+        todayCards: 0,
+        todayMinutes: 0,
+      };
+      let latestRollover = db.settings.dayRolloverHour;
+
+      await act(async () => {
+        root.render(
+          <div>
+            <Sidebar
+              db={db}
+              activeTab="today"
+              selectedDeckId={null}
+              streak={streakZero}
+              onSelectTab={() => {}}
+              onSelectDeck={() => {}}
+              onToggleTheme={() => {}}
+            />
+            <TodayHub
+              db={db}
+              streak={streakZero}
+              onStartSession={() => {}}
+              onOpenReaderDoc={() => {}}
+              onOpenImporter={() => {}}
+              onOpenNewCard={() => {}}
+              onToggleTask={() => {}}
+            />
+            <SettingsDataView
+              db={db}
+              platformInfo={null}
+              onUpdateSettings={(patch) => {
+                if (typeof patch.dayRolloverHour === 'number') {
+                  latestRollover = patch.dayRolloverHour;
+                }
+              }}
+              onExportFullBackup={() => {}}
+              onImportFullBackup={() => {}}
+              onResetToSeed={() => {}}
+              onClearAllData={() => {}}
+            />
+          </div>
+        );
+      });
+
+      // Verify Settings selector defaults to 04:00 ('4') and notifies on change
+      const rolloverSelect = container.querySelector<HTMLSelectElement>(
+        '[data-testid="setting-day-rollover"]'
+      );
+      expect(rolloverSelect).toBeTruthy();
+      expect(rolloverSelect!.value).toBe('4');
+      await act(async () => {
+        rolloverSelect!.value = '6';
+        rolloverSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(latestRollover).toBe(6);
+
+      // At 03:50 AM (before 04:00 rollover), Dec 14's review card is NOT due yet (`今日计划` badge = 0)
+      const todayNavBtn = container.querySelector<HTMLElement>('[data-nav-id="today"]');
+      expect(todayNavBtn?.textContent).not.toContain('1');
+
+      // Advance wall clock to 08:00 AM on Dec 14 and simulate waking up the window (`focus`), WITHOUT mutating `db`!
+      vi.setSystemTime(new Date(2026, 11, 14, 8, 0, 0, 0));
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+
+      // Sidebar badge and TodayHub deck card immediately reflect `待复习 1`!
+      expect(todayNavBtn?.textContent).toContain('1');
+      expect(container.textContent).toContain('待复习 1');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

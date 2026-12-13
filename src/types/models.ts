@@ -209,6 +209,8 @@ export interface AppSettings {
   focusDurationMinutes: number;
   showKeyboardHints: boolean;
   vacationPostponeDays: number;
+  /** Hour of day (0..12, default 4 = 04:00 AM) when daily review & new-card quotas roll over. */
+  dayRolloverHour?: number;
   hideTutorialInSidebar?: boolean;
   sidebarCollapsed?: boolean;
   enable3DBookshelf?: boolean;

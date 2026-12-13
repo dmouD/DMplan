@@ -6,7 +6,15 @@ import {
   StudyCard,
   StudySessionMode,
 } from '../types/models';
-import { computeRetrievability, isCardDue, toLocalDateKey } from './fsrs';
+import {
+  computeRetrievability,
+  getNextStudyDayStart,
+  getStudyDayStart,
+  isCardDue,
+  normalizeRolloverHour,
+  toLocalDateKey,
+  toStudyDateKey,
+} from './fsrs';
 
 export interface DeckNode extends Deck {
   children: DeckNode[];
@@ -118,7 +126,9 @@ export function canReparentDeck(
 }
 
 export function computeDeckStats(
-  db: Pick<DMplanDatabase, 'decks' | 'cards' | 'reviewLogs'>,
+  db: Pick<DMplanDatabase, 'decks' | 'cards' | 'reviewLogs'> & {
+    settings?: Partial<DMplanDatabase['settings']>;
+  },
   deckId: string | null,
   now: Date = new Date()
 ): DeckDailyStats {
@@ -155,7 +165,7 @@ interface RawDeckAcc {
   activeLearnedCount: number;
   retentionSum: number;
   seenNewCardIds: Set<string> | null;
-  reviewsToday: number;
+  seenReviewCardIds: Set<string> | null;
 }
 
 function createRawDeckAcc(): RawDeckAcc {
@@ -170,7 +180,7 @@ function createRawDeckAcc(): RawDeckAcc {
     activeLearnedCount: 0,
     retentionSum: 0,
     seenNewCardIds: null,
-    reviewsToday: 0,
+    seenReviewCardIds: null,
   };
 }
 
@@ -183,7 +193,6 @@ function mergeRawDeckAcc(target: RawDeckAcc, child: RawDeckAcc): void {
   target.passageCount += child.passageCount;
   target.activeLearnedCount += child.activeLearnedCount;
   target.retentionSum += child.retentionSum;
-  target.reviewsToday += child.reviewsToday;
   if (child.seenNewCardIds && child.seenNewCardIds.size > 0) {
     if (!target.seenNewCardIds) {
       target.seenNewCardIds = new Set(child.seenNewCardIds);
@@ -191,6 +200,25 @@ function mergeRawDeckAcc(target: RawDeckAcc, child: RawDeckAcc): void {
       for (const id of child.seenNewCardIds) target.seenNewCardIds.add(id);
     }
   }
+  if (child.seenReviewCardIds && child.seenReviewCardIds.size > 0) {
+    if (!target.seenReviewCardIds) {
+      target.seenReviewCardIds = new Set(child.seenReviewCardIds);
+    } else {
+      for (const id of child.seenReviewCardIds) target.seenReviewCardIds.add(id);
+    }
+  }
+}
+
+function countUniqueReviewsExcludingTodayNew(acc: RawDeckAcc): number {
+  if (!acc.seenReviewCardIds || acc.seenReviewCardIds.size === 0) return 0;
+  if (!acc.seenNewCardIds || acc.seenNewCardIds.size === 0) {
+    return acc.seenReviewCardIds.size;
+  }
+  let count = 0;
+  for (const id of acc.seenReviewCardIds) {
+    if (!acc.seenNewCardIds.has(id)) count += 1;
+  }
+  return count;
 }
 
 function finalizeDeckStatsFromAcc(
@@ -200,8 +228,9 @@ function finalizeDeckStatsFromAcc(
   dailyReviewLimit: number
 ): DeckDailyStats {
   const newCardsSeenToday = acc.seenNewCardIds ? acc.seenNewCardIds.size : 0;
+  const reviewCardsSeenToday = countUniqueReviewsExcludingTodayNew(acc);
   const remainingNewQuota = Math.max(0, dailyNewLimit - newCardsSeenToday);
-  const remainingReviewQuota = Math.max(0, dailyReviewLimit - acc.reviewsToday);
+  const remainingReviewQuota = Math.max(0, dailyReviewLimit - reviewCardsSeenToday);
   const avgRetention =
     acc.activeLearnedCount > 0
       ? Math.round((acc.retentionSum / acc.activeLearnedCount) * 100)
@@ -216,7 +245,7 @@ function finalizeDeckStatsFromAcc(
     masteredCount: acc.masteredCount,
     passageCount: acc.passageCount,
     studiedTodayNew: newCardsSeenToday,
-    studiedTodayReview: acc.reviewsToday,
+    studiedTodayReview: reviewCardsSeenToday,
     averageRetention: avgRetention,
   };
 }
@@ -226,12 +255,17 @@ function finalizeDeckStatsFromAcc(
  * Eliminates O(D^2 + D * N) redundant scans when thousands of cards and deep deck trees exist.
  */
 export function computeAllDeckStatsMap(
-  db: Pick<DMplanDatabase, 'decks' | 'cards' | 'reviewLogs'>,
+  db: Pick<DMplanDatabase, 'decks' | 'cards' | 'reviewLogs'> & {
+    settings?: Partial<DMplanDatabase['settings']>;
+  },
   now: Date = new Date()
 ): AllDeckStatsSnapshot {
   const deckTree = buildDeckTree(db.decks);
+  const rolloverHour = normalizeRolloverHour(db.settings?.dayRolloverHour);
   const nowMs = now.getTime();
-  const todayKey = toLocalDateKey(now);
+  const studyDayStartMs = getStudyDayStart(now, rolloverHour).getTime();
+  const nextStudyDayStartMs = getNextStudyDayStart(now, 1, rolloverHour).getTime();
+  const todayKey = toStudyDateKey(now, rolloverHour);
 
   const directAccByDeck = new Map<string, RawDeckAcc>();
   for (const d of db.decks) {
@@ -249,8 +283,17 @@ export function computeAllDeckStatsMap(
     if (c.fsrs.state === 'new') {
       if (!isMastered) acc.unseenCount += 1;
     } else {
-      if (!isMastered && Date.parse(c.fsrs.due) <= nowMs) {
-        acc.dueRawCount += 1;
+      if (!isMastered) {
+        const dueMs = Date.parse(c.fsrs.due);
+        const isIntradayStep =
+          (c.fsrs.state === 'learning' || c.fsrs.state === 'relearning') &&
+          (!c.fsrs.scheduledDays || c.fsrs.scheduledDays < 1);
+        const dueNow =
+          Number.isFinite(dueMs) &&
+          (isIntradayStep ? dueMs <= nowMs : dueMs < nextStudyDayStartMs);
+        if (dueNow) {
+          acc.dueRawCount += 1;
+        }
       }
       if (
         !isMastered &&
@@ -276,14 +319,30 @@ export function computeAllDeckStatsMap(
   }
 
   for (const l of db.reviewLogs) {
-    if (l.dateKey !== todayKey) continue;
+    // Exempt same-day short-term consolidation repeats from consuming extra daily quotas
+    if (l.isSameDayConsolidation) continue;
+
+    let inTodayWindow = false;
+    if (l.reviewedAt) {
+      const t = Date.parse(l.reviewedAt);
+      if (Number.isFinite(t)) {
+        inTodayWindow = t >= studyDayStartMs && t < nextStudyDayStartMs;
+      } else {
+        inTodayWindow = l.dateKey === todayKey;
+      }
+    } else {
+      inTodayWindow = l.dateKey === todayKey;
+    }
+    if (!inTodayWindow) continue;
+
     const acc = directAccByDeck.get(l.deckId);
     if (!acc) continue;
     if (l.stateBefore === 'new') {
       if (!acc.seenNewCardIds) acc.seenNewCardIds = new Set();
       acc.seenNewCardIds.add(l.cardId);
     } else {
-      acc.reviewsToday += 1;
+      if (!acc.seenReviewCardIds) acc.seenReviewCardIds = new Set();
+      acc.seenReviewCardIds.add(l.cardId);
     }
   }
 
@@ -300,6 +359,9 @@ export function computeAllDeckStatsMap(
     const combined: RawDeckAcc = {
       ...base,
       seenNewCardIds: base.seenNewCardIds ? new Set(base.seenNewCardIds) : null,
+      seenReviewCardIds: base.seenReviewCardIds
+        ? new Set(base.seenReviewCardIds)
+        : null,
     };
     for (const child of node.children) {
       const childAcc = rollupNode(child);
@@ -334,6 +396,7 @@ export function computeAllDeckStatsMap(
   const globalNewSeenToday = globalAcc.seenNewCardIds
     ? globalAcc.seenNewCardIds.size
     : 0;
+  const globalReviewsToday = countUniqueReviewsExcludingTodayNew(globalAcc);
   const globalAvgRetention =
     globalAcc.activeLearnedCount > 0
       ? Math.round((globalAcc.retentionSum / globalAcc.activeLearnedCount) * 100)
@@ -350,7 +413,7 @@ export function computeAllDeckStatsMap(
     masteredCount: globalAcc.masteredCount,
     passageCount: globalAcc.passageCount,
     studiedTodayNew: globalNewSeenToday,
-    studiedTodayReview: globalAcc.reviewsToday,
+    studiedTodayReview: globalReviewsToday,
     averageRetention: globalAvgRetention,
   };
 
@@ -374,6 +437,7 @@ export function buildStudyQueue(
   mode: StudySessionMode,
   now: Date = new Date()
 ): StudyCard[] {
+  const rolloverHour = normalizeRolloverHour(db.settings?.dayRolloverHour);
   const scopeIds = getDescendantDeckIds(db.decks, deckId);
   const eligible = db.cards.filter(
     (c) => scopeIds.has(c.deckId) && !c.fsrs.suspended && !c.fsrs.mastered
@@ -424,7 +488,7 @@ export function buildStudyQueue(
       const rootEligible = eligible.filter((c) => subIds.has(c.deckId));
       if (rootSt.dueCount > 0) {
         const rDue = rootEligible
-          .filter((c) => isCardDue(c.fsrs, now))
+          .filter((c) => isCardDue(c.fsrs, now, rolloverHour))
           .sort(sortDueUrgency)
           .slice(0, rootSt.dueCount);
         rootDuePool.push(...rDue);
@@ -454,7 +518,7 @@ export function buildStudyQueue(
   } else {
     const stats = computeDeckStats(db, deckId, now);
     dueCards = eligible
-      .filter((c) => isCardDue(c.fsrs, now))
+      .filter((c) => isCardDue(c.fsrs, now, rolloverHour))
       .sort(sortDueUrgency)
       .slice(0, stats.dueCount);
     newCards = eligible
@@ -491,19 +555,29 @@ export interface StreakSummary {
 export function computeStreakSummary(
   reviewLogs: ReviewLogEntry[],
   focusSessions: FocusSession[],
-  now: Date = new Date()
+  now: Date = new Date(),
+  rolloverHour?: number
 ): StreakSummary {
   const activeDates = new Set<string>();
   for (const log of reviewLogs) activeDates.add(log.dateKey);
   for (const fs of focusSessions) activeDates.add(fs.dateKey);
 
-  const todayKey = toLocalDateKey(now);
-  const yesterday = new Date(now.getTime() - 86_400_000);
+  const studyDayStart = getStudyDayStart(now, rolloverHour);
+  const todayKey = toLocalDateKey(studyDayStart);
+  const yesterday = new Date(
+    studyDayStart.getFullYear(),
+    studyDayStart.getMonth(),
+    studyDayStart.getDate() - 1,
+    studyDayStart.getHours(),
+    0,
+    0,
+    0
+  );
   const yesterdayKey = toLocalDateKey(yesterday);
 
   let currentStreak = 0;
   if (activeDates.has(todayKey) || activeDates.has(yesterdayKey)) {
-    const cursor = activeDates.has(todayKey) ? new Date(now) : yesterday;
+    const cursor = activeDates.has(todayKey) ? new Date(studyDayStart) : yesterday;
     while (activeDates.has(toLocalDateKey(cursor))) {
       currentStreak += 1;
       cursor.setDate(cursor.getDate() - 1);
@@ -556,7 +630,8 @@ export function computeHeatmapGrid(
   reviewLogs: ReviewLogEntry[],
   focusSessions: FocusSession[],
   totalDays = 168, // 24 weeks = 168 days
-  now: Date = new Date()
+  now: Date = new Date(),
+  rolloverHour?: number
 ): HeatmapCell[] {
   const countByDate = new Map<string, number>();
   const msByDate = new Map<string, number>();
@@ -570,9 +645,18 @@ export function computeHeatmapGrid(
     msByDate.set(f.dateKey, (msByDate.get(f.dateKey) || 0) + f.minutes * 60_000);
   }
 
+  const todayStart = getStudyDayStart(now, rolloverHour);
   const cells: HeatmapCell[] = [];
   for (let offset = totalDays - 1; offset >= 0; offset--) {
-    const dt = new Date(now.getTime() - offset * 86_400_000);
+    const dt = new Date(
+      todayStart.getFullYear(),
+      todayStart.getMonth(),
+      todayStart.getDate() - offset,
+      todayStart.getHours(),
+      0,
+      0,
+      0
+    );
     const dk = toLocalDateKey(dt);
     const count = countByDate.get(dk) || 0;
     const minutes = Math.round((msByDate.get(dk) || 0) / 60_000);
@@ -595,26 +679,50 @@ export interface ForecastBar {
 export function computeReviewForecast(
   cards: StudyCard[],
   days = 14,
-  now: Date = new Date()
+  now: Date = new Date(),
+  rolloverHour?: number
 ): ForecastBar[] {
   const active = cards.filter(
     (c) => !c.fsrs.suspended && !c.fsrs.mastered && c.fsrs.state !== 'new'
   );
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const todayStartDate = getStudyDayStart(now, rolloverHour);
+  const todayUtcDay = Date.UTC(
+    todayStartDate.getFullYear(),
+    todayStartDate.getMonth(),
+    todayStartDate.getDate()
+  );
+  const nextStudyDayStart = getNextStudyDayStart(now, 1, rolloverHour).getTime();
 
   const buckets = new Array<number>(days).fill(0);
   for (const c of active) {
-    const dueTime = new Date(c.fsrs.due).getTime();
-    const diffDays = Math.floor((dueTime - todayStart) / 86_400_000);
-    if (diffDays <= 0) {
+    const dueTime = Date.parse(c.fsrs.due);
+    if (!Number.isFinite(dueTime)) continue;
+    if (dueTime < nextStudyDayStart) {
       buckets[0] += 1;
-    } else if (diffDays < days) {
-      buckets[diffDays] += 1;
+    } else {
+      const dueStudyStart = getStudyDayStart(new Date(dueTime), rolloverHour);
+      const dueUtcDay = Date.UTC(
+        dueStudyStart.getFullYear(),
+        dueStudyStart.getMonth(),
+        dueStudyStart.getDate()
+      );
+      const diffDays = Math.round((dueUtcDay - todayUtcDay) / 86_400_000);
+      if (diffDays >= 1 && diffDays < days) {
+        buckets[diffDays] += 1;
+      }
     }
   }
 
   return buckets.map((cnt, i) => {
-    const dt = new Date(todayStart + i * 86_400_000);
+    const dt = new Date(
+      todayStartDate.getFullYear(),
+      todayStartDate.getMonth(),
+      todayStartDate.getDate() + i,
+      todayStartDate.getHours(),
+      0,
+      0,
+      0
+    );
     const dk = toLocalDateKey(dt);
     const shortLabel =
       i === 0 ? '今天' : i === 1 ? '明天' : `${dt.getMonth() + 1}/${dt.getDate()}`;

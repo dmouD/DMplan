@@ -26,6 +26,7 @@ import {
   StreakSummary,
 } from '../core/analytics';
 import { toLocalDateKey } from '../core/fsrs';
+import { useStudyClock } from '../core/studyClock';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -81,12 +82,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const effectiveTheme = theme ?? db.settings.theme;
   const isSidebarCollapsed = Boolean(collapsed ?? db.settings.sidebarCollapsed);
+  const liveNow = useStudyClock(db.settings.dayRolloverHour);
   const { globalStats, deckTree, dueByDeckId } = useMemo(() => {
-    const snap = computeAllDeckStatsMap({
-      decks: db.decks,
-      cards: db.cards,
-      reviewLogs: db.reviewLogs,
-    });
+    const snap = computeAllDeckStatsMap(
+      {
+        decks: db.decks,
+        cards: db.cards,
+        reviewLogs: db.reviewLogs,
+        settings: db.settings,
+      },
+      liveNow
+    );
     const dueMap = new Map<string, number>();
     for (const [id, st] of snap.statsByDeckId) {
       dueMap.set(id, st.dueCount);
@@ -96,9 +102,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       deckTree: snap.deckTree,
       dueByDeckId: dueMap,
     };
-  }, [db.decks, db.cards, db.reviewLogs]);
+  }, [db.decks, db.cards, db.reviewLogs, db.settings, liveNow]);
   const totalActionable = globalStats.dueCount + globalStats.newAvailableCount;
-  const todayKey = toLocalDateKey(new Date());
+  const todayKey = toLocalDateKey(liveNow);
 
   // Sliding active-tab indicator measured from the real DOM position
   const navRef = useRef<HTMLElement | null>(null);

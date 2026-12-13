@@ -360,6 +360,13 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
         rawSettings.vacationPostponeDays >= 0
           ? rawSettings.vacationPostponeDays
           : 0,
+      dayRolloverHour:
+        typeof rawSettings.dayRolloverHour === 'number' &&
+        Number.isFinite(rawSettings.dayRolloverHour) &&
+        rawSettings.dayRolloverHour >= 0 &&
+        rawSettings.dayRolloverHour <= 12
+          ? Math.floor(rawSettings.dayRolloverHour)
+          : 4,
       hideTutorialInSidebar:
         typeof rawSettings.hideTutorialInSidebar === 'boolean'
           ? rawSettings.hideTutorialInSidebar

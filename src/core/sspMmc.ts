@@ -1,5 +1,10 @@
 import { FSRSCardState, Rating, ReviewLogEntry, StudyCard } from '../types/models';
-import { formatIntervalHuman, toLocalDateKey } from './fsrs';
+import {
+  formatIntervalHuman,
+  getNextStudyDayStart,
+  getStudyDayStart,
+  toStudyDateKey,
+} from './fsrs';
 
 /**
  * Clean-room implementation of SSP-MMC + DHP spaced-repetition scheduling:
@@ -241,10 +246,11 @@ export function estimatePersonalMemoryFactor(reviewLogs: ReviewLogEntry[]): numb
 export function balanceIntervalAcrossDays(
   baseDays: number,
   allCards: StudyCard[],
-  now: Date = new Date()
+  now: Date = new Date(),
+  rolloverHour?: number
 ): number {
   if (baseDays < 5 || allCards.length === 0) return baseDays;
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const todayStart = getStudyDayStart(now, rolloverHour).getTime();
   const windowDays = [baseDays - 1, baseDays, baseDays + 1];
   const counts = new Map<number, number>(windowDays.map((d) => [d, 0]));
 
@@ -285,6 +291,7 @@ export function scheduleSspMmc(params: {
   isSameDayRepeat?: boolean;
   allCardsForBalance?: StudyCard[];
   now?: Date;
+  rolloverHour?: number;
 }): SspMmcScheduleOutcome {
   const {
     current,
@@ -294,6 +301,7 @@ export function scheduleSspMmc(params: {
     isSameDayRepeat = false,
     allCardsForBalance = [],
     now = new Date(),
+    rolloverHour,
   } = params;
 
   const retentionBias = (desiredRetention - 0.9) * 0.6;
@@ -339,7 +347,10 @@ export function scheduleSspMmc(params: {
       hAfter = DHP_THETA.initKnowBase * personalFactor * Math.pow(dLevel / 7, -0.35);
       const ssp = lookupSspOptimalSchedule(hAfter, dLevel, retentionBias);
       optimalRetention = ssp.optimalRetention;
-      scheduledDays = Math.max(2, balanceIntervalAcrossDays(ssp.intervalDays, allCardsForBalance, now));
+      scheduledDays = Math.max(
+        2,
+        balanceIntervalAcrossDays(ssp.intervalDays, allCardsForBalance, now, rolloverHour)
+      );
       nextState = 'review';
       sameDayConsolidations = 0;
       intervalText = formatIntervalHuman({ days: scheduledDays });
@@ -384,7 +395,7 @@ export function scheduleSspMmc(params: {
       );
       scheduledDays = Math.min(
         365,
-        balanceIntervalAcrossDays(rawDays, allCardsForBalance, now)
+        balanceIntervalAcrossDays(rawDays, allCardsForBalance, now, rolloverHour)
       );
       nextState = 'review';
       sameDayConsolidations = 0;
@@ -425,7 +436,7 @@ export function scheduleSspMmc(params: {
     }
   }
 
-  const dueDate = new Date(now.getTime() + scheduledDays * 86_400_000);
+  const dueDate = getNextStudyDayStart(now, scheduledDays, rolloverHour);
   const s90 = Number(Math.max(0.2, -hAfter * Math.log2(0.9)).toFixed(4));
 
   const nextCardState: FSRSCardState = {
@@ -469,6 +480,7 @@ export function previewSspMmcButtons(params: {
   personalFactor?: number;
   isSameDayRepeat?: boolean;
   now?: Date;
+  rolloverHour?: number;
 }): SspMmcButtonPreview[] {
   const orderedSpec: {
     rating: Rating;
@@ -515,6 +527,7 @@ export function previewSspMmcButtons(params: {
       personalFactor: params.personalFactor,
       isSameDayRepeat: params.isSameDayRepeat,
       now: params.now,
+      rolloverHour: params.rolloverHour,
     });
     return {
       ...item,
@@ -658,10 +671,24 @@ export function buildDhpCurves(maxDays = 30) {
 
 export function getTodayFirstReviewedCardIds(
   reviewLogs: ReviewLogEntry[],
-  now: Date = new Date()
+  now: Date = new Date(),
+  rolloverHour?: number
 ): Set<string> {
-  const todayKey = toLocalDateKey(now);
-  return new Set(
-    reviewLogs.filter((l) => l.dateKey === todayKey).map((l) => l.cardId)
-  );
+  const startMs = getStudyDayStart(now, rolloverHour).getTime();
+  const endMs = getNextStudyDayStart(now, 1, rolloverHour).getTime();
+  const todayKey = toStudyDateKey(now, rolloverHour);
+  const ids = new Set<string>();
+  for (const l of reviewLogs) {
+    if (l.reviewedAt) {
+      const t = Date.parse(l.reviewedAt);
+      if (Number.isFinite(t)) {
+        if (t >= startMs && t < endMs) ids.add(l.cardId);
+        continue;
+      }
+    }
+    if (l.dateKey === todayKey) {
+      ids.add(l.cardId);
+    }
+  }
+  return ids;
 }

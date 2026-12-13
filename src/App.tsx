@@ -39,7 +39,9 @@ import {
   postponeCardDue,
   scheduleFSRS,
   toLocalDateKey,
+  toStudyDateKey,
 } from './core/fsrs';
+import { useStudyClock } from './core/studyClock';
 import {
   estimatePersonalMemoryFactor,
   getTodayFirstReviewedCardIds,
@@ -135,6 +137,7 @@ const TAB_TITLES: Record<NavTab, string> = {
 
 export const App: React.FC = () => {
   const [db, setDb] = useState<DMplanDatabase | null>(null);
+  const liveNow = useStudyClock(db?.settings.dayRolloverHour);
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('today');
   const [lastWorkspaceTab, setLastWorkspaceTab] = useState<NavTab>('today');
@@ -213,7 +216,7 @@ export const App: React.FC = () => {
                 {
                   id: `focus_${Date.now().toString(36)}`,
                   startedAt: now.toISOString(),
-                  dateKey: toLocalDateKey(now),
+                  dateKey: toStudyDateKey(now, prev.settings.dayRolloverHour),
                   minutes,
                   mode,
                   linkedDeckId,
@@ -650,7 +653,12 @@ export const App: React.FC = () => {
   const streak = useMemo(
     () =>
       db
-        ? computeStreakSummary(db.reviewLogs, db.focusSessions)
+        ? computeStreakSummary(
+            db.reviewLogs,
+            db.focusSessions,
+            liveNow,
+            db.settings.dayRolloverHour
+          )
         : {
             currentStreak: 0,
             longestStreak: 0,
@@ -658,7 +666,7 @@ export const App: React.FC = () => {
             todayCards: 0,
             todayMinutes: 0,
           },
-    [db?.reviewLogs, db?.focusSessions]
+    [db?.reviewLogs, db?.focusSessions, db?.settings.dayRolloverHour, liveNow]
   );
 
   const handleStartSession = useCallback(
@@ -693,6 +701,7 @@ export const App: React.FC = () => {
       const now = new Date();
       const deck = db?.decks.find((d) => d.id === card.deckId);
       const retention = deck?.desiredRetention ?? 0.9;
+      const rolloverHour = db?.settings.dayRolloverHour;
       const useSspMmc = (db?.settings.schedulerAlgorithm || 'ssp-mmc') === 'ssp-mmc';
 
       let nextState = card.fsrs;
@@ -708,11 +717,12 @@ export const App: React.FC = () => {
           isSameDayRepeat,
           allCardsForBalance: db?.cards || [],
           now,
+          rolloverHour,
         });
         nextState = outcome.next;
         sameDayConsolidations = outcome.sameDayConsolidations;
       } else {
-        nextState = scheduleFSRS(card.fsrs, rating, retention, now).next;
+        nextState = scheduleFSRS(card.fsrs, rating, retention, now, rolloverHour).next;
         sameDayConsolidations = rating === 1 ? 1 : 0;
       }
 
@@ -742,7 +752,7 @@ export const App: React.FC = () => {
         elapsedDays,
         durationMs,
         reviewedAt: now.toISOString(),
-        dateKey: toLocalDateKey(now),
+        dateKey: toStudyDateKey(now, rolloverHour),
         isSameDayConsolidation: isSameDayRepeat,
       };
 
@@ -757,7 +767,13 @@ export const App: React.FC = () => {
       );
       return { updatedCard, logId, sameDayConsolidations };
     },
-    [db?.decks, db?.settings.schedulerAlgorithm, db?.reviewLogs, db?.cards]
+    [
+      db?.decks,
+      db?.settings.schedulerAlgorithm,
+      db?.settings.dayRolloverHour,
+      db?.reviewLogs,
+      db?.cards,
+    ]
   );
 
   const handleUndoRating = useCallback((cardSnapshot: StudyCard, logId: string) => {
@@ -2534,7 +2550,7 @@ export const App: React.FC = () => {
                       {
                         id: `focus_${Date.now().toString(36)}`,
                         startedAt: now.toISOString(),
-                        dateKey: toLocalDateKey(now),
+                        dateKey: toStudyDateKey(now, prev.settings.dayRolloverHour),
                         minutes: mins,
                         mode: 'immersive',
                         note: `完成「${activeSession.deckTitle}」学习复习`,

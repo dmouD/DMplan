@@ -36,6 +36,8 @@ import {
   DeckNode,
   getDescendantDeckIds,
 } from '../core/analytics';
+import { isCardDue } from '../core/fsrs';
+import { useStudyClock } from '../core/studyClock';
 import {
   computeMemoryPersistence,
   getCardHalflife,
@@ -412,14 +414,20 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const deletingDeck = deletingDeckId ? deckById.get(deletingDeckId) || null : null;
   const contextMenuDeck = contextMenu ? deckById.get(contextMenu.deckId) || null : null;
 
+  const liveNow = useStudyClock(db.settings.dayRolloverHour);
+
   const statsSnapshot = useMemo(
     () =>
-      computeAllDeckStatsMap({
-        decks: db.decks,
-        cards: db.cards,
-        reviewLogs: db.reviewLogs,
-      }),
-    [db.decks, db.cards, db.reviewLogs]
+      computeAllDeckStatsMap(
+        {
+          decks: db.decks,
+          cards: db.cards,
+          reviewLogs: db.reviewLogs,
+          settings: db.settings,
+        },
+        liveNow
+      ),
+    [db.decks, db.cards, db.reviewLogs, db.settings, liveNow]
   );
 
   const deckTree = statsSnapshot.deckTree;
@@ -490,9 +498,9 @@ export const DecksView: React.FC<DecksViewProps> = ({
     if (!selectedDeckId) return statsSnapshot.globalStats;
     return (
       statsSnapshot.statsByDeckId.get(selectedDeckId) ??
-      computeDeckStats(db, selectedDeckId)
+      computeDeckStats(db, selectedDeckId, liveNow)
     );
-  }, [selectedDeckId, statsSnapshot, db]);
+  }, [selectedDeckId, statsSnapshot, db, liveNow]);
 
   // Count cards directly attached to `selectedDeckId` (O(1) pre-aggregated lookup)
   const directCardCount = selectedDeckId
@@ -502,7 +510,6 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const isSearchingOrExpanded = Boolean(normalizedQuery) || showAllDescendantCards;
 
   const filteredCards = useMemo(() => {
-    const nowMs = Date.now();
     return db.cards.filter((c) => {
       // When a deck with sub-chapters is selected and not searching/expanded,
       // only show direct unfiled cards belonging to this deck (sub-chapter cards live inside their sub-chapters).
@@ -518,9 +525,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
       if (stateFilter === 'new' && c.fsrs.state !== 'new') return false;
       if (
         stateFilter === 'due' &&
-        (c.fsrs.state === 'new' ||
-          c.fsrs.mastered ||
-          Date.parse(c.fsrs.due) > nowMs)
+        !isCardDue(c.fsrs, liveNow, db.settings.dayRolloverHour)
       ) {
         return false;
       }
@@ -550,6 +555,8 @@ export const DecksView: React.FC<DecksViewProps> = ({
     });
   }, [
     db.cards,
+    db.settings.dayRolloverHour,
+    liveNow,
     selectedDeckId,
     scopeIds,
     hasSubDecks,

@@ -16,6 +16,7 @@ import {
   StreakSummary,
 } from '../core/analytics';
 import { toLocalDateKey } from '../core/fsrs';
+import { useStudyClock } from '../core/studyClock';
 import { AnimatedNumber } from './AnimatedNumber';
 import {
   getPriorityMeta,
@@ -137,19 +138,24 @@ export const TodayHub: React.FC<TodayHubProps> = ({
       if (raf2) window.cancelAnimationFrame(raf2);
     };
   }, [modeGlider.width, gliderAnimated]);
+  const liveNow = useStudyClock(db.settings.dayRolloverHour);
   const { globalStats, deckRoots, rootStatsMap } = useMemo(() => {
-    const snap = computeAllDeckStatsMap({
-      decks: db.decks,
-      cards: db.cards,
-      reviewLogs: db.reviewLogs,
-    });
+    const snap = computeAllDeckStatsMap(
+      {
+        decks: db.decks,
+        cards: db.cards,
+        reviewLogs: db.reviewLogs,
+        settings: db.settings,
+      },
+      liveNow
+    );
     return {
       globalStats: snap.globalStats,
       deckRoots: snap.deckTree,
       rootStatsMap: snap.statsByDeckId,
     };
-  }, [db.decks, db.cards, db.reviewLogs]);
-  const todayKey = toLocalDateKey(new Date());
+  }, [db.decks, db.cards, db.reviewLogs, db.settings, liveNow]);
+  const todayKey = toLocalDateKey(liveNow);
   const todayTasks = useMemo(
     () => sortTasksByPriority(db.tasks.filter((t) => t.dueDate === todayKey)),
     [db.tasks, todayKey]

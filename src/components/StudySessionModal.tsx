@@ -171,7 +171,12 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   onClose,
 }) => {
   const preReviewedIdsAtStart = useMemo(
-    () => getTodayFirstReviewedCardIds(db.reviewLogs),
+    () =>
+      getTodayFirstReviewedCardIds(
+        db.reviewLogs,
+        new Date(),
+        db.settings.dayRolloverHour
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     []
   );
@@ -374,6 +379,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   // Button previews: Left-to-Right (认识 · 模糊 · 忘记 · 熟知) vs FSRS
   const dockButtons = useMemo(() => {
     if (!currentCard) return [];
+    const rolloverHour = db.settings.dayRolloverHour;
     if (useSspMmc) {
       return previewSspMmcButtons({
         current: currentCard.fsrs,
@@ -381,20 +387,31 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         personalFactor,
         isSameDayRepeat,
         now: new Date(),
+        rolloverHour,
       });
     }
-    return previewAllRatings(currentCard.fsrs, desiredRetention, new Date()).map(
-      (p) => ({
-        rating: p.rating,
-        keyHint: String(p.rating),
-        label: p.label,
-        sublabel: p.sublabel,
-        intervalText: p.intervalText,
-        persistenceAfter: computeMemoryPersistence(p.nextState),
-        colorClass: `rate-${p.rating}`,
-      })
-    );
-  }, [currentCard, useSspMmc, desiredRetention, personalFactor, isSameDayRepeat]);
+    return previewAllRatings(
+      currentCard.fsrs,
+      desiredRetention,
+      new Date(),
+      rolloverHour
+    ).map((p) => ({
+      rating: p.rating,
+      keyHint: String(p.rating),
+      label: p.label,
+      sublabel: p.sublabel,
+      intervalText: p.intervalText,
+      persistenceAfter: computeMemoryPersistence(p.nextState),
+      colorClass: `rate-${p.rating}`,
+    }));
+  }, [
+    currentCard,
+    useSspMmc,
+    desiredRetention,
+    personalFactor,
+    isSameDayRepeat,
+    db.settings.dayRolloverHour,
+  ]);
 
   const handleReveal = useCallback(() => {
     setRevealed(true);

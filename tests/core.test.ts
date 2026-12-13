@@ -2,10 +2,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   computeRetrievability,
   createInitialFSRSState,
+  getNextStudyDayStart,
+  getStudyDayStart,
+  isCardDue,
   nextIntervalDays,
   postponeCardDue,
   previewAllRatings,
   scheduleFSRS,
+  toStudyDateKey,
 } from '../src/core/fsrs';
 import {
   computeDhpRecallProb,
@@ -67,6 +71,7 @@ import {
   computeDeckStats,
   computeHeatmapGrid,
   computeMaturityBreakdown,
+  computeReviewForecast,
   computeStreakSummary,
 } from '../src/core/analytics';
 import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
@@ -80,7 +85,7 @@ import {
   migrateDatabaseIfNeeded,
   saveDMplanDatabase,
 } from '../src/core/storage';
-import type { DMplanDesktopAPI, ReviewLogEntry } from '../src/types/models';
+import type { DMplanDesktopAPI, ReviewLogEntry, StudyCard } from '../src/types/models';
 
 describe('FSRS v5 Spaced Repetition Engine', () => {
   it('guarantees R(S, S) == 0.90 mathematical identity', () => {
@@ -674,6 +679,7 @@ describe('Adversarial Analytics & FSRS Edge Cases', () => {
       autoStartFocusOnStudy: true,
       focusDurationMinutes: 25,
       showKeyboardHints: true,
+      dayRolloverHour: 4,
       vacationPostponeDays: 0,
       hideTutorialInSidebar: false,
       sidebarCollapsed: false,
@@ -1971,5 +1977,189 @@ deck: 操作系统 / 第2章 进程与线程
     // Old (buggy) grouping would have put the forgotten review in the 1-day bucket
     // and the recalled one in the 12-day bucket.
     expect(points.find((p) => p.dayBucket === 12)).toBeUndefined();
+  });
+
+  it('aligns cross-day due dates to daily rollover hour (04:00), unlocks morning reviews after late-night study, and unifies TodayHub with 14-day forecast', () => {
+    const lateNightDec13 = new Date(2026, 11, 13, 22, 30, 0, 0);
+    const afterMidnightPreRollover = new Date(2026, 11, 14, 1, 30, 0, 0);
+    const morningDec14 = new Date(2026, 11, 14, 8, 0, 0, 0);
+
+    // 01:30 AM before 04:00 rollover belongs to Dec 13's study day
+    expect(toStudyDateKey(lateNightDec13, 4)).toBe('2026-12-13');
+    expect(toStudyDateKey(afterMidnightPreRollover, 4)).toBe('2026-12-13');
+    expect(toStudyDateKey(morningDec14, 4)).toBe('2026-12-14');
+    expect(getStudyDayStart(afterMidnightPreRollover, 4)).toEqual(
+      new Date(2026, 11, 13, 4, 0, 0, 0)
+    );
+
+    // Scheduling a 1-day review at 22:30 on Dec 13 aligns due timestamp to Dec 14 04:00 (not Dec 14 22:30!)
+    const initial = createInitialFSRSState(lateNightDec13);
+    const sspOut = scheduleSspMmc({
+      current: initial,
+      rating: 1, // forgotten -> 1 day scheduled interval
+      desiredRetention: 0.9,
+      now: lateNightDec13,
+      rolloverHour: 4,
+    });
+    expect(sspOut.next.scheduledDays).toBe(1);
+    expect(new Date(sspOut.next.due)).toEqual(new Date(2026, 11, 14, 4, 0, 0, 0));
+
+    // Not due yet at 23:55 Dec 13 or 01:30 AM Dec 14 (still Dec 13 study day), due at 08:00 AM Dec 14
+    expect(isCardDue(sspOut.next, afterMidnightPreRollover, 4)).toBe(false);
+    expect(isCardDue(sspOut.next, morningDec14, 4)).toBe(true);
+
+    // Legacy card previously saved with wall-clock due `Dec 14 22:30` ALSO unlocks at `Dec 14 08:00`!
+    const legacyLateDueCard: StudyCard = {
+      id: 'legacy_evening',
+      deckId: 'd1',
+      cardType: 'basic',
+      front: 'Legacy Q',
+      back: 'Legacy A',
+      tags: [],
+      createdAt: lateNightDec13.toISOString(),
+      updatedAt: lateNightDec13.toISOString(),
+      fsrs: {
+        ...sspOut.next,
+        state: 'review',
+        scheduledDays: 1,
+        due: new Date(2026, 11, 14, 22, 30, 0, 0).toISOString(),
+      },
+    };
+    expect(isCardDue(legacyLateDueCard.fsrs, morningDec14, 4)).toBe(true);
+
+    // Meanwhile, a 15-minute sub-day FSRS learning step due at 08:15 AM stays locked at 08:00 AM
+    const intradayStepState = {
+      ...createInitialFSRSState(morningDec14),
+      state: 'learning' as const,
+      scheduledDays: 0,
+      due: new Date(morningDec14.getTime() + 15 * 60_000).toISOString(),
+    };
+    expect(isCardDue(intradayStepState, morningDec14, 4)).toBe(false);
+    expect(
+      isCardDue(
+        intradayStepState,
+        new Date(morningDec14.getTime() + 16 * 60_000),
+        4
+      )
+    ).toBe(true);
+
+    // TodayHub (`computeAllDeckStatsMap`) and StatsView 14-day forecast (`buckets[0]`) agree 1-to-1 at 08:00 AM!
+    const db = createEmptyDatabase();
+    db.settings.dayRolloverHour = 4;
+    db.decks.push({
+      id: 'd1',
+      name: 'Rollover Deck',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 20,
+      dailyReviewLimit: 100,
+      desiredRetention: 0.9,
+      createdAt: lateNightDec13.toISOString(),
+      updatedAt: lateNightDec13.toISOString(),
+    });
+    db.cards.push(legacyLateDueCard);
+
+    const snapAtMorning = computeAllDeckStatsMap(db, morningDec14);
+    const forecastAtMorning = computeReviewForecast(db.cards, 14, morningDec14, 4);
+    expect(snapAtMorning.globalStats.dueCount).toBe(1);
+    expect(forecastAtMorning[0].shortLabel).toBe('今天');
+    expect(forecastAtMorning[0].dueCount).toBe(1);
+  });
+
+  it('exempts same-day consolidation repeats and deduplicates per-card reviews against dailyReviewLimit', () => {
+    const now = new Date(2026, 11, 14, 10, 0, 0, 0);
+    const yesterdayRollover = getStudyDayStart(
+      new Date(2026, 11, 13, 10, 0, 0, 0),
+      4
+    );
+    const db = createEmptyDatabase();
+    db.settings.dayRolloverHour = 4;
+    db.decks.push({
+      id: 'd1',
+      name: 'Quota Deck',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 10,
+      dailyReviewLimit: 2, // strict limit of 2 review cards per day
+      desiredRetention: 0.9,
+      createdAt: yesterdayRollover.toISOString(),
+      updatedAt: yesterdayRollover.toISOString(),
+    });
+
+    // Card A was already reviewed today (now scheduled for tomorrow), Card B is still due today
+    db.cards.push(
+      {
+        id: 'cardA',
+        deckId: 'd1',
+        cardType: 'basic',
+        front: 'QA',
+        back: 'AA',
+        tags: [],
+        createdAt: yesterdayRollover.toISOString(),
+        updatedAt: now.toISOString(),
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'review',
+          stability: 4,
+          difficulty: 5,
+          scheduledDays: 2,
+          due: getNextStudyDayStart(now, 2, 4).toISOString(),
+        },
+      },
+      {
+        id: 'cardB',
+        deckId: 'd1',
+        cardType: 'basic',
+        front: 'QB',
+        back: 'AB',
+        tags: [],
+        createdAt: yesterdayRollover.toISOString(),
+        updatedAt: yesterdayRollover.toISOString(),
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'review',
+          stability: 4,
+          difficulty: 5,
+          scheduledDays: 1,
+          due: getStudyDayStart(now, 4).toISOString(),
+        },
+      }
+    );
+
+    // Card A failed first review today, then had 3 same-day consolidation repeats
+    const mkLog = (id: string, isSameDayConsolidation: boolean): ReviewLogEntry => ({
+      id,
+      cardId: 'cardA',
+      deckId: 'd1',
+      rating: isSameDayConsolidation ? 3 : 1,
+      stateBefore: 'review',
+      stateAfter: 'review',
+      stabilityBefore: 3,
+      stabilityAfter: 4,
+      difficultyAfter: 5,
+      scheduledDays: 1,
+      durationMs: 1200,
+      reviewedAt: now.toISOString(),
+      dateKey: toStudyDateKey(now, 4),
+      isSameDayConsolidation,
+    });
+    db.reviewLogs.push(
+      mkLog('l1', false),
+      mkLog('l2', true),
+      mkLog('l3', true),
+      mkLog('l4', true)
+    );
+
+    const snap = computeAllDeckStatsMap(db, now);
+    // Only 1 unique review card (cardA) consumed quota, NOT 4! Card B remains actionable today!
+    expect(snap.globalStats.studiedTodayReview).toBe(1);
+    expect(snap.globalStats.dueCount).toBe(1);
+    expect(buildStudyQueue(db, 'd1', 'review-only', now).map((c) => c.id)).toEqual([
+      'cardB',
+    ]);
   });
 });
