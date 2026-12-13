@@ -2935,30 +2935,29 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           )}
         </article>
 
-        {/* Draggable Splitter + Right Sticky 3-in-1 Companion Drawer (stays pinned beside article while scrolling) */}
+        {/* Right Sticky 3-in-1 Companion Drawer with Left-Docked Width Handle (sticks & resizes 1-to-1 with Note panel!) */}
         {!rightDrawerCollapsed && (
-          <>
+          <Card
+            ref={rightDrawerCardRef}
+            role="complementary"
+            data-testid="reader-right-drawer"
+            style={
+              {
+                '--reader-right-w': `${rightPanelWidth}px`,
+                '--reader-right-h': `${rightPanelHeight}px`,
+              } as React.CSSProperties
+            }
+            className={cn(
+              'relative flex w-full shrink-0 flex-col gap-3 p-4 shadow-card lg:ml-3.5 lg:h-[var(--reader-right-h)] lg:w-[var(--reader-right-w)]',
+              rightPanelHeight <= 760 && 'lg:sticky lg:top-0'
+            )}
+          >
             <PassageResizableHandle
+              docked
               isDragging={isResizingRight}
               onMouseDown={(e) => startResizeRight(e, studioRowRef.current)}
               onDoubleClick={resetRightWidth}
             />
-
-            <Card
-              ref={rightDrawerCardRef}
-              role="complementary"
-              data-testid="reader-right-drawer"
-              style={
-                {
-                  '--reader-right-w': `${rightPanelWidth}px`,
-                  '--reader-right-h': `${rightPanelHeight}px`,
-                } as React.CSSProperties
-              }
-              className={cn(
-                'flex w-full shrink-0 flex-col gap-3 p-4 shadow-card lg:h-[var(--reader-right-h)] lg:w-[var(--reader-right-w)]',
-                rightPanelHeight <= 760 && 'lg:sticky lg:top-0'
-              )}
-            >
               {/* 3-in-1 Drawer Fixed Top Tabs */}
               <div className="flex shrink-0 items-center justify-between gap-1.5">
                 <div className="grid flex-1 grid-cols-3 gap-1 rounded-xl bg-muted/80 p-1 text-xs">
@@ -3294,7 +3293,6 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                 onDoubleClick={resetRightHeight}
               />
             </Card>
-          </>
         )}
       </div>
 

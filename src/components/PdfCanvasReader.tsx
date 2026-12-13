@@ -1747,17 +1747,8 @@ export const PdfCanvasReader: React.FC<PdfCanvasReaderProps> = ({
                 <div
                   data-no-pdf-swipe="true"
                   onClick={(e) => e.stopPropagation()}
-                  className="flex h-full shrink-0 items-start"
+                  className="flex h-full shrink-0 items-start lg:ml-3"
                 >
-                  <PassageResizableHandle
-                    isDragging={isResizingFocusNoteWidth}
-                    testId="pdf-focus-note-width-handle"
-                    onMouseDown={(e) =>
-                      startResizeFocusNoteWidth(e, focusWorkspaceRef.current)
-                    }
-                    onDoubleClick={resetFocusNoteWidth}
-                    className="flex h-full"
-                  />
                   <aside
                     ref={focusNoteDrawerRef}
                     data-testid="pdf-focus-note-drawer"
@@ -1767,8 +1758,18 @@ export const PdfCanvasReader: React.FC<PdfCanvasReaderProps> = ({
                       height: `${focusNoteHeight}px`,
                       maxHeight: '100%',
                     }}
-                    className="flex shrink-0 flex-col gap-2.5 rounded-2xl border border-white/18 bg-card/94 p-3.5 text-foreground shadow-float backdrop-blur-md animate-fade-in"
+                    className="relative flex shrink-0 flex-col gap-2.5 rounded-2xl border border-white/18 bg-card/94 p-3.5 text-foreground shadow-float backdrop-blur-md animate-fade-in"
                   >
+                    <PassageResizableHandle
+                      docked
+                      isDragging={isResizingFocusNoteWidth}
+                      testId="pdf-focus-note-width-handle"
+                      onMouseDown={(e) =>
+                        startResizeFocusNoteWidth(e, focusWorkspaceRef.current)
+                      }
+                      onDoubleClick={resetFocusNoteWidth}
+                      className="flex"
+                    />
                     <div className="flex items-center justify-between border-b pb-2">
                       <div className="flex min-w-0 items-center gap-1.5">
                         <NotebookPen className="size-4 shrink-0 text-primary" />

@@ -638,8 +638,8 @@ func TestDMplanAPI_MediaStoreAndMarkdownImageIngest(t *testing.T) {
 	if !strings.Contains(multiRes.Files[0].Content, "dmplan-media://") || multiRes.Files[0].DataBase64 != "" {
 		t.Fatalf("expected .mdx local image rewritten & empty DataBase64, got: %+v", multiRes.Files[0])
 	}
-	if multiRes.Files[1].Content != "" || multiRes.Files[1].DataBase64 != base64.StdEncoding.EncodeToString(pdfSample) {
-		t.Fatalf("expected .pdf binary DataBase64 preserved, got: %+v", multiRes.Files[1])
+	if multiRes.Files[1].Content != "" || multiRes.Files[1].DataBase64 != "" || !strings.HasPrefix(multiRes.Files[1].MediaURI, "dmplan-media://") || multiRes.Files[1].ByteSize != int64(len(pdfSample)) {
+		t.Fatalf("expected .pdf streamed directly to MediaURI with zero DataBase64 IPC, got: %+v", multiRes.Files[1])
 	}
 	if multiRes.Files[2].Content != "" || multiRes.Files[2].DataBase64 != base64.StdEncoding.EncodeToString(epubBytes) {
 		t.Fatalf("expected .epub binary DataBase64 preserved, got: %+v", multiRes.Files[2])

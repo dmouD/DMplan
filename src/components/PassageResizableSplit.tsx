@@ -216,6 +216,8 @@ export function usePassageNoteHeight(
 
 interface PassageResizableHandleProps {
   isDragging?: boolean;
+  /** When true, mounts flush onto the left border of a `relative` Note panel so it sticks & resizes 1-to-1 with the Note panel. */
+  docked?: boolean;
   onMouseDown: (e: React.MouseEvent<HTMLDivElement>) => void;
   onDoubleClick: () => void;
   testId?: string;
@@ -224,6 +226,7 @@ interface PassageResizableHandleProps {
 
 export const PassageResizableHandle: React.FC<PassageResizableHandleProps> = ({
   isDragging = false,
+  docked = false,
   onMouseDown,
   onDoubleClick,
   testId = 'passage-resize-handle',
@@ -239,13 +242,17 @@ export const PassageResizableHandle: React.FC<PassageResizableHandleProps> = ({
       onMouseDown={onMouseDown}
       onDoubleClick={onDoubleClick}
       className={cn(
-        'group/split relative hidden w-4 shrink-0 cursor-col-resize items-center justify-center select-none lg:flex',
+        'group/split hidden cursor-col-resize items-center justify-center select-none lg:flex',
+        docked
+          ? 'absolute inset-y-3 -left-2 z-20 w-4'
+          : 'relative w-4 shrink-0',
         className
       )}
     >
       <div
         className={cn(
-          'h-[calc(100%-24px)] min-h-[120px] w-1 rounded-full bg-border/75 transition-all duration-150 group-hover/split:w-1.5 group-hover/split:bg-primary/70',
+          docked ? 'h-full' : 'h-[calc(100%-24px)] min-h-[120px]',
+          'w-1 rounded-full bg-border/75 transition-all duration-150 group-hover/split:w-1.5 group-hover/split:bg-primary/70',
           isDragging && 'w-1.5 bg-primary shadow-[0_0_0_3px_rgba(20,184,134,0.18)]'
         )}
       />

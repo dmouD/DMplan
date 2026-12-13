@@ -131,7 +131,7 @@ const TAB_TITLES: Record<NavTab, string> = {
   today: '今日学习与抗遗忘规划',
   decks: '知识牌组与卡片管理',
   reader: 'README / 长文渐进精读工作台',
-  editor: '富文本制卡与批量导入',
+  editor: '制卡与批量导入',
   stats: '记忆曲线与学习统计看板',
   planner: '日程规划与番茄专注',
   tutorial: '交互式图形使用教程',
@@ -2092,6 +2092,15 @@ export const App: React.FC = () => {
                 }
                 if (plan.focusDeckId) {
                   setSelectedDeckId(plan.focusDeckId);
+                }
+                if (plan.cards.length === 0 && plan.documents.length > 0) {
+                  setActiveTab('reader');
+                  showToast(
+                    plan.documents.length === 1
+                      ? `已将《${plan.documents[0].title}》导入精读工作台！`
+                      : `已将 ${plan.documents.length} 本书籍/文档导入精读工作台！`
+                  );
+                  return;
                 }
                 setActiveTab('decks');
 

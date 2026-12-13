@@ -8,6 +8,7 @@ import {
   FileUp,
   FolderTree,
   ImagePlus,
+  Loader2,
   Network,
   Plus,
   Save,
@@ -199,6 +200,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
   const [importFileName, setImportFileName] = useState('README.md');
   const [importRawText, setImportRawText] = useState('');
   const [queuedFiles, setQueuedFiles] = useState<ImportSourceItem[]>([]);
+  const [isParsingFiles, setIsParsingFiles] = useState(false);
   const [genPassage, setGenPassage] = useState(true);
   const [genConcepts, setGenConcepts] = useState(true);
 
@@ -505,13 +507,21 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
       ? importMountDeckId
       : defaultDeckId || db.decks[0]?.id || null;
 
+    const isPureBinaryBookQueue =
+      sourceItems.length > 0 &&
+      sourceItems.every(
+        (i) => i.bookMeta?.format === 'pdf' || i.bookMeta?.format === 'epub'
+      );
+    const shouldCreateDecks = !isPureBinaryBookQueue || genPassage || genConcepts;
+
     return planHierarchicalImport({
       items: sourceItems,
       existingDecks: db.decks,
       mountParentId: effectiveMountId,
-      hierarchical: importHierarchical,
+      hierarchical: shouldCreateDecks && importHierarchical,
       generatePassageCards: genPassage,
       generateConceptCards: genConcepts,
+      createReviewDecks: shouldCreateDecks,
     });
   }, [
     queuedFiles,
@@ -531,6 +541,14 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
     const sorted = [...items].sort((a, b) =>
       a.fileName.localeCompare(b.fileName, 'zh-CN', { numeric: true })
     );
+    const allBinaryBooks = sorted.every(
+      (i) => i.bookMeta?.format === 'pdf' || i.bookMeta?.format === 'epub'
+    );
+    if (allBinaryBooks) {
+      // PDF / EPUB books default to pure bookshelf reading without generating empty review decks/cards
+      setGenPassage(false);
+      setGenConcepts(false);
+    }
     const single = sorted[0];
     const isBinaryBook =
       single.bookMeta?.format === 'pdf' || single.bookMeta?.format === 'epub';
@@ -549,7 +567,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
 
   const handleOpenSystemFile = async () => {
     const desktopAPI = getDesktopAPI();
-    if (!desktopAPI) return;
+    if (!desktopAPI || isParsingFiles) return;
     setInlineError(null);
     try {
       const res = await desktopAPI.importFile({
@@ -562,6 +580,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
         ],
       });
       if (!res.canceled && res.files.length > 0) {
+        setIsParsingFiles(true);
         const items: ImportSourceItem[] = [];
         for (const f of res.files) {
           if (/\.(csv|tsv)$/i.test(f.name)) {
@@ -591,14 +610,15 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
       reportError(
         err instanceof Error ? err.message : '读取本地文件失败，请检查文件权限或格式'
       );
+    } finally {
+      setIsParsingFiles(false);
     }
   };
 
-  const handleWebFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const fileList = Array.from(e.target.files || []);
-    e.target.value = '';
-    if (fileList.length === 0) return;
+  const ingestFileArray = async (fileList: File[]) => {
+    if (fileList.length === 0 || isParsingFiles) return;
     setInlineError(null);
+    setIsParsingFiles(true);
     try {
       const hasPdfOrEpub = fileList.some((f) => /\.(pdf|epub)$/i.test(f.name));
       if (!hasPdfOrEpub) {
@@ -666,7 +686,15 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
       reportError(
         err instanceof Error ? err.message : '读取或解析本地文件失败，请检查文件格式'
       );
+    } finally {
+      setIsParsingFiles(false);
     }
+  };
+
+  const handleWebFilePick = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const fileList = Array.from(e.target.files || []);
+    e.target.value = '';
+    await ingestFileArray(fileList);
   };
 
   return (
@@ -700,7 +728,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
             )}
             onClick={() => switchSubTab('create')}
           >
-            {editingCard ? '编辑现有卡片' : '富文本手动制卡（5 大题型）'}
+            {editingCard ? '编辑现有卡片' : '手动制卡'}
           </Button>
           <Button
             type="button"
@@ -715,7 +743,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
             )}
             onClick={() => switchSubTab('import')}
           >
-            导入 README.md / Markdown 教程 / TSV 批量制卡
+            批量导入
           </Button>
           <Button
             type="button"
@@ -1235,7 +1263,20 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
         />
       ) : (
         /* Batch README / Markdown / TSV Hierarchical Importer */
-        <Card>
+        <Card
+          onDragOver={(e) => {
+            if (e.dataTransfer?.types?.includes('Files')) {
+              e.preventDefault();
+            }
+          }}
+          onDrop={(e) => {
+            const dropped = Array.from(e.dataTransfer?.files || []);
+            if (dropped.length > 0) {
+              e.preventDefault();
+              void ingestFileArray(dropped);
+            }
+          }}
+        >
           <CardHeader>
             <CardTitle className="text-[17px] font-bold">
               一键分层导入 Markdown 章节笔记与 TSV 词库（支持多文件批量建树）
@@ -1254,15 +1295,35 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                   <span>Agent 快速整理</span>
                 </Button>
                 {hasDesktopAPI() ? (
-                  <Button type="button" onClick={handleOpenSystemFile}>
-                    <FileUp />
-                    <span>选择本地文件（.md / .mdx / .pdf / .epub / .tsv）</span>
+                  <Button
+                    type="button"
+                    disabled={isParsingFiles}
+                    onClick={handleOpenSystemFile}
+                  >
+                    {isParsingFiles ? (
+                      <Loader2 className="animate-spin" />
+                    ) : (
+                      <FileUp />
+                    )}
+                    <span>
+                      {isParsingFiles
+                        ? '正在离线解析文档...'
+                        : '选择本地文件（.md / .mdx / .pdf / .epub / .tsv）'}
+                    </span>
                   </Button>
                 ) : (
-                  <Button asChild>
+                  <Button asChild disabled={isParsingFiles}>
                     <label className="cursor-pointer">
-                      <FileUp />
-                      <span>选择本地文件（.md / .mdx / .pdf / .epub / .tsv）</span>
+                      {isParsingFiles ? (
+                        <Loader2 className="animate-spin" />
+                      ) : (
+                        <FileUp />
+                      )}
+                      <span>
+                        {isParsingFiles
+                          ? '正在离线解析文档...'
+                          : '选择本地文件（.md / .mdx / .pdf / .epub / .tsv）'}
+                      </span>
                       <input
                         type="file"
                         multiple

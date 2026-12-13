@@ -1038,13 +1038,25 @@ export async function getPdfJsModule() {
       }
 
       const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+      const isHeadlessJsdom =
+        typeof window === 'undefined' ||
+        (typeof navigator !== 'undefined' &&
+          /jsdom/i.test(navigator.userAgent || ''));
       if (
-        typeof window !== 'undefined' &&
+        !isHeadlessJsdom &&
         typeof Worker !== 'undefined' &&
+        !pdfjs.GlobalWorkerOptions.workerPort &&
         !pdfjs.GlobalWorkerOptions.workerSrc
       ) {
-        const workerMod = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url');
-        pdfjs.GlobalWorkerOptions.workerSrc = workerMod.default;
+        try {
+          const dedicatedWorker = new Worker(
+            new URL('pdfjs-dist/legacy/build/pdf.worker.min.mjs', import.meta.url),
+            { type: 'module' }
+          );
+          pdfjs.GlobalWorkerOptions.workerPort = dedicatedWorker;
+        } catch (err) {
+          console.warn('[DMplan] Dedicated PDF Worker init fallback:', err);
+        }
       }
       return pdfjs;
     })();
@@ -1254,36 +1266,74 @@ export async function collectOutlineChaptersFromPdfDoc(
           ? outline[0].items
           : outline;
 
+      const MAX_OUTLINE_CHAPTERS = 240;
+      const outlineDeadline =
+        (typeof performance !== 'undefined' ? performance.now() : Date.now()) + 1800;
+      const nowClock = () =>
+        typeof performance !== 'undefined' ? performance.now() : Date.now();
+
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const collectOutline = async (nodes: any[], depth: number) => {
-        for (const node of nodes) {
-          const title = decodePdfPossibleMojibake(String(node?.title || ''))
-            .replace(/[\u3000\s]+/g, ' ')
-            .trim();
-          if (title && !isGarbledPdfTextFragment(title)) {
-            try {
-              let dest = node.dest;
-              if (typeof dest === 'string') {
-                dest = await pdfDoc.getDestination(dest);
-              }
-              if (Array.isArray(dest) && dest[0]) {
-                const pageIdx = await pdfDoc.getPageIndex(dest[0]);
-                const pageNum = pageIdx + 1;
-                if (pageNum >= 1 && pageNum <= pageCount) {
-                  chapters.push({
-                    title,
-                    startPage: pageNum,
-                    depth,
-                    order: seq++,
-                  });
-                }
-              }
-            } catch {
-              // Skip unresolvable bookmark destination
+      const resolveSingleNodePage = async (node: any): Promise<number | null> => {
+        try {
+          let dest = node.dest;
+          if (typeof dest === 'string') {
+            dest = await pdfDoc.getDestination(dest);
+          }
+          if (Array.isArray(dest) && dest[0]) {
+            const pageIdx = await pdfDoc.getPageIndex(dest[0]);
+            const pageNum = pageIdx + 1;
+            if (pageNum >= 1 && pageNum <= pageCount) {
+              return pageNum;
             }
           }
-          if (depth < 1 && Array.isArray(node?.items) && node.items.length > 0) {
-            await collectOutline(node.items, depth + 1);
+        } catch {
+          // Skip unresolvable bookmark destination
+        }
+        return null;
+      };
+
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const collectOutline = async (nodes: any[], depth: number) => {
+        const BATCH_SIZE = 12;
+        for (let offset = 0; offset < nodes.length; offset += BATCH_SIZE) {
+          if (
+            chapters.length >= MAX_OUTLINE_CHAPTERS ||
+            (chapters.length >= 12 && nowClock() > outlineDeadline)
+          ) {
+            break;
+          }
+          const slice = nodes.slice(offset, offset + BATCH_SIZE);
+          const resolvedBatch = await Promise.all(
+            slice.map(async (node) => {
+              const title = decodePdfPossibleMojibake(String(node?.title || ''))
+                .replace(/[\u3000\s]+/g, ' ')
+                .trim();
+              if (!title || isGarbledPdfTextFragment(title)) {
+                return { node, title: '', pageNum: null };
+              }
+              const pageNum = await resolveSingleNodePage(node);
+              return { node, title, pageNum };
+            })
+          );
+
+          for (const item of resolvedBatch) {
+            if (chapters.length >= MAX_OUTLINE_CHAPTERS) break;
+            if (item.title && item.pageNum !== null) {
+              chapters.push({
+                title: item.title,
+                startPage: item.pageNum,
+                depth,
+                order: seq++,
+              });
+            }
+            if (
+              depth < 1 &&
+              Array.isArray(item.node?.items) &&
+              item.node.items.length > 0 &&
+              chapters.length < MAX_OUTLINE_CHAPTERS
+            ) {
+              await collectOutline(item.node.items, depth + 1);
+            }
           }
         }
       };
@@ -1601,20 +1651,12 @@ async function extractNormalizedBookFromPdfDoc(
     }
   }
 
-  // Adaptive reflow text pre-extraction: for >20 MB textbooks, keep import near-instant (<1.2s)
-  // while Canvas Reader renders 100% of pages on demand via range transport!
-  const pageBudget =
-    pdfByteSize > 50 * 1024 * 1024
-      ? 24
-      : pdfByteSize > 15 * 1024 * 1024
-      ? 60
-      : 300;
-  const timeBudgetMs =
-    pdfByteSize > 50 * 1024 * 1024
-      ? 900
-      : pdfByteSize > 15 * 1024 * 1024
-      ? 1800
-      : 6000;
+  // Lightweight reflow text sampling: short handouts (<=16 pages, <=8 MB) extract all pages quickly;
+  // large textbooks sample only the first <=8 pages (<=450 ms budget) for bookshelf summary preview
+  // while Canvas Reader renders 100% of pages on demand via 256 KB range transport!
+  const isCompactHandout = pageCount <= 16 && pdfByteSize <= 8 * 1024 * 1024;
+  const pageBudget = isCompactHandout ? pageCount : 8;
+  const timeBudgetMs = isCompactHandout ? 1200 : 450;
   const maxExtractPages = Math.min(pageCount, pageBudget);
   const extractDeadline = performance.now() + timeBudgetMs;
   const pageTextMap = new Map<number, string>();
@@ -1713,31 +1755,62 @@ function buildFallbackPdfBookSource(
   };
 }
 
+function withPdfImportTimeout<T>(
+  work: Promise<T>,
+  timeoutMs: number,
+  onTimeoutFallback: () => T
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      resolve(onTimeoutFallback());
+    }, timeoutMs);
+    work.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
 async function parsePdfSessionToBook(
   sessionPromise: Promise<OpenedPdfSession | null>,
   fileName: string,
   sourceMediaUri: string
 ): Promise<NormalizedBookSource> {
   let session: OpenedPdfSession | null = null;
-  try {
-    session = await sessionPromise;
-    if (!session) {
+  const run = async (): Promise<NormalizedBookSource> => {
+    try {
+      session = await sessionPromise;
+      if (!session) {
+        return buildFallbackPdfBookSource(fileName, sourceMediaUri);
+      }
+      return await extractNormalizedBookFromPdfDoc(
+        session.pdfDoc,
+        session.byteSize,
+        fileName,
+        sourceMediaUri
+      );
+    } catch {
       return buildFallbackPdfBookSource(fileName, sourceMediaUri);
+    } finally {
+      if (session) {
+        await session.destroy();
+      }
     }
-    const result = await extractNormalizedBookFromPdfDoc(
-      session.pdfDoc,
-      session.byteSize,
-      fileName,
-      sourceMediaUri
-    );
-    return result;
-  } catch {
-    return buildFallbackPdfBookSource(fileName, sourceMediaUri);
-  } finally {
+  };
+
+  return withPdfImportTimeout(run(), 8_000, () => {
     if (session) {
-      await session.destroy();
+      void session.destroy();
+      session = null;
     }
-  }
+    return buildFallbackPdfBookSource(fileName, sourceMediaUri);
+  });
 }
 
 export async function parsePdfBytesToBook(

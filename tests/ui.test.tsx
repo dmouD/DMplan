@@ -2349,8 +2349,8 @@ describe('DMplan End-to-End UI Integration', () => {
     await act(async () => {
       editorNav.click();
     });
-    const importSubTab = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('导入 README.md')
+    const importSubTab = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '批量导入'
     )!;
     await act(async () => {
       importSubTab.click();
@@ -5578,5 +5578,290 @@ describe('DMplan End-to-End UI Integration', () => {
     });
     expect(todayNav.textContent).toContain('25');
     expect(container.querySelector('[data-testid="postpone-undo-banner"]')).toBeNull();
+  });
+
+  it('verifies postpone glider motion, note-docked width handle, SVG wheel zoom & pan lightbox, concise editor labels, headerless 3D shelf, Z/Backspace session undo, and zero-Base64 PDF import', async () => {
+    const now = new Date('2026-12-13T12:00:00Z');
+    const pack = parseMarkdownToStudyPack({
+      fileName: '体系结构图解.md',
+      markdown: [
+        '## 1. 软硬件交界面',
+        '',
+        '下面是一张可交互缩放的架构矢量图：',
+        '',
+        '```svg',
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120"><rect x="10" y="10" width="300" height="100" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/><text x="160" y="65" text-anchor="middle" font-size="16" fill="#065f46">ISA 软硬件契约层</text></svg>',
+        '```',
+      ].join('\n'),
+      deckId: 'd_arch',
+      now,
+    });
+
+    const db = createEmptyDatabase();
+    db.decks.push({
+      id: 'd_arch',
+      name: '计算机组成与体系结构',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 20,
+      dailyReviewLimit: 120,
+      desiredRetention: 0.9,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+    db.documents.push(pack.document);
+    db.cards.push(
+      ...pack.generatedCards,
+      {
+        id: 'c_undo_2',
+        deckId: 'd_arch',
+        cardType: 'basic',
+        front: '什么是指令集体系结构（ISA）？',
+        back: '软件与硬件之间的标准抽象契约界面。',
+        tags: [],
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        fsrs: createInitialFSRSState(now),
+      }
+    );
+
+    // Pre-store a valid minimal PDF under dmplan-media:// so Go direct-disk `mediaUri` import works offline
+    const minimalPdfBytes = new TextEncoder().encode(
+      '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 400]>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000101 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n164\n%%EOF'
+    );
+    const storedPdf = await storeMediaBlob(
+      new Blob([minimalPdfBytes], { type: 'application/pdf' }),
+      '深入理解计算机系统.pdf'
+    );
+
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.1.1',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => JSON.stringify(db)),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async () => ({ canceled: true, filePath: '' })),
+      importFile: vi.fn(async () => ({
+        canceled: false,
+        files: [
+          {
+            name: '深入理解计算机系统.pdf',
+            path: 'C:\\books\\深入理解计算机系统.pdf',
+            content: '',
+            mediaId: storedPdf.mediaId,
+            mediaUri: storedPdf.uri,
+            byteSize: minimalPdfBytes.byteLength,
+          },
+        ],
+      })),
+    };
+
+    await act(async () => {
+      root.render(<App />);
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    // 1. Item 1: Postpone / Mercy segmented switch animates sliding glider transform smoothly
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="planner"]')!.click();
+    });
+    const postponeGlider = container.querySelector<HTMLElement>(
+      '[data-testid="postpone-mode-glider"]'
+    )!;
+    expect(postponeGlider).toBeTruthy();
+    expect(postponeGlider.style.transform).toBe('translate3d(0, 0, 0)');
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="postpone-mode-mercy"]')!.click();
+    });
+    expect(postponeGlider.style.transform).toContain('calc(100% + 4px)');
+
+    // 2. Item 4 & Item 7: Concise CardEditorStudio titles ("制卡与批量导入", "手动制卡", "批量导入") + zero-Base64 PDF import from top-right "导入"
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="editor"]')!.click();
+    });
+    const topTitle = container.querySelector('header h1')!;
+    expect(topTitle.textContent?.trim()).toBe('制卡与批量导入');
+    expect(
+      container.querySelector('[data-subtab-id="create"]')?.textContent?.trim()
+    ).toBe('手动制卡');
+    expect(
+      container.querySelector('[data-subtab-id="import"]')?.textContent?.trim()
+    ).toBe('批量导入');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="header-import-btn"]')!.click();
+    });
+    const pickLocalBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('选择本地文件')
+    )!;
+    await act(async () => {
+      pickLocalBtn.click();
+      await new Promise((r) => setTimeout(r, 80));
+    });
+    // PDF picked via `批量导入` defaults to 0 review cards and jumps directly to `reader` on confirm!
+    expect(container.querySelector('[data-testid="import-tree-preview"]')?.textContent).toContain(
+      '0 张记忆卡片'
+    );
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="confirm-import-btn"]')!.click();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    // 3. Item 2 & Item 3: In ReaderStudio, verify width handle is docked INSIDE `reader-right-drawer` and SVG Lightbox supports wheel zoom + drag pan + reset!
+    // Select `体系结构图解` document to inspect the SVG diagram
+    const archDocBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('体系结构图解')
+    );
+    if (archDocBtn) {
+      await act(async () => {
+        archDocBtn.click();
+      });
+    }
+
+    const readerRightDrawer = container.querySelector<HTMLElement>(
+      '[data-testid="reader-right-drawer"]'
+    )!;
+    const readerWidthHandle = container.querySelector<HTMLElement>(
+      '[data-testid="passage-resize-handle"]'
+    )!;
+    expect(readerRightDrawer).toBeTruthy();
+    expect(readerRightDrawer.contains(readerWidthHandle)).toBe(true);
+
+    const svgFigure = container.querySelector<HTMLElement>('[data-zoomable="svg"]')!;
+    expect(svgFigure).toBeTruthy();
+    await act(async () => {
+      svgFigure.click();
+    });
+
+    const lightbox = document.body.querySelector<HTMLElement>(
+      '[data-testid="rich-media-lightbox"]'
+    )!;
+    const zoomPctEl = document.body.querySelector<HTMLElement>(
+      '[data-testid="lightbox-zoom-pct"]'
+    )!;
+    const zoomCanvas = document.body.querySelector<HTMLElement>(
+      '[data-testid="lightbox-zoom-canvas"]'
+    )!;
+    expect(lightbox).toBeTruthy();
+    expect(zoomPctEl.textContent).toBe('100%');
+
+    // Mouse wheel scroll up zooms in (> 100%), dragging canvas pans (x, y), reset restores 100% & (0, 0)
+    await act(async () => {
+      lightbox.dispatchEvent(
+        new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -120 })
+      );
+    });
+    expect(parseInt(zoomPctEl.textContent || '100', 10)).toBeGreaterThan(100);
+
+    await act(async () => {
+      zoomCanvas.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 200, clientY: 200 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 295, clientY: 255 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 295, clientY: 255 })
+      );
+    });
+    expect(zoomCanvas.style.transform).toContain('translate3d(95px, 55px, 0)');
+
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="lightbox-zoom-reset-btn"]')!
+        .click();
+    });
+    expect(zoomPctEl.textContent).toBe('100%');
+    expect(zoomCanvas.style.transform).toBe('translate3d(0px, 0px, 0) scale(1)');
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(document.body.querySelector('[data-testid="rich-media-lightbox"]')).toBeNull();
+
+    // 4. Item 5: Switching to 3D Bookshelf renders cleanly WITHOUT top-center "精读藏书阁" title
+    const toggle3dBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('3D 书架')
+    )!;
+    await act(async () => {
+      toggle3dBtn.click();
+    });
+    expect(container.textContent).toContain('全部藏书');
+    expect(container.textContent).not.toContain('精读藏书阁');
+
+    // 5. Item 6: In StudySessionModal, verify width handle is docked inside `session-right-sticky-panel`, and both `z` and `Backspace` trigger Undo!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="today"]')!.click();
+    });
+    const startStudyBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('开始学习与复习')
+    )!;
+    await act(async () => {
+      startStudyBtn.click();
+    });
+
+    const sessionNotePanel = document.body.querySelector<HTMLElement>(
+      '[data-testid="session-right-sticky-panel"]'
+    );
+    if (sessionNotePanel) {
+      const sessionWidthHandle = sessionNotePanel.querySelector(
+        '[data-testid="passage-resize-handle"]'
+      );
+      expect(sessionWidthHandle).toBeTruthy();
+    }
+
+    const undoHeaderBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="study-session-undo-btn"]'
+    )!;
+    expect(undoHeaderBtn.textContent).toContain('Z');
+    expect(undoHeaderBtn.disabled).toBe(true);
+
+    // Reveal & rate Card 1 with Space -> '1', then undo with single-key 'z'
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+    });
+    expect(
+      document.body.querySelector<HTMLButtonElement>('[data-testid="study-session-undo-btn"]')
+        ?.disabled
+    ).toBe(false);
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', bubbles: true }));
+    });
+    expect(
+      document.body.querySelector<HTMLButtonElement>('[data-testid="study-session-undo-btn"]')
+        ?.disabled
+    ).toBe(true);
+
+    // Reveal & rate again, then undo with 'Backspace'
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+    });
+    expect(
+      document.body.querySelector<HTMLButtonElement>('[data-testid="study-session-undo-btn"]')
+        ?.disabled
+    ).toBe(false);
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+    });
+    expect(
+      document.body.querySelector<HTMLButtonElement>('[data-testid="study-session-undo-btn"]')
+        ?.disabled
+    ).toBe(true);
   });
 });

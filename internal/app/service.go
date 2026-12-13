@@ -406,7 +406,7 @@ func (a *DMplanAPI) ImportFile(ctx context.Context, opts *ImportFileOptions) (Im
 			if info.Size() > store.MaxMediaBytes {
 				return ImportFileResult{Canceled: true, Files: []ImportedFile{}}, fmt.Errorf("单个 PDF 文件不能超过 %d MB（%s）", store.MaxMediaBytes/(1024*1024), filepath.Base(fp))
 			}
-			if info.Size() > inlineImportedBinaryMaxBytes {
+			if info.Size() > 0 {
 				mediaID, _, savedSize, saveErr := a.store.SaveMediaFromFile(fp)
 				if saveErr != nil {
 					return ImportFileResult{Canceled: true, Files: []ImportedFile{}}, saveErr

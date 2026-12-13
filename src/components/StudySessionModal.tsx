@@ -525,8 +525,16 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (closingRef.current) return;
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      const targetEl = e.target as HTMLElement | null;
+      const tag = targetEl?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        targetEl?.isContentEditable
+      ) {
+        return;
+      }
 
       if (e.key === 'Escape') {
         if (hasOpenOverlayRef.current) return;
@@ -535,9 +543,18 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         return;
       }
 
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        handleUndo();
+      const isCtrlUndo =
+        (e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'z';
+      const isSingleKeyUndo =
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (e.key.toLowerCase() === 'z' || e.key === 'Backspace');
+      if (isCtrlUndo || isSingleKeyUndo) {
+        if (undoStack.length > 0) {
+          e.preventDefault();
+          handleUndo();
+        }
         return;
       }
 
@@ -561,6 +578,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
+    undoStack.length,
     currentCard,
     revealed,
     dockButtons,
@@ -627,7 +645,26 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             <span>返回主页</span>
           </Button>
           <span className="truncate text-sm font-bold">{deckTitle}</span>
-          <div className="w-20 shrink-0" aria-hidden />
+          {undoStack.length > 0 ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              data-testid="study-session-undo-btn"
+              onClick={handleUndo}
+              title="撤回上一题评分 (Z / Backspace / Ctrl+Z)"
+            >
+              <RotateCcw />
+              <span>撤回</span>
+              {db.settings.showKeyboardHints && (
+                <kbd className="rounded border bg-muted/80 px-1 py-px font-mono text-[10.5px] font-semibold text-muted-foreground">
+                  Z
+                </kbd>
+              )}
+            </Button>
+          ) : (
+            <div className="w-20 shrink-0" aria-hidden />
+          )}
         </header>
 
         <div className="grid flex-1 place-items-center overflow-y-auto px-4 py-8 sm:px-8">
@@ -1058,12 +1095,18 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             type="button"
             variant="ghost"
             size="sm"
+            data-testid="study-session-undo-btn"
             disabled={undoStack.length === 0}
             onClick={handleUndo}
-            title="撤回上一题评分 (Ctrl+Z)"
+            title="撤回上一题评分 (Z / Backspace / Ctrl+Z)"
           >
             <RotateCcw />
             <span className="hidden sm:inline">撤回</span>
+            {db.settings.showKeyboardHints && (
+              <kbd className="hidden rounded border bg-muted/80 px-1 py-px font-mono text-[10.5px] font-semibold text-muted-foreground sm:inline-block">
+                Z
+              </kbd>
+            )}
           </Button>
 
           <Button
@@ -1136,29 +1179,28 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
               {renderCardBody()}
             </Card>
 
-            {/* Draggable Splitter + Right Sticky 3-in-1 Companion Panel (width & height freely resizable!) */}
+            {/* Right Sticky 3-in-1 Companion Panel with Left-Docked Width Handle (sticks & resizes 1-to-1 with Note panel!) */}
             {!rightSidebarCollapsed && (
-              <>
+              <Card
+                ref={rightPanelCardRef}
+                data-testid="session-right-sticky-panel"
+                style={
+                  {
+                    '--session-right-w': `${rightPanelWidth}px`,
+                    '--session-right-h': `${rightPanelHeight}px`,
+                  } as React.CSSProperties
+                }
+                className={cn(
+                  'relative flex w-full shrink-0 flex-col gap-3 p-4 shadow-card lg:ml-3.5 lg:h-[var(--session-right-h)] lg:w-[var(--session-right-w)]',
+                  rightPanelHeight <= 760 && 'lg:sticky lg:top-0'
+                )}
+              >
                 <PassageResizableHandle
+                  docked
                   isDragging={isResizingRight}
                   onMouseDown={(e) => startResizeRight(e, splitRowRef.current)}
                   onDoubleClick={resetRightWidth}
                 />
-
-                <Card
-                  ref={rightPanelCardRef}
-                  data-testid="session-right-sticky-panel"
-                  style={
-                    {
-                      '--session-right-w': `${rightPanelWidth}px`,
-                      '--session-right-h': `${rightPanelHeight}px`,
-                    } as React.CSSProperties
-                  }
-                  className={cn(
-                    'flex w-full shrink-0 flex-col gap-3 p-4 shadow-card lg:h-[var(--session-right-h)] lg:w-[var(--session-right-w)]',
-                    rightPanelHeight <= 760 && 'lg:sticky lg:top-0'
-                  )}
-                >
                   {/* Sticky Companion Top Tab Bar */}
                   <div className="flex shrink-0 items-center justify-between gap-1.5">
                     <div className="grid flex-1 grid-cols-3 gap-1 rounded-xl bg-muted/80 p-1 text-xs">
@@ -1509,7 +1551,6 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
                     onDoubleClick={resetRightHeight}
                   />
                 </Card>
-              </>
             )}
           </div>
         ) : (

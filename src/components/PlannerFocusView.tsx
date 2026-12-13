@@ -118,15 +118,26 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
   const [postponeMode, setPostponeMode] = useState<PostponeMode>(
     initialPostponeMode ?? 'vacation'
   );
+  const [postponeSwitchDir, setPostponeSwitchDir] = useState<'left' | 'right' | null>(
+    null
+  );
   const [postponeDeckId, setPostponeDeckId] = useState<string>('');
   const [postponeDays, setPostponeDays] = useState(1);
   const [keepTodayLimit, setKeepTodayLimit] = useState(35);
   const [mercySpreadDays, setMercySpreadDays] = useState(5);
 
+  const handleSelectPostponeMode = (nextMode: PostponeMode) => {
+    if (nextMode === postponeMode) return;
+    setPostponeSwitchDir(nextMode === 'mercy' ? 'right' : 'left');
+    setPostponeMode(nextMode);
+  };
+
   React.useEffect(() => {
-    if (initialPostponeMode) {
+    if (initialPostponeMode && initialPostponeMode !== postponeMode) {
+      setPostponeSwitchDir(initialPostponeMode === 'mercy' ? 'right' : 'left');
       setPostponeMode(initialPostponeMode);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPostponeMode]);
 
   const flattenedDeckOptions = useMemo(() => {
@@ -598,23 +609,35 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
             </CardHeader>
 
             <CardContent className="flex flex-col gap-3.5">
-              {/* Dual Mode Segmented Switch */}
+              {/* Dual Mode Segmented Switch with Smooth Sliding Glider */}
               <div
                 role="tablist"
                 aria-label="复习压力调节模式"
                 data-testid="postpone-mode-tabs"
-                className="grid grid-cols-2 gap-1 rounded-xl border bg-muted/70 p-1"
+                className="relative grid grid-cols-2 gap-1 rounded-xl border bg-muted/80 p-1 select-none"
               >
+                <span
+                  aria-hidden="true"
+                  data-testid="postpone-mode-glider"
+                  style={{
+                    width: 'calc(50% - 6px)',
+                    transform:
+                      postponeMode === 'vacation'
+                        ? 'translate3d(0, 0, 0)'
+                        : 'translate3d(calc(100% + 4px), 0, 0)',
+                  }}
+                  className="pointer-events-none absolute top-1 bottom-1 left-1 z-0 rounded-lg bg-card shadow-sm ring-1 ring-border/80 transition-[transform,box-shadow] duration-[360ms] ease-smooth will-change-transform"
+                />
                 <button
                   type="button"
                   role="tab"
                   aria-selected={postponeMode === 'vacation'}
                   data-testid="postpone-mode-vacation"
-                  onClick={() => setPostponeMode('vacation')}
+                  onClick={() => handleSelectPostponeMode('vacation')}
                   className={cn(
-                    'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all',
+                    'relative z-10 cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors duration-200',
                     postponeMode === 'vacation'
-                      ? 'bg-card text-foreground shadow-xs ring-1 ring-border'
+                      ? 'text-foreground'
                       : 'text-muted-foreground hover:text-foreground'
                   )}
                 >
@@ -625,11 +648,11 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                   role="tab"
                   aria-selected={postponeMode === 'mercy'}
                   data-testid="postpone-mode-mercy"
-                  onClick={() => setPostponeMode('mercy')}
+                  onClick={() => handleSelectPostponeMode('mercy')}
                   className={cn(
-                    'cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-all',
+                    'relative z-10 cursor-pointer rounded-lg px-2.5 py-1.5 text-xs font-semibold transition-colors duration-200',
                     postponeMode === 'mercy'
-                      ? 'bg-card text-foreground shadow-xs ring-1 ring-border'
+                      ? 'text-foreground'
                       : 'text-muted-foreground hover:text-foreground'
                   )}
                 >
@@ -660,7 +683,14 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                 </NativeSelect>
               </div>
 
-              {/* Mode-Specific Controls */}
+              {/* Mode-Specific Controls with Directional Slide Transition */}
+              <div
+                key={postponeMode}
+                className={cn(
+                  postponeSwitchDir === 'right' && 'agent-panel-from-right',
+                  postponeSwitchDir === 'left' && 'agent-panel-from-left'
+                )}
+              >
               {postponeMode === 'vacation' ? (
                 <div className="flex flex-col gap-2">
                   <div className="flex items-center justify-between text-xs">
@@ -780,6 +810,7 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                   </div>
                 </div>
               )}
+              </div>
 
               {/* Live Before/After Impact & 7-Day Load Preview */}
               <div
