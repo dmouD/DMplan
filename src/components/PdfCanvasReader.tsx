@@ -25,6 +25,12 @@ import { getPdfJsModule } from '../core/bookParsers';
 import { loadMediaBytes } from '../core/mediaStorage';
 import { OpenedPdfSession, openPdfSessionFromMediaUri } from '../core/pdfRangeLoader';
 import { PdfPageLayout } from '../types/models';
+import {
+  PassageBottomResizeHandle,
+  PassageResizableHandle,
+  usePassageNoteHeight,
+  usePassageRightPanelWidth,
+} from './PassageResizableSplit';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -323,6 +329,28 @@ export const PdfCanvasReader: React.FC<PdfCanvasReaderProps> = ({
 
   const normalStageRef = useRef<HTMLDivElement | null>(null);
   const focusStageRef = useRef<HTMLDivElement | null>(null);
+  const focusWorkspaceRef = useRef<HTMLDivElement | null>(null);
+  const focusNoteDrawerRef = useRef<HTMLElement | null>(null);
+
+  const {
+    width: focusNoteWidth,
+    isDragging: isResizingFocusNoteWidth,
+    resetWidth: resetFocusNoteWidth,
+    startResize: startResizeFocusNoteWidth,
+  } = usePassageRightPanelWidth('dmplan_pdf_focus_note_width_v1', 360, {
+    minWidth: 280,
+    maxWidth: 760,
+    minLeftWidth: 320,
+  });
+  const {
+    height: focusNoteHeight,
+    isDraggingHeight: isResizingFocusNoteHeight,
+    resetHeight: resetFocusNoteHeight,
+    startHeightResize: startResizeFocusNoteHeight,
+  } = usePassageNoteHeight('dmplan_pdf_focus_note_height_v1', 540, {
+    minHeight: 240,
+    maxHeight: 1100,
+  });
 
   const sessionRef = useRef<OpenedPdfSession | null>(null);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1654,7 +1682,10 @@ export const PdfCanvasReader: React.FC<PdfCanvasReaderProps> = ({
             {renderSelectedQuoteBar(true)}
 
             {/* Main Centered PDF Workspace + Optional Translucent Side Note Drawer */}
-            <div className="relative flex min-h-0 flex-1 items-center justify-center gap-4 overflow-hidden py-2">
+            <div
+              ref={focusWorkspaceRef}
+              className="relative flex min-h-0 flex-1 items-center justify-center gap-3 overflow-hidden py-2"
+            >
               {/* Left Floating Page-Turn Chevron (hidden in Continuous Scroll mode) */}
               {pageLayout !== 'scroll' && (
                 <button
@@ -1711,56 +1742,85 @@ export const PdfCanvasReader: React.FC<PdfCanvasReaderProps> = ({
                 </button>
               )}
 
-              {/* Optional Translucent Quick-Note Side Drawer inside Focus Mode */}
+              {/* Optional Translucent Resizable Quick-Note Side Drawer inside Focus Mode */}
               {focusNoteOpen && onChangeNote && (
-                <aside
-                  data-testid="pdf-focus-note-drawer"
+                <div
                   data-no-pdf-swipe="true"
                   onClick={(e) => e.stopPropagation()}
-                  className="flex h-full w-[320px] shrink-0 flex-col gap-2.5 rounded-2xl border border-white/18 bg-card/94 p-3.5 text-foreground shadow-float backdrop-blur-md animate-fade-in sm:w-[356px]"
+                  className="flex h-full shrink-0 items-start lg:ml-3"
                 >
-                  <div className="flex items-center justify-between border-b pb-2">
-                    <div className="flex min-w-0 items-center gap-1.5">
-                      <NotebookPen className="size-4 shrink-0 text-primary" />
-                      <span className="truncate text-xs font-bold">
-                        {noteTitleHint}
-                      </span>
+                  <aside
+                    ref={focusNoteDrawerRef}
+                    data-testid="pdf-focus-note-drawer"
+                    data-no-pdf-swipe="true"
+                    style={{
+                      width: `${focusNoteWidth}px`,
+                      height: `${focusNoteHeight}px`,
+                      maxHeight: '100%',
+                    }}
+                    className="relative flex shrink-0 flex-col gap-2.5 rounded-2xl border border-white/18 bg-card/94 p-3.5 text-foreground shadow-float backdrop-blur-md animate-fade-in"
+                  >
+                    <PassageResizableHandle
+                      docked
+                      isDragging={isResizingFocusNoteWidth}
+                      testId="pdf-focus-note-width-handle"
+                      onMouseDown={(e) =>
+                        startResizeFocusNoteWidth(e, focusWorkspaceRef.current)
+                      }
+                      onDoubleClick={resetFocusNoteWidth}
+                      className="flex"
+                    />
+                    <div className="flex items-center justify-between border-b pb-2">
+                      <div className="flex min-w-0 items-center gap-1.5">
+                        <NotebookPen className="size-4 shrink-0 text-primary" />
+                        <span className="truncate text-xs font-bold">
+                          {noteTitleHint}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setFocusNoteOpen(false)}
+                        className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+                        title="收起随手记"
+                      >
+                        <X className="size-3.5" />
+                      </button>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setFocusNoteOpen(false)}
-                      className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
-                      title="收起随手记"
-                    >
-                      <X className="size-3.5" />
-                    </button>
-                  </div>
-                  <Textarea
-                    value={noteValue}
-                    onChange={(e) => onChangeNote(e.target.value)}
-                    placeholder="边读边记核心推导、页码要点或公式（支持 Markdown 与 $KaTeX$，与右侧精读笔记实时同步）..."
-                    className="min-h-0 flex-1 resize-none bg-background/70 text-xs leading-relaxed"
-                  />
-                  <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                    <span>
-                      {spreadRangeLabel
-                        ? `第 ${spreadRangeLabel} / ${numPages} 页`
-                        : `第 ${currentPage} / {numPages} 页`.replace('{numPages}', String(numPages))}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const stamp = `\n\n**[第 ${currentPage} 页笔记]** `;
-                        onChangeNote(
-                          noteValue ? `${noteValue}${stamp}` : `**[第 ${currentPage} 页笔记]** `
-                        );
-                      }}
-                      className="cursor-pointer font-semibold text-primary hover:underline"
-                    >
-                      + 插入当前页码锚点
-                    </button>
-                  </div>
-                </aside>
+                    <Textarea
+                      value={noteValue}
+                      onChange={(e) => onChangeNote(e.target.value)}
+                      placeholder="边读边记核心推导、页码要点或公式（支持 Markdown 与 $KaTeX$，与右侧精读笔记实时同步）..."
+                      className="min-h-0 flex-1 [field-sizing:fixed] resize-none bg-background/70 text-xs leading-relaxed"
+                    />
+                    <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                      <span>
+                        {spreadRangeLabel
+                          ? `第 ${spreadRangeLabel} / ${numPages} 页`
+                          : `第 ${currentPage} / {numPages} 页`.replace('{numPages}', String(numPages))}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const stamp = `\n\n**[第 ${currentPage} 页笔记]** `;
+                          onChangeNote(
+                            noteValue ? `${noteValue}${stamp}` : `**[第 ${currentPage} 页笔记]** `
+                          );
+                        }}
+                        className="cursor-pointer font-semibold text-primary hover:underline"
+                      >
+                        + 插入当前页码锚点
+                      </button>
+                    </div>
+                    <PassageBottomResizeHandle
+                      isDragging={isResizingFocusNoteHeight}
+                      testId="pdf-focus-note-height-handle"
+                      onMouseDown={(e) =>
+                        startResizeFocusNoteHeight(e, focusNoteDrawerRef.current)
+                      }
+                      onDoubleClick={resetFocusNoteHeight}
+                    />
+                  </aside>
+                </div>
               )}
             </div>
 

@@ -164,6 +164,11 @@ export interface ReviewLogEntry {
   stabilityAfter: number;
   difficultyAfter: number;
   scheduledDays: number;
+  /**
+   * Actual days elapsed since this card's previous review, measured at rating time.
+   * Optional: older logs don't have it and are derived from the log sequence instead.
+   */
+  elapsedDays?: number;
   durationMs: number;
   reviewedAt: string;
   dateKey: string; // Local YYYY-MM-DD
@@ -195,6 +200,24 @@ export interface FocusSession {
 
 export type SchedulerAlgorithm = 'ssp-mmc' | 'fsrs';
 
+export type PostponeMode = 'vacation' | 'mercy';
+
+export interface PostponeUndoEntry {
+  cardId: string;
+  previousDue: string;
+  appliedDue: string;
+}
+
+export interface PostponeUndoSnapshot {
+  id: string;
+  mode: PostponeMode;
+  deckId: string | null;
+  deckLabel: string;
+  createdAt: string;
+  summary: string;
+  entries: PostponeUndoEntry[];
+}
+
 export interface AppSettings {
   theme: 'light' | 'dark';
   fontScale: 'compact' | 'normal' | 'comfortable';
@@ -204,6 +227,8 @@ export interface AppSettings {
   focusDurationMinutes: number;
   showKeyboardHints: boolean;
   vacationPostponeDays: number;
+  /** Hour of day (0..12, default 4 = 04:00 AM) when daily review & new-card quotas roll over. */
+  dayRolloverHour?: number;
   hideTutorialInSidebar?: boolean;
   sidebarCollapsed?: boolean;
   enable3DBookshelf?: boolean;
@@ -223,6 +248,7 @@ export interface DMplanDatabase {
   reviewLogs: ReviewLogEntry[];
   tasks: PlanTask[];
   focusSessions: FocusSession[];
+  lastPostponeSnapshot?: PostponeUndoSnapshot;
   settings: AppSettings;
 }
 

@@ -343,8 +343,9 @@ export const PassageNoteEditor: React.FC<PassageNoteEditorProps> = ({
             }
           }}
           className={cn(
-            'textarea-field resize-y bg-card font-sans text-[13px] leading-relaxed',
-            fillHeight && effectiveMode === 'write' && 'min-h-[240px] flex-1'
+            'textarea-field [field-sizing:fixed] resize-y bg-card font-sans text-[13px] leading-relaxed',
+            fillHeight && effectiveMode === 'write' && 'h-full min-h-[200px] flex-1',
+            fillHeight && effectiveMode === 'split' && 'min-h-[150px] flex-1'
           )}
         />
       )}
@@ -359,7 +360,13 @@ export const PassageNoteEditor: React.FC<PassageNoteEditorProps> = ({
           }}
           className={cn(
             'rounded-xl border bg-card px-4 py-3',
-            effectiveMode === 'split' ? 'max-h-[340px] overflow-y-auto bg-subtle/45' : 'min-h-[160px]'
+            effectiveMode === 'split'
+              ? fillHeight
+                ? 'min-h-[140px] flex-1 overflow-y-auto bg-subtle/45'
+                : 'max-h-[380px] overflow-y-auto bg-subtle/45'
+              : fillHeight
+              ? 'min-h-[200px] flex-1 overflow-y-auto'
+              : 'min-h-[160px]'
           )}
         >
           {draft.trim() ? (

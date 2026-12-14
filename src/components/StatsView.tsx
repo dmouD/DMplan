@@ -7,10 +7,12 @@ import {
   computeReviewForecast,
   StreakSummary,
 } from '../core/analytics';
+import { useStudyClock } from '../core/studyClock';
 import {
   buildDhpCurves,
   computeEmpiricalForgettingPoints,
   computePersistenceBreakdown,
+  EmpiricalCurvePoint,
   estimatePersonalMemoryFactor,
 } from '../core/sspMmc';
 import {
@@ -58,14 +60,28 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
     count: number;
     minutes: number;
   } | null>(null);
+  const [hoveredEmpirical, setHoveredEmpirical] =
+    useState<EmpiricalCurvePoint | null>(null);
 
   const useSspMmc = (db.settings.schedulerAlgorithm || 'ssp-mmc') === 'ssp-mmc';
+  const liveNow = useStudyClock(db.settings.dayRolloverHour);
 
   const heatmap = useMemo(
-    () => computeHeatmapGrid(db.reviewLogs, db.focusSessions, 168),
-    [db.reviewLogs, db.focusSessions]
+    () =>
+      computeHeatmapGrid(
+        db.reviewLogs,
+        db.focusSessions,
+        168,
+        liveNow,
+        db.settings.dayRolloverHour
+      ),
+    [db.reviewLogs, db.focusSessions, liveNow, db.settings.dayRolloverHour]
   );
-  const forecast = useMemo(() => computeReviewForecast(db.cards, 14), [db.cards]);
+  const forecast = useMemo(
+    () =>
+      computeReviewForecast(db.cards, 14, liveNow, db.settings.dayRolloverHour),
+    [db.cards, liveNow, db.settings.dayRolloverHour]
+  );
   const persistence = useMemo(
     () => computePersistenceBreakdown(db.cards),
     [db.cards]
@@ -291,29 +307,118 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
                 );
               })}
 
+              {/* Dashed Trajectory Connecting Empirical Recall Dots */}
+              {empiricalPoints.length >= 2 && (
+                <polyline
+                  data-testid="empirical-recall-trend-line"
+                  fill="none"
+                  stroke="var(--chart-1)"
+                  strokeWidth="1.75"
+                  strokeDasharray="4 4"
+                  strokeOpacity="0.62"
+                  strokeLinecap="round"
+                  points={empiricalPoints
+                    .map((ep) => {
+                      const cx = toX(Math.min(30, ep.meanElapsedDays)).toFixed(1);
+                      const cy = toY(
+                        Math.max(50, Math.min(100, ep.empiricalRetention))
+                      ).toFixed(1);
+                      return `${cx},${cy}`;
+                    })
+                    .join(' ')}
+                />
+              )}
+
               {/* User Empirical Recall Rate Dots */}
               {empiricalPoints.map((ep) => {
                 const clamped = Math.max(50, Math.min(100, ep.empiricalRetention));
+                const cx = toX(Math.min(30, ep.meanElapsedDays));
+                const cy = toY(clamped);
+                const isHovered = hoveredEmpirical?.dayBucket === ep.dayBucket;
                 return (
-                  <g key={ep.dayBucket}>
+                  <g
+                    key={ep.dayBucket}
+                    data-testid={`empirical-recall-point-${ep.dayBucket}`}
+                  >
                     <circle
-                      cx={toX(ep.dayBucket)}
-                      cy={toY(clamped)}
-                      r="5"
+                      cx={cx}
+                      cy={cy}
+                      r={isHovered ? '10' : '7.5'}
+                      fill="var(--chart-1)"
+                      fillOpacity={isHovered ? 0.24 : 0.12}
+                      className="transition-all duration-150"
+                    />
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r={isHovered ? '6' : '5'}
                       fill="var(--chart-1)"
                       stroke="var(--card)"
                       strokeWidth="2"
-                      className="dot-pop"
+                      className="dot-pop transition-all duration-150"
                     >
                       <title>
-                        间隔约 {ep.dayBucket} 天实测回忆率：{ep.empiricalRetention}%（样本{' '}
+                        实际间隔约 {ep.meanElapsedDays} 天实测回忆率：{ep.empiricalRetention}%（样本{' '}
                         {ep.sampleCount} 次）
                       </title>
                     </circle>
+                    <circle
+                      cx={cx}
+                      cy={cy}
+                      r="13"
+                      fill="transparent"
+                      data-testid={`empirical-recall-hit-${ep.dayBucket}`}
+                      className="cursor-pointer"
+                      onMouseEnter={() => setHoveredEmpirical(ep)}
+                      onMouseLeave={() =>
+                        setHoveredEmpirical((cur) =>
+                          cur?.dayBucket === ep.dayBucket ? null : cur
+                        )
+                      }
+                      onClick={() => setHoveredEmpirical(ep)}
+                    />
                   </g>
                 );
               })}
             </svg>
+
+            {empiricalPoints.length > 0 && (
+              <div
+                data-testid="empirical-recall-detail-card"
+                className={cn(
+                  'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors',
+                  hoveredEmpirical
+                    ? 'border-primary/40 bg-primary/[0.08] text-foreground'
+                    : 'border-border/70 bg-subtle/60 text-muted-foreground'
+                )}
+              >
+                {hoveredEmpirical ? (
+                  <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                    <span className="size-2 shrink-0 rounded-full bg-chart-1" />
+                    <span className="font-semibold text-brand-ink">
+                      实际间隔约 {hoveredEmpirical.meanElapsedDays} 天
+                    </span>
+                    <span>·</span>
+                    <span>
+                      实测回忆率{' '}
+                      <strong className="text-foreground">
+                        {hoveredEmpirical.empiricalRetention}%
+                      </strong>
+                    </span>
+                    <span>·</span>
+                    <span>跨天复习样本 {hoveredEmpirical.sampleCount} 次</span>
+                  </div>
+                ) : (
+                  <span>
+                    已点亮 {empiricalPoints.length} / 4 个跨天间隔实测散点（鼠标移入绿点查看回忆率与样本数
+                    {empiricalPoints.length < 4
+                      ? '；12 天、24 天等长周期卡片到期复习后将自动点亮后续散点'
+                      : ''}
+                    ）
+                  </span>
+                )}
+              </div>
+            )}
 
             <div className="flex flex-wrap gap-x-3 gap-y-2 text-xs text-muted-foreground">
               {curves.map((s) => (

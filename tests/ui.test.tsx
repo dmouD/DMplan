@@ -2349,8 +2349,8 @@ describe('DMplan End-to-End UI Integration', () => {
     await act(async () => {
       editorNav.click();
     });
-    const importSubTab = Array.from(container.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('导入 README.md')
+    const importSubTab = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent?.trim() === '批量导入'
     )!;
     await act(async () => {
       importSubTab.click();
@@ -2483,8 +2483,24 @@ describe('DMplan End-to-End UI Integration', () => {
     const sectionBody = container.querySelector<HTMLElement>(
       '[data-testid="sidebar-deck-tree-body"]'
     )!;
+
+    // 0. By default on launch, the entire "快捷牌组树" section starts collapsed!
+    expect(sectionToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(sectionBody.className).toContain('grid-rows-[0fr]');
+    expect(sectionToggle.textContent).toContain('(1)');
+
+    // 1. Expand "快捷牌组树" -> parent subtrees (d_os & d_ch1) ALSO start collapsed by default!
+    await act(async () => {
+      sectionToggle.click();
+    });
+    expect(sectionToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(sectionBody.className).toContain('grid-rows-[1fr]');
+
     const collapseAllBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="sidebar-deck-collapse-all-btn"]'
+    )!;
+    const osCollapseBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-deck-collapse-d_os"]'
     )!;
     const ch1CollapseBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="sidebar-deck-collapse-d_ch1"]'
@@ -2493,50 +2509,36 @@ describe('DMplan End-to-End UI Integration', () => {
       '[data-testid="sidebar-deck-children-d_ch1"]'
     )!;
 
-    expect(sectionToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(osCollapseBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(ch1CollapseBtn.getAttribute('aria-expanded')).toBe('false');
+    expect(ch1Children.className).toContain('grid-rows-[0fr]');
+
+    // 2. Click expand-all / collapse-all button -> expands all subtrees (d_os + d_ch1), then collapses all on second click
+    await act(async () => {
+      collapseAllBtn.click();
+    });
+    expect(osCollapseBtn.getAttribute('aria-expanded')).toBe('true');
     expect(ch1CollapseBtn.getAttribute('aria-expanded')).toBe('true');
     expect(ch1Children.className).toContain('grid-rows-[1fr]');
 
-    // 1. Collapse single parent node d_ch1 -> hides d_sec11 smoothly
+    // Collapse single parent node d_ch1 -> hides d_sec11 smoothly
     await act(async () => {
       ch1CollapseBtn.click();
     });
     expect(ch1CollapseBtn.getAttribute('aria-expanded')).toBe('false');
     expect(ch1Children.className).toContain('grid-rows-[0fr]');
 
-    // 2. Click collapse-all button -> collapses all expandable subtrees (d_os + d_ch1), then expands all on second click
     await act(async () => {
       collapseAllBtn.click();
     });
-    expect(
-      container
-        .querySelector('[data-testid="sidebar-deck-collapse-d_os"]')!
-        .getAttribute('aria-expanded')
-    ).toBe('false');
+    expect(osCollapseBtn.getAttribute('aria-expanded')).toBe('false');
 
-    await act(async () => {
-      collapseAllBtn.click();
-    });
-    expect(
-      container
-        .querySelector('[data-testid="sidebar-deck-collapse-d_os"]')!
-        .getAttribute('aria-expanded')
-    ).toBe('true');
-    expect(ch1CollapseBtn.getAttribute('aria-expanded')).toBe('true');
-
-    // 3. Collapse the entire "快捷牌组树" section and expand it back
+    // 3. Collapse the entire "快捷牌组树" section back
     await act(async () => {
       sectionToggle.click();
     });
     expect(sectionToggle.getAttribute('aria-expanded')).toBe('false');
     expect(sectionBody.className).toContain('grid-rows-[0fr]');
-    expect(sectionToggle.textContent).toContain('(1)');
-
-    await act(async () => {
-      sectionToggle.click();
-    });
-    expect(sectionToggle.getAttribute('aria-expanded')).toBe('true');
-    expect(sectionBody.className).toContain('grid-rows-[1fr]');
   });
 
   it('filters plan list strictly to the active calendar day, animates completion strikethrough, and switches days cleanly', async () => {
@@ -4735,5 +4737,1131 @@ describe('DMplan End-to-End UI Integration', () => {
     );
     expect(savedCet6Doc?.pdfPageLayout).toBe('double');
     expect(savedCet6Doc?.pdfSpreadCoverSolo).toBe(true);
+  });
+
+  it('keeps StudySessionModal progress unchanged on 忘记/模糊 with 待回炉 badge, renders interactive empirical recall dots in StatsView, keeps Sidebar deck tree collapsed on launch, and allows widening & lengthening note panels', async () => {
+    const flushEffects = async () =>
+      act(async () => {
+        await new Promise((r) => setTimeout(r, 35));
+      });
+
+    Object.defineProperty(window, 'innerWidth', {
+      value: 1600,
+      configurable: true,
+      writable: true,
+    });
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const dayAgo = (d: number) => new Date(now.getTime() - d * 86_400_000).toISOString();
+
+    const seedDb = createEmptyDatabase();
+    seedDb.decks = [
+      {
+        id: 'd_root_cs',
+        name: '计算机组成原理',
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      {
+        id: 'd_sub_ch1',
+        name: '第1章 计算机系统概论',
+        parentId: 'd_root_cs',
+        description: '',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    const makeCard = (id: string, title: string): StudyCard => ({
+      id,
+      deckId: 'd_sub_ch1',
+      cardType: 'cloze',
+      title,
+      front: `## ${title}\n\n在计算机体系结构中，{{c1::指令集架构 (ISA)}} 是软硬件分界面的核心契约。\n\n本段包含足够长度的正文以支持宽屏精读与右侧可拉伸笔记栏验证。`,
+      back: 'ISA 定义了机器级程序员可见的寄存器与指令语义。',
+      tags: ['计组'],
+      starred: false,
+      fsrs: createInitialFSRSState(now),
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    });
+
+    seedDb.cards = [
+      makeCard('c_prog_1', '1.1 软硬件交界面'),
+      makeCard('c_prog_2', '1.2 冯·诺依曼结构'),
+      makeCard('c_prog_3', '1.3 性能指标 CPI'),
+    ];
+
+    // Seed cross-day review logs in ~1.4-day and ~5-day actual elapsed buckets for StatsView empirical scatter dots
+    seedDb.reviewLogs = [
+      {
+        id: 'log_hist_1',
+        cardId: 'c_hist_a',
+        deckId: 'd_sub_ch1',
+        rating: 3,
+        stateBefore: 'review',
+        stateAfter: 'review',
+        stabilityBefore: 2,
+        stabilityAfter: 5,
+        difficultyAfter: 5,
+        scheduledDays: 5,
+        elapsedDays: 1.4,
+        durationMs: 3200,
+        reviewedAt: dayAgo(6),
+        dateKey: toLocalDateKey(new Date(now.getTime() - 6 * 86_400_000)),
+      },
+      {
+        id: 'log_hist_2',
+        cardId: 'c_hist_b',
+        deckId: 'd_sub_ch1',
+        rating: 1,
+        stateBefore: 'review',
+        stateAfter: 'relearning',
+        stabilityBefore: 2,
+        stabilityAfter: 1,
+        difficultyAfter: 6,
+        scheduledDays: 1,
+        elapsedDays: 1.6,
+        durationMs: 4100,
+        reviewedAt: dayAgo(5),
+        dateKey: toLocalDateKey(new Date(now.getTime() - 5 * 86_400_000)),
+      },
+      {
+        id: 'log_hist_3',
+        cardId: 'c_hist_a',
+        deckId: 'd_sub_ch1',
+        rating: 4,
+        stateBefore: 'review',
+        stateAfter: 'review',
+        stabilityBefore: 5,
+        stabilityAfter: 14,
+        difficultyAfter: 4.5,
+        scheduledDays: 14,
+        elapsedDays: 5.2,
+        durationMs: 2800,
+        reviewedAt: dayAgo(1),
+        dateKey: toLocalDateKey(new Date(now.getTime() - 86_400_000)),
+      },
+    ];
+
+    seedDb.documents = [
+      {
+        id: 'doc_cs_note',
+        title: '计算机系统概论讲义',
+        deckId: 'd_sub_ch1',
+        markdown: '# 计算机系统概论讲义\n\n## 1.1 层次结构\n\n微体系结构与指令集架构。',
+        sections: [
+          {
+            id: 'sec_cs_1',
+            heading: '1.1 层次结构',
+            level: 2,
+            content: '微体系结构与指令集架构。',
+            completed: false,
+            highlights: [],
+          },
+        ],
+        lastSectionId: 'sec_cs_1',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    ];
+
+    window.localStorage.setItem('dmplan_database_v1', JSON.stringify(seedDb));
+
+    await act(async () => {
+      root.render(<App />);
+    });
+    await flushEffects();
+
+    // 1. Sidebar Quick Deck Tree MUST start collapsed on app launch, and opening it keeps parent sub-chapters collapsed!
+    const sidebarTreeToggle = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-deck-tree-toggle"]'
+    )!;
+    expect(sidebarTreeToggle.getAttribute('aria-expanded')).toBe('false');
+    await act(async () => {
+      sidebarTreeToggle.click();
+    });
+    expect(sidebarTreeToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(
+      container
+        .querySelector('[data-testid="sidebar-deck-collapse-d_root_cs"]')
+        ?.getAttribute('aria-expanded')
+    ).toBe('false');
+
+    // 2. StatsView empirical recall scatter dots: dashed trajectory + instant hover detail card
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="stats"]')!.click();
+    });
+    await flushEffects();
+
+    expect(container.querySelector('[data-testid="empirical-recall-trend-line"]')).toBeTruthy();
+    const hitDay1 = container.querySelector<SVGCircleElement>(
+      '[data-testid="empirical-recall-hit-1"]'
+    )!;
+    expect(hitDay1).toBeTruthy();
+    await act(async () => {
+      hitDay1.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    const detailCard = container.querySelector<HTMLElement>(
+      '[data-testid="empirical-recall-detail-card"]'
+    )!;
+    expect(detailCard.textContent).toContain('实际间隔约 1.5 天');
+    expect(detailCard.textContent).toContain('50%');
+    expect(detailCard.textContent).toContain('跨天复习样本 2 次');
+
+    // 3. Start StudySessionModal -> verify progress starts at `0 / 3`, stays unchanged on `模糊`/`忘记`, and supports widening & lengthening the Note panel!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="today"]')!.click();
+    });
+    await flushEffects();
+
+    const startStudyBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('开始学习')
+    )!;
+    await act(async () => {
+      startStudyBtn.click();
+    });
+    await flushEffects();
+
+    const getProgressText = () =>
+      container.querySelector('[data-testid="study-session-progress-count"]')?.textContent?.trim();
+    expect(getProgressText()).toBe('0 / 3');
+    expect(container.querySelector('[data-testid="study-session-consolidating-badge"]')).toBeNull();
+
+    // Switch to 宽屏精读版式 if not already active so right-hand Note panel is visible
+    if (!container.querySelector('[data-testid="session-right-sticky-panel"]')) {
+      const layoutBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('紧凑闪卡版式')
+      )!;
+      await act(async () => {
+        layoutBtn.click();
+      });
+    }
+
+    // Drag left resize handle by -300px (`380px -> 680px`, exceeding old 640px cap!) and drag bottom height handle by +210px (`520px -> 730px`)
+    const widthHandle = container.querySelector<HTMLElement>(
+      '[data-testid="passage-resize-handle"]'
+    )!;
+    const heightHandle = container.querySelector<HTMLElement>(
+      '[data-testid="session-note-height-handle"]'
+    )!;
+    expect(widthHandle).toBeTruthy();
+    expect(heightHandle).toBeTruthy();
+
+    await act(async () => {
+      widthHandle.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, clientX: 900 })
+      );
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: 600 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 600 }));
+    });
+    await act(async () => {
+      heightHandle.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, clientY: 500 })
+      );
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientY: 710 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientY: 710 }));
+    });
+
+    const sessionNoteCard = container.querySelector<HTMLElement>(
+      '[data-testid="session-right-sticky-panel"]'
+    )!;
+    expect(sessionNoteCard.style.getPropertyValue('--session-right-w')).toBe('680px');
+    expect(sessionNoteCard.style.getPropertyValue('--session-right-h')).toBe('730px');
+    expect(window.localStorage.getItem('dmplan_passage_right_width_v1')).toBe('680');
+    expect(window.localStorage.getItem('dmplan_session_note_height_v1')).toBe('730');
+    expect(
+      container.querySelector<HTMLTextAreaElement>(
+        '[data-testid="session-passage-note-textarea"]'
+      )?.className
+    ).toContain('[field-sizing:fixed]');
+
+    const clickRevealAndRate = async (label: '认识' | '模糊' | '忘记' | '熟知') => {
+      const revealBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('显示答案与解析')
+      )!;
+      await act(async () => {
+        revealBtn.click();
+      });
+      const rateBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('button.rating-btn')
+      ).find((b) => b.textContent?.includes(label))!;
+      await act(async () => {
+        rateBtn.click();
+      });
+    };
+
+    // Card 1: click `认识` -> graduates! Progress advances `0 / 3` -> `1 / 3`
+    await clickRevealAndRate('认识');
+    expect(getProgressText()).toBe('1 / 3');
+    expect(container.querySelector('[data-testid="study-session-consolidating-badge"]')).toBeNull();
+
+    // Card 2: click `模糊` -> MUST STAY `1 / 3` (never jumps to `2 / 4`!), and shows `待回炉 1`!
+    await clickRevealAndRate('模糊');
+    expect(getProgressText()).toBe('1 / 3');
+    expect(
+      container.querySelector('[data-testid="study-session-consolidating-badge"]')?.textContent
+    ).toContain('待回炉 1');
+
+    // Card 3: click `忘记` -> STILL `1 / 3` (denominator stays 3!), and shows `待回炉 2`!
+    await clickRevealAndRate('忘记');
+    expect(getProgressText()).toBe('1 / 3');
+    expect(
+      container.querySelector('[data-testid="study-session-consolidating-badge"]')?.textContent
+    ).toContain('待回炉 2');
+
+    // Undo (`撤回`) Card 3's `忘记` -> reverts to Card 3 with `1 / 3` and `待回炉 1`, then pass Card 3 with `认识` -> `2 / 3`!
+    const undoBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('撤回')
+    )!;
+    await act(async () => {
+      undoBtn.click();
+    });
+    expect(getProgressText()).toBe('1 / 3');
+    expect(
+      container.querySelector('[data-testid="study-session-consolidating-badge"]')?.textContent
+    ).toContain('待回炉 1');
+
+    await clickRevealAndRate('认识');
+    expect(getProgressText()).toBe('2 / 3');
+    expect(
+      container.querySelector('[data-testid="study-session-consolidating-badge"]')?.textContent
+    ).toContain('待回炉 1');
+
+    // Now Card 2 re-appears for same-day consolidation -> pass with `认识` -> graduates to `3 / 3` and finishes session!
+    await clickRevealAndRate('认识');
+    expect(container.textContent).toContain('今日抗遗忘规划与短时回炉巩固全部完成');
+
+    // 4. Exit session and verify ReaderStudio right note drawer inherits the widened 680px width & supports vertical height resizing!
+    const finishBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('完成并返回看板')
+    )!;
+    await act(async () => {
+      finishBtn.click();
+      await new Promise((r) => setTimeout(r, 230));
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
+    });
+    await flushEffects();
+
+    const readerRightDrawer = container.querySelector<HTMLElement>(
+      '[data-testid="reader-right-drawer"]'
+    )!;
+    expect(readerRightDrawer.style.getPropertyValue('--reader-right-w')).toBe('680px');
+    const readerHeightHandle = container.querySelector<HTMLElement>(
+      '[data-testid="reader-note-height-handle"]'
+    )!;
+    await act(async () => {
+      readerHeightHandle.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, clientY: 500 })
+      );
+      window.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientY: 760 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientY: 760 }));
+    });
+    expect(readerRightDrawer.style.getPropertyValue('--reader-right-h')).toBe('820px');
+    expect(window.localStorage.getItem('dmplan_reader_note_height_v1')).toBe('820');
+  });
+
+  it('persists dayRolloverHour in Settings and live-refreshes TodayHub & Sidebar due counts on window wake-up across rollover', async () => {
+    vi.useFakeTimers();
+    try {
+      // Start at 03:50 AM on Dec 14 (10 minutes BEFORE the 04:00 AM daily rollover)
+      const preRollover = new Date(2026, 11, 14, 3, 50, 0, 0);
+      vi.setSystemTime(preRollover);
+
+      const db = createEmptyDatabase();
+      db.settings.dayRolloverHour = 4;
+      db.decks.push({
+        id: 'd_roll',
+        name: '早起刷新牌组',
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 100,
+        desiredRetention: 0.9,
+        createdAt: preRollover.toISOString(),
+        updatedAt: preRollover.toISOString(),
+      });
+      // Card scheduled for Dec 14's study day (due at Dec 14 22:30 from a late-night review yesterday)
+      db.cards.push({
+        id: 'c_morning',
+        deckId: 'd_roll',
+        cardType: 'basic',
+        front: 'Morning Q',
+        back: 'Morning A',
+        tags: [],
+        createdAt: preRollover.toISOString(),
+        updatedAt: preRollover.toISOString(),
+        fsrs: {
+          ...createInitialFSRSState(preRollover),
+          state: 'review',
+          stability: 4,
+          difficulty: 5,
+          scheduledDays: 1,
+          due: new Date(2026, 11, 14, 22, 30, 0, 0).toISOString(),
+        },
+      });
+
+      const streakZero = {
+        currentStreak: 1,
+        longestStreak: 1,
+        totalActiveDays: 1,
+        todayCards: 0,
+        todayMinutes: 0,
+      };
+      let latestRollover = db.settings.dayRolloverHour;
+
+      await act(async () => {
+        root.render(
+          <div>
+            <Sidebar
+              db={db}
+              activeTab="today"
+              selectedDeckId={null}
+              streak={streakZero}
+              onSelectTab={() => {}}
+              onSelectDeck={() => {}}
+              onToggleTheme={() => {}}
+            />
+            <TodayHub
+              db={db}
+              streak={streakZero}
+              onStartSession={() => {}}
+              onOpenReaderDoc={() => {}}
+              onOpenImporter={() => {}}
+              onOpenNewCard={() => {}}
+              onToggleTask={() => {}}
+            />
+            <SettingsDataView
+              db={db}
+              platformInfo={null}
+              onUpdateSettings={(patch) => {
+                if (typeof patch.dayRolloverHour === 'number') {
+                  latestRollover = patch.dayRolloverHour;
+                }
+              }}
+              onExportFullBackup={() => {}}
+              onImportFullBackup={() => {}}
+              onResetToSeed={() => {}}
+              onClearAllData={() => {}}
+            />
+          </div>
+        );
+      });
+
+      // Verify Settings selector defaults to 04:00 ('4') and notifies on change
+      const rolloverSelect = container.querySelector<HTMLSelectElement>(
+        '[data-testid="setting-day-rollover"]'
+      );
+      expect(rolloverSelect).toBeTruthy();
+      expect(rolloverSelect!.value).toBe('4');
+      await act(async () => {
+        rolloverSelect!.value = '6';
+        rolloverSelect!.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(latestRollover).toBe(6);
+
+      // At 03:50 AM (before 04:00 rollover), Dec 14's review card is NOT due yet (`今日计划` badge = 0)
+      const todayNavBtn = container.querySelector<HTMLElement>('[data-nav-id="today"]');
+      expect(todayNavBtn?.textContent).not.toContain('1');
+
+      // Advance wall clock to 08:00 AM on Dec 14 and simulate waking up the window (`focus`), WITHOUT mutating `db`!
+      vi.setSystemTime(new Date(2026, 11, 14, 8, 0, 0, 0));
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+      });
+
+      // Sidebar badge and TodayHub deck card immediately reflect `待复习 1`!
+      expect(todayNavBtn?.textContent).toContain('1');
+      expect(container.textContent).toContain('待复习 1');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('renders concise "导入" top-right button and supports dragging, vertically resizing, and draft-protecting both highlight thought popovers', async () => {
+    const now = new Date('2026-12-13T10:00:00Z');
+    const pack = parseMarkdownToStudyPack({
+      fileName: '强化学习讲义.md',
+      markdown: [
+        '## 1. 贝尔曼方程',
+        '',
+        '贝尔曼方程揭示了当前状态价值与后继状态期望价值之间的自洽关系，是动态规划与时序差分算法的共同基石。',
+      ].join('\n'),
+      deckId: 'd_drag',
+      now,
+    });
+    const db = createEmptyDatabase();
+    db.settings.enable3DBookshelf = false;
+    db.decks.push({
+      id: 'd_drag',
+      name: '强化学习精读组',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 20,
+      dailyReviewLimit: 120,
+      desiredRetention: 0.9,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+    db.documents.push(pack.document);
+    db.cards.push(...pack.generatedCards);
+
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.1.1',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => JSON.stringify(db)),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async () => ({ canceled: true, filePath: '' })),
+      importFile: vi.fn(async () => ({ canceled: true, files: [] })),
+    };
+
+    await act(async () => {
+      root.render(<App />);
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    // 1. Verify top-right header button displays concise "导入" instead of "导入 README" and opens importer tab
+    const headerImportBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="header-import-btn"]'
+    );
+    expect(headerImportBtn).toBeTruthy();
+    expect(headerImportBtn!.textContent?.trim()).toBe('导入');
+    expect(headerImportBtn!.textContent).not.toContain('README');
+    await act(async () => {
+      headerImportBtn!.click();
+    });
+    expect(container.textContent).toContain('批量导入');
+
+    // 2. Switch to ReaderStudio, select a phrase, and open "写想法"
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
+    });
+
+    const sectionPane = container.querySelector<HTMLElement>(
+      '[data-testid="reader-section-pane"]'
+    )!;
+    const pNode = Array.from(sectionPane.querySelectorAll('p')).find((p) =>
+      p.textContent?.includes('当前状态价值与后继状态期望价值')
+    )!;
+    expect(pNode).toBeTruthy();
+    const textNode = pNode.firstChild as Text;
+    const phrase = '当前状态价值与后继状态期望价值';
+    const startIdx = textNode.nodeValue!.indexOf(phrase);
+    const selRange = document.createRange();
+    selRange.setStart(textNode, startIdx);
+    selRange.setEnd(textNode, startIdx + phrase.length);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(selRange);
+
+    await act(async () => {
+      sectionPane.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+
+    const toolbar = document.body.querySelector<HTMLElement>(
+      '[data-testid="passage-selection-toolbar"]'
+    )!;
+    expect(toolbar).toBeTruthy();
+
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="hl-open-note-btn"]')!.click();
+    });
+
+    const noteTextarea = document.body.querySelector<HTMLTextAreaElement>(
+      '[data-testid="hl-note-textarea"]'
+    )!;
+    expect(noteTextarea).toBeTruthy();
+    expect(noteTextarea.className).toContain('resize-y');
+    expect(noteTextarea.className).toContain('[field-sizing:fixed]');
+
+    // 3. Drag the "写想法" floating window aside via its drag handle, verify coordinates move, double-click to reset, then drag again
+    const initialTop = parseInt(toolbar.style.top, 10);
+    const initialLeft = parseInt(toolbar.style.left, 10);
+    const dragHandle = document.body.querySelector<HTMLElement>(
+      '[data-testid="hl-drag-handle"]'
+    )!;
+    expect(dragHandle).toBeTruthy();
+
+    await act(async () => {
+      dragHandle.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 120, clientY: 80 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 300, clientY: 210 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 300, clientY: 210 })
+      );
+    });
+
+    const movedTop = parseInt(toolbar.style.top, 10);
+    const movedLeft = parseInt(toolbar.style.left, 10);
+    expect(movedLeft).toBeGreaterThan(initialLeft + 100);
+    expect(movedTop).toBeGreaterThan(initialTop + 80);
+
+    // Double-clicking the drag handle snaps back to initial selection-anchored position
+    await act(async () => {
+      dragHandle.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    });
+    expect(parseInt(toolbar.style.top, 10)).toBe(initialTop);
+    expect(parseInt(toolbar.style.left, 10)).toBe(initialLeft);
+
+    // Drag aside again and write an unsaved thought
+    await act(async () => {
+      dragHandle.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 100, clientY: 80 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 260, clientY: 190 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 260, clientY: 190 })
+      );
+    });
+
+    const textareaSetter = Object.getOwnPropertyDescriptor(
+      HTMLTextAreaElement.prototype,
+      'value'
+    )?.set;
+    await act(async () => {
+      textareaSetter?.call(noteTextarea, '拖开浮窗边看底下公式边写：贝尔曼最优算子具有压缩映射性质');
+      noteTextarea.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    // 4. Clicking on the underlying passage MUST NOT dismiss the popover or wipe out the unsaved draft!
+    await act(async () => {
+      sectionPane.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+      sectionPane.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    expect(
+      document.body.querySelector('[data-testid="passage-selection-toolbar"]')
+    ).toBeTruthy();
+    expect(
+      document.body.querySelector<HTMLTextAreaElement>('[data-testid="hl-note-textarea"]')
+        ?.value
+    ).toContain('贝尔曼最优算子具有压缩映射性质');
+
+    // Save the highlight note
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="hl-save-note-btn"]')!.click();
+    });
+    expect(
+      document.body.querySelector('[data-testid="passage-selection-toolbar"]')
+    ).toBeNull();
+
+    // 5. Click painted <mark> -> ActiveHighlightPopover ALSO supports dragging and resizable textarea!
+    sel.removeAllRanges();
+    const paintedMark = sectionPane.querySelector<HTMLElement>('mark[data-hl-id]')!;
+    expect(paintedMark).toBeTruthy();
+    await act(async () => {
+      paintedMark.click();
+    });
+
+    const activePop = document.body.querySelector<HTMLElement>(
+      '[data-testid="passage-highlight-popover"]'
+    )!;
+    expect(activePop).toBeTruthy();
+    const popStartLeft = parseInt(activePop.style.left, 10);
+    const popStartTop = parseInt(activePop.style.top, 10);
+    const popDragHandle = document.body.querySelector<HTMLElement>(
+      '[data-testid="hl-pop-drag-handle"]'
+    )!;
+
+    await act(async () => {
+      popDragHandle.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 100, clientY: 100 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 250, clientY: 220 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 250, clientY: 220 })
+      );
+    });
+    expect(parseInt(activePop.style.left, 10)).toBeGreaterThan(popStartLeft + 100);
+    expect(parseInt(activePop.style.top, 10)).toBeGreaterThan(popStartTop + 80);
+
+    await act(async () => {
+      document.body.querySelector<HTMLButtonElement>('[data-testid="hl-pop-edit-btn"]')!.click();
+    });
+    const popTextarea = document.body.querySelector<HTMLTextAreaElement>(
+      '[data-testid="hl-pop-textarea"]'
+    )!;
+    expect(popTextarea.className).toContain('resize-y');
+    expect(popTextarea.className).toContain('[field-sizing:fixed]');
+  });
+
+  it('jumps from TodayHub backlog shortcut to Smart Mercy, isolates single-deck Vacation Freeze with live preview, and restores exact due dates on 1-click Undo', async () => {
+    const now = new Date();
+    const fiveDaysAgoIso = new Date(now.getTime() - 5 * 86_400_000).toISOString();
+    const db = createEmptyDatabase();
+    db.decks.push(
+      {
+        id: 'd_major',
+        name: '计算机专业课',
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#14B886',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: fiveDaysAgoIso,
+        updatedAt: fiveDaysAgoIso,
+      },
+      {
+        id: 'd_eng',
+        name: '考研公共英语',
+        parentId: null,
+        description: '',
+        icon: 'Layers',
+        accentColor: '#3B82F6',
+        dailyNewLimit: 20,
+        dailyReviewLimit: 120,
+        desiredRetention: 0.9,
+        createdAt: fiveDaysAgoIso,
+        updatedAt: fiveDaysAgoIso,
+      }
+    );
+
+    // 15 overdue cards in 专业课 + 10 overdue cards in 公共英语 = 25 due today (>= 20 shortcut threshold)
+    for (let i = 0; i < 15; i++) {
+      db.cards.push({
+        id: `maj_${i}`,
+        deckId: 'd_major',
+        cardType: 'basic',
+        front: `Major Q${i}`,
+        back: `Major A${i}`,
+        tags: [],
+        createdAt: fiveDaysAgoIso,
+        updatedAt: fiveDaysAgoIso,
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'review',
+          stability: 10 + i,
+          halflife: 10 + i,
+          difficulty: 5,
+          scheduledDays: 4,
+          lastReview: fiveDaysAgoIso,
+          due: fiveDaysAgoIso,
+        },
+      });
+    }
+    for (let i = 0; i < 10; i++) {
+      db.cards.push({
+        id: `eng_${i}`,
+        deckId: 'd_eng',
+        cardType: 'basic',
+        front: `Eng Q${i}`,
+        back: `Eng A${i}`,
+        tags: [],
+        createdAt: fiveDaysAgoIso,
+        updatedAt: fiveDaysAgoIso,
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'review',
+          stability: 14 + i,
+          halflife: 14 + i,
+          difficulty: 5,
+          scheduledDays: 5,
+          lastReview: fiveDaysAgoIso,
+          due: fiveDaysAgoIso,
+        },
+      });
+    }
+
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.1.1',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => JSON.stringify(db)),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async () => ({ canceled: true, filePath: '' })),
+      importFile: vi.fn(async () => ({ canceled: true, files: [] })),
+    };
+
+    await act(async () => {
+      root.render(<App />);
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    // 1. TodayHub displays backlog shortcut when dueCount >= 20; clicking jumps to Planner in Smart Mercy mode!
+    const shortcutBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="today-smart-postpone-shortcut"]'
+    );
+    expect(shortcutBtn).toBeTruthy();
+    await act(async () => {
+      shortcutBtn!.click();
+    });
+
+    const mercyTab = container.querySelector<HTMLButtonElement>(
+      '[data-testid="postpone-mode-mercy"]'
+    )!;
+    expect(mercyTab.getAttribute('aria-selected')).toBe('true');
+
+    // Keep 15 today across all decks -> live preview shows `25 → 15` and `10 张` affected
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="mercy-keep-preset-20"]')!.click();
+    });
+    expect(
+      container.querySelector('[data-testid="postpone-preview-today-delta"]')?.textContent
+    ).toContain('25 → 20');
+    expect(
+      container.querySelector('[data-testid="postpone-preview-affected"]')?.textContent
+    ).toContain('5 张');
+
+    // 2. Switch to Vacation Freeze (`假期休眠顺延`), scope ONLY to `考研公共英语`, 3 days off
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="postpone-mode-vacation"]')!.click();
+    });
+    const deckSelect = container.querySelector<HTMLSelectElement>(
+      '[data-testid="postpone-deck-select"]'
+    )!;
+    await act(async () => {
+      deckSelect.value = 'd_eng';
+      deckSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="postpone-preset-3"]')!.click();
+    });
+
+    expect(
+      container.querySelector('[data-testid="postpone-preview-today-delta"]')?.textContent
+    ).toContain('10 → 0');
+    expect(
+      container.querySelector('[data-testid="postpone-preview-affected"]')?.textContent
+    ).toContain('10 张');
+
+    // Execute single-deck Vacation Freeze -> Sidebar `今日学习` badge drops from 25 -> 15 (计算机专业课 untouched!)
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="postpone-apply-btn"]')!.click();
+    });
+    const todayNav = container.querySelector<HTMLElement>('[data-nav-id="today"]')!;
+    expect(todayNav.textContent).toContain('15');
+    expect(container.querySelector('[data-testid="postpone-undo-banner"]')).toBeTruthy();
+
+    // 3. Click 1-click Undo -> restores all 10 考研公共英语 overdue cards back to 25!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="postpone-undo-btn"]')!.click();
+    });
+    expect(todayNav.textContent).toContain('25');
+    expect(container.querySelector('[data-testid="postpone-undo-banner"]')).toBeNull();
+  });
+
+  it('verifies postpone glider motion, note-docked width handle, SVG wheel zoom & pan lightbox, concise editor labels, headerless 3D shelf, Z/Backspace session undo, and zero-Base64 PDF import', async () => {
+    const now = new Date('2026-12-13T12:00:00Z');
+    const pack = parseMarkdownToStudyPack({
+      fileName: '体系结构图解.md',
+      markdown: [
+        '## 1. 软硬件交界面',
+        '',
+        '下面是一张可交互缩放的架构矢量图：',
+        '',
+        '```svg',
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120"><rect x="10" y="10" width="300" height="100" rx="12" fill="#ecfdf5" stroke="#10b981" stroke-width="2"/><text x="160" y="65" text-anchor="middle" font-size="16" fill="#065f46">ISA 软硬件契约层</text></svg>',
+        '```',
+      ].join('\n'),
+      deckId: 'd_arch',
+      now,
+    });
+
+    const db = createEmptyDatabase();
+    db.decks.push({
+      id: 'd_arch',
+      name: '计算机组成与体系结构',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 20,
+      dailyReviewLimit: 120,
+      desiredRetention: 0.9,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+    db.documents.push(pack.document);
+    db.cards.push(
+      ...pack.generatedCards,
+      {
+        id: 'c_undo_2',
+        deckId: 'd_arch',
+        cardType: 'basic',
+        front: '什么是指令集体系结构（ISA）？',
+        back: '软件与硬件之间的标准抽象契约界面。',
+        tags: [],
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        fsrs: createInitialFSRSState(now),
+      }
+    );
+
+    // Pre-store a valid minimal PDF under dmplan-media:// so Go direct-disk `mediaUri` import works offline
+    const minimalPdfBytes = new TextEncoder().encode(
+      '%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Count 1/Kids[3 0 R]>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 300 400]>>endobj\nxref\n0 4\n0000000000 65535 f \n0000000009 00000 n \n0000000052 00000 n \n0000000101 00000 n \ntrailer<</Size 4/Root 1 0 R>>\nstartxref\n164\n%%EOF'
+    );
+    const storedPdf = await storeMediaBlob(
+      new Blob([minimalPdfBytes], { type: 'application/pdf' }),
+      '深入理解计算机系统.pdf'
+    );
+
+    window.dmplanAPI = {
+      getPlatformInfo: vi.fn(async () => ({
+        platform: 'win32',
+        arch: 'x64',
+        userDataPath: 'C:\\DMplan',
+        storeFilePath: 'C:\\DMplan\\dmplan-store.json',
+        appVersion: '1.1.1',
+        isElectron: false,
+      })),
+      loadDatabase: vi.fn(async () => JSON.stringify(db)),
+      saveDatabase: vi.fn(async () => ({ ok: true, path: 'C:\\DMplan\\dmplan-store.json' })),
+      openDataFolder: vi.fn(async () => 'C:\\DMplan'),
+      exportFile: vi.fn(async () => ({ canceled: true, filePath: '' })),
+      importFile: vi.fn(async () => ({
+        canceled: false,
+        files: [
+          {
+            name: '深入理解计算机系统.pdf',
+            path: 'C:\\books\\深入理解计算机系统.pdf',
+            content: '',
+            mediaId: storedPdf.mediaId,
+            mediaUri: storedPdf.uri,
+            byteSize: minimalPdfBytes.byteLength,
+          },
+        ],
+      })),
+    };
+
+    await act(async () => {
+      root.render(<App />);
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    // 1. Item 1: Postpone / Mercy segmented switch animates sliding glider transform smoothly
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="planner"]')!.click();
+    });
+    const postponeGlider = container.querySelector<HTMLElement>(
+      '[data-testid="postpone-mode-glider"]'
+    )!;
+    expect(postponeGlider).toBeTruthy();
+    expect(postponeGlider.style.transform).toBe('translate3d(0, 0, 0)');
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="postpone-mode-mercy"]')!.click();
+    });
+    expect(postponeGlider.style.transform).toContain('calc(100% + 4px)');
+
+    // 2. Item 4 & Item 7: Concise CardEditorStudio titles ("制卡与批量导入", "手动制卡", "批量导入") + zero-Base64 PDF import from top-right "导入"
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="editor"]')!.click();
+    });
+    const topTitle = container.querySelector('header h1')!;
+    expect(topTitle.textContent?.trim()).toBe('制卡与批量导入');
+    expect(
+      container.querySelector('[data-subtab-id="create"]')?.textContent?.trim()
+    ).toBe('手动制卡');
+    expect(
+      container.querySelector('[data-subtab-id="import"]')?.textContent?.trim()
+    ).toBe('批量导入');
+
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="header-import-btn"]')!.click();
+    });
+    const pickLocalBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('选择本地文件')
+    )!;
+    await act(async () => {
+      pickLocalBtn.click();
+      await new Promise((r) => setTimeout(r, 80));
+    });
+    // PDF picked via `批量导入` defaults to 0 review cards and jumps directly to `reader` on confirm!
+    expect(container.querySelector('[data-testid="import-tree-preview"]')?.textContent).toContain(
+      '0 张记忆卡片'
+    );
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-testid="confirm-import-btn"]')!.click();
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    // 3. Item 2 & Item 3: In ReaderStudio, verify width handle is docked INSIDE `reader-right-drawer` and SVG Lightbox supports wheel zoom + drag pan + reset!
+    // Select `体系结构图解` document to inspect the SVG diagram
+    const archDocBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('体系结构图解')
+    );
+    if (archDocBtn) {
+      await act(async () => {
+        archDocBtn.click();
+      });
+    }
+
+    const readerRightDrawer = container.querySelector<HTMLElement>(
+      '[data-testid="reader-right-drawer"]'
+    )!;
+    const readerWidthHandle = container.querySelector<HTMLElement>(
+      '[data-testid="passage-resize-handle"]'
+    )!;
+    expect(readerRightDrawer).toBeTruthy();
+    expect(readerRightDrawer.contains(readerWidthHandle)).toBe(true);
+
+    const svgFigure = container.querySelector<HTMLElement>('[data-zoomable="svg"]')!;
+    expect(svgFigure).toBeTruthy();
+    await act(async () => {
+      svgFigure.click();
+    });
+
+    const lightbox = document.body.querySelector<HTMLElement>(
+      '[data-testid="rich-media-lightbox"]'
+    )!;
+    const zoomPctEl = document.body.querySelector<HTMLElement>(
+      '[data-testid="lightbox-zoom-pct"]'
+    )!;
+    const zoomCanvas = document.body.querySelector<HTMLElement>(
+      '[data-testid="lightbox-zoom-canvas"]'
+    )!;
+    expect(lightbox).toBeTruthy();
+    expect(zoomPctEl.textContent).toBe('100%');
+
+    // Mouse wheel scroll up zooms in (> 100%), dragging canvas pans (x, y), reset restores 100% & (0, 0)
+    await act(async () => {
+      lightbox.dispatchEvent(
+        new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: -120 })
+      );
+    });
+    expect(parseInt(zoomPctEl.textContent || '100', 10)).toBeGreaterThan(100);
+
+    await act(async () => {
+      zoomCanvas.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientX: 200, clientY: 200 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 295, clientY: 255 })
+      );
+      window.dispatchEvent(
+        new MouseEvent('mouseup', { bubbles: true, clientX: 295, clientY: 255 })
+      );
+    });
+    expect(zoomCanvas.style.transform).toContain('translate3d(95px, 55px, 0)');
+
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>('[data-testid="lightbox-zoom-reset-btn"]')!
+        .click();
+    });
+    expect(zoomPctEl.textContent).toBe('100%');
+    expect(zoomCanvas.style.transform).toBe('translate3d(0px, 0px, 0) scale(1)');
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(document.body.querySelector('[data-testid="rich-media-lightbox"]')).toBeNull();
+
+    // 4. Item 5: Switching to 3D Bookshelf renders cleanly WITHOUT top-center "精读藏书阁" title
+    const toggle3dBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('3D 书架')
+    )!;
+    await act(async () => {
+      toggle3dBtn.click();
+    });
+    expect(container.textContent).toContain('全部藏书');
+    expect(container.textContent).not.toContain('精读藏书阁');
+
+    // 5. Item 6: In StudySessionModal, verify width handle is docked inside `session-right-sticky-panel`, and both `z` and `Backspace` trigger Undo!
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-nav-id="today"]')!.click();
+    });
+    const startStudyBtn = Array.from(container.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('开始学习与复习')
+    )!;
+    await act(async () => {
+      startStudyBtn.click();
+    });
+
+    const sessionNotePanel = document.body.querySelector<HTMLElement>(
+      '[data-testid="session-right-sticky-panel"]'
+    );
+    if (sessionNotePanel) {
+      const sessionWidthHandle = sessionNotePanel.querySelector(
+        '[data-testid="passage-resize-handle"]'
+      );
+      expect(sessionWidthHandle).toBeTruthy();
+    }
+
+    const undoHeaderBtn = document.body.querySelector<HTMLButtonElement>(
+      '[data-testid="study-session-undo-btn"]'
+    )!;
+    expect(undoHeaderBtn.textContent).toContain('Z');
+    expect(undoHeaderBtn.disabled).toBe(true);
+
+    // Reveal & rate Card 1 with Space -> '1', then undo with single-key 'z'
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+    });
+    expect(
+      document.body.querySelector<HTMLButtonElement>('[data-testid="study-session-undo-btn"]')
+        ?.disabled
+    ).toBe(false);
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', bubbles: true }));
+    });
+    expect(
+      document.body.querySelector<HTMLButtonElement>('[data-testid="study-session-undo-btn"]')
+        ?.disabled
+    ).toBe(true);
+
+    // Reveal & rate again, then undo with 'Backspace'
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+    });
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true }));
+    });
+    expect(
+      document.body.querySelector<HTMLButtonElement>('[data-testid="study-session-undo-btn"]')
+        ?.disabled
+    ).toBe(false);
+
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Backspace', bubbles: true }));
+    });
+    expect(
+      document.body.querySelector<HTMLButtonElement>('[data-testid="study-session-undo-btn"]')
+        ?.disabled
+    ).toBe(true);
   });
 });

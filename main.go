@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"mime"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -23,7 +24,7 @@ import (
 
 const (
 	appName    = "DMplan"
-	appVersion = "1.1.1"
+	appVersion = "1.1.5"
 )
 
 const fallbackIndexHTML = `<!doctype html>
@@ -39,6 +40,12 @@ const fallbackIndexHTML = `<!doctype html>
 `
 
 func init() {
+	// Guarantee standard ES module MIME types for embedded `.mjs` / `.js` Web Workers
+	// (e.g. PDF.js worker) even on Windows hosts lacking `HKCR\.mjs` registry entries.
+	_ = mime.AddExtensionType(".mjs", "text/javascript; charset=utf-8")
+	_ = mime.AddExtensionType(".js", "text/javascript; charset=utf-8")
+	_ = mime.AddExtensionType(".bcmap", "application/octet-stream")
+
 	// Register a minimal fallback frontend when MYGO_FRONTEND_DIST is unset so plain
 	// `go build` / `go test` succeed before `mygo build` generates `mygo_frontend_gen.go`
 	// (whose `init()` runs lexically after `main.go` and overrides this registration).

@@ -33,11 +33,83 @@ const DEFAULT_W = [
   0.6621,  // w18: short-term S offset
 ] as const;
 
+export const DEFAULT_DAY_ROLLOVER_HOUR = 4;
+
+export function normalizeRolloverHour(rolloverHour?: number): number {
+  if (typeof rolloverHour === 'number' && Number.isFinite(rolloverHour)) {
+    return Math.max(0, Math.min(12, Math.floor(rolloverHour)));
+  }
+  return DEFAULT_DAY_ROLLOVER_HOUR;
+}
+
 export function toLocalDateKey(date: Date = new Date()): string {
   const y = date.getFullYear();
   const m = String(date.getMonth() + 1).padStart(2, '0');
   const d = String(date.getDate()).padStart(2, '0');
   return `${y}-${m}-${d}`;
+}
+
+/**
+ * Returns the local start `Date` of the active study day given `rolloverHour` (default `04:00`).
+ * Example: at `01:30 AM` on Dec 14 with `rolloverHour = 4`, returns `Dec 13 04:00:00` (still Dec 13's study day).
+ */
+export function getStudyDayStart(
+  now: Date = new Date(),
+  rolloverHour?: number
+): Date {
+  const rh = normalizeRolloverHour(rolloverHour);
+  const todayRollover = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    rh,
+    0,
+    0,
+    0
+  );
+  if (now.getTime() < todayRollover.getTime()) {
+    return new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - 1,
+      rh,
+      0,
+      0,
+      0
+    );
+  }
+  return todayRollover;
+}
+
+/**
+ * Returns the exact rollover timestamp `daysAhead` study days after `now`'s active study day.
+ * Ensuring cross-day intervals unlock at the morning rollover (e.g. `04:00`) prevents late-night
+ * reviews from pushing tomorrow's review availability later and later into the evening.
+ */
+export function getNextStudyDayStart(
+  now: Date = new Date(),
+  daysAhead = 1,
+  rolloverHour?: number
+): Date {
+  const start = getStudyDayStart(now, rolloverHour);
+  const step = Math.max(1, Math.round(daysAhead));
+  return new Date(
+    start.getFullYear(),
+    start.getMonth(),
+    start.getDate() + step,
+    start.getHours(),
+    0,
+    0,
+    0
+  );
+}
+
+/** Study-day `YYYY-MM-DD` key respecting `rolloverHour` (e.g. `01:30 AM` before `04:00` belongs to previous day). */
+export function toStudyDateKey(
+  date: Date = new Date(),
+  rolloverHour?: number
+): string {
+  return toLocalDateKey(getStudyDayStart(date, rolloverHour));
 }
 
 export function createInitialFSRSState(now: Date = new Date()): FSRSCardState {
@@ -157,7 +229,8 @@ export function scheduleFSRS(
   current: FSRSCardState,
   rating: Rating,
   desiredRetention = 0.9,
-  now: Date = new Date()
+  now: Date = new Date(),
+  rolloverHour?: number
 ): { next: FSRSCardState; intervalText: string } {
   const lastDate = current.lastReview ? new Date(current.lastReview) : null;
   const elapsedDays =
@@ -188,12 +261,12 @@ export function scheduleFSRS(
     } else if (rating === 3) {
       nextState = 'review';
       scheduledDays = nextIntervalDays(stability, desiredRetention);
-      dueMs = now.getTime() + scheduledDays * 86_400_000;
+      dueMs = getNextStudyDayStart(now, scheduledDays, rolloverHour).getTime();
       intervalText = formatIntervalHuman({ days: scheduledDays });
     } else {
       nextState = 'review';
       scheduledDays = Math.max(4, nextIntervalDays(stability, desiredRetention));
-      dueMs = now.getTime() + scheduledDays * 86_400_000;
+      dueMs = getNextStudyDayStart(now, scheduledDays, rolloverHour).getTime();
       intervalText = formatIntervalHuman({ days: scheduledDays });
     }
   } else if (current.state === 'learning' || current.state === 'relearning') {
@@ -211,13 +284,13 @@ export function scheduleFSRS(
     } else if (rating === 3) {
       nextState = 'review';
       scheduledDays = Math.max(1, nextIntervalDays(stability, desiredRetention));
-      dueMs = now.getTime() + scheduledDays * 86_400_000;
+      dueMs = getNextStudyDayStart(now, scheduledDays, rolloverHour).getTime();
       intervalText = formatIntervalHuman({ days: scheduledDays });
     } else {
       nextState = 'review';
       scheduledDays = Math.max(3, nextIntervalDays(stability * 1.35, desiredRetention));
       stability = clampStability(stability * 1.35);
-      dueMs = now.getTime() + scheduledDays * 86_400_000;
+      dueMs = getNextStudyDayStart(now, scheduledDays, rolloverHour).getTime();
       intervalText = formatIntervalHuman({ days: scheduledDays });
     }
   } else {
@@ -242,7 +315,7 @@ export function scheduleFSRS(
       } else {
         scheduledDays = Math.max(baseDays + 2, Math.round(baseDays * 1.3));
       }
-      dueMs = now.getTime() + scheduledDays * 86_400_000;
+      dueMs = getNextStudyDayStart(now, scheduledDays, rolloverHour).getTime();
       intervalText = formatIntervalHuman({ days: scheduledDays });
     }
   }
@@ -275,10 +348,17 @@ const RATING_META: Record<Rating, { label: string; sublabel: string }> = {
 export function previewAllRatings(
   current: FSRSCardState,
   desiredRetention = 0.9,
-  now: Date = new Date()
+  now: Date = new Date(),
+  rolloverHour?: number
 ): SchedulePreview[] {
   return ([1, 2, 3, 4] as Rating[]).map((rating) => {
-    const { next, intervalText } = scheduleFSRS(current, rating, desiredRetention, now);
+    const { next, intervalText } = scheduleFSRS(
+      current,
+      rating,
+      desiredRetention,
+      now,
+      rolloverHour
+    );
     return {
       rating,
       label: RATING_META[rating].label,
@@ -289,10 +369,26 @@ export function previewAllRatings(
   });
 }
 
-export function isCardDue(fsrs: FSRSCardState, now: Date = new Date()): boolean {
+export function isCardDue(
+  fsrs: FSRSCardState,
+  now: Date = new Date(),
+  rolloverHour?: number
+): boolean {
   if (fsrs.mastered || fsrs.suspended) return false;
   if (fsrs.state === 'new') return false;
-  return new Date(fsrs.due).getTime() <= now.getTime();
+  const dueMs = Date.parse(fsrs.due);
+  if (!Number.isFinite(dueMs)) return false;
+  // Sub-day short-term learning steps (e.g. 5m / 15m FSRS steps) unlock at their exact timestamp
+  if (
+    (fsrs.state === 'learning' || fsrs.state === 'relearning') &&
+    (!fsrs.scheduledDays || fsrs.scheduledDays < 1)
+  ) {
+    return dueMs <= now.getTime();
+  }
+  // Cross-day cards unlock for the ENTIRE target study day starting at `rolloverHour`
+  // (so reviewing at 22:30 yesterday never forces waiting until 22:30 tonight!)
+  const nextStudyDayStartMs = getNextStudyDayStart(now, 1, rolloverHour).getTime();
+  return dueMs < nextStudyDayStartMs;
 }
 
 /** Shift due dates of all review/learning cards forward by `days` (Vacation / Postpone feature). */

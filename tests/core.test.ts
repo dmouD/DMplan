@@ -2,13 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   computeRetrievability,
   createInitialFSRSState,
+  getNextStudyDayStart,
+  getStudyDayStart,
+  isCardDue,
   nextIntervalDays,
   postponeCardDue,
   previewAllRatings,
   scheduleFSRS,
+  toStudyDateKey,
 } from '../src/core/fsrs';
 import {
   computeDhpRecallProb,
+  computeEmpiricalForgettingPoints,
   computeMemoryPersistence,
   getSspMmcPolicyTable,
   lookupSspOptimalSchedule,
@@ -66,8 +71,14 @@ import {
   computeDeckStats,
   computeHeatmapGrid,
   computeMaturityBreakdown,
+  computeReviewForecast,
   computeStreakSummary,
 } from '../src/core/analytics';
+import {
+  applyPostponePlan,
+  planSmartPostpone,
+  undoLastPostpone,
+} from '../src/core/postpone';
 import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
 import {
   fetchPlatformInfo,
@@ -79,7 +90,7 @@ import {
   migrateDatabaseIfNeeded,
   saveDMplanDatabase,
 } from '../src/core/storage';
-import type { DMplanDesktopAPI } from '../src/types/models';
+import type { DMplanDesktopAPI, ReviewLogEntry, StudyCard } from '../src/types/models';
 
 describe('FSRS v5 Spaced Repetition Engine', () => {
   it('guarantees R(S, S) == 0.90 mathematical identity', () => {
@@ -332,7 +343,7 @@ describe('Storage & MyGo Desktop Bridge', () => {
 
     const info = await fetchPlatformInfo();
     expect(info.isElectron).toBe(false);
-    expect(info.appVersion).toBe('1.1.1');
+    expect(info.appVersion).toBe('1.1.5');
     expect(info.storeFilePath).toBe('dmplan_database_v1');
 
     const firstDb = await loadDMplanDatabase();
@@ -673,6 +684,7 @@ describe('Adversarial Analytics & FSRS Edge Cases', () => {
       autoStartFocusOnStudy: true,
       focusDurationMinutes: 25,
       showKeyboardHints: true,
+      dayRolloverHour: 4,
       vacationPostponeDays: 0,
       hideTutorialInSidebar: false,
       sidebarCollapsed: false,
@@ -1915,5 +1927,471 @@ deck: 操作系统 / 第2章 进程与线程
     // Single-page PDF boundary
     expect(computePdfSpreadPages(1, 1, false)).toEqual([1]);
     expect(computePdfSpreadPages(1, 1, true)).toEqual([1]);
+  });
+
+  it('groups empirical recall points by the ACTUAL elapsed interval, not the next scheduledDays assigned after rating', () => {
+    const base = Date.parse('2026-12-01T09:00:00Z');
+    const at = (days: number) => new Date(base + days * 86_400_000).toISOString();
+    const mk = (
+      id: string,
+      cardId: string,
+      days: number,
+      rating: 1 | 2 | 3 | 4,
+      scheduledDays: number,
+      extra: Partial<ReviewLogEntry> = {}
+    ): ReviewLogEntry => ({
+      id,
+      cardId,
+      deckId: 'd',
+      rating,
+      stateBefore: 'review',
+      stateAfter: 'review',
+      stabilityBefore: 3,
+      stabilityAfter: 5,
+      difficultyAfter: 5,
+      scheduledDays,
+      durationMs: 1000,
+      reviewedAt: at(days),
+      dateKey: at(days).slice(0, 10),
+      ...extra,
+    });
+
+    const logs: ReviewLogEntry[] = [
+      // card A: first exposure, then a 5-day gap -> forgotten (next interval = 1 day)
+      mk('a0', 'A', 0, 3, 5, { stateBefore: 'new' }),
+      mk('a1', 'A', 5, 1, 1),
+      // card B: 5-day gap -> recalled (next interval = 12 days)
+      mk('b0', 'B', 0, 3, 5, { stateBefore: 'new' }),
+      mk('b1', 'B', 5, 3, 12),
+      // same-day consolidation repeat must be ignored
+      mk('b2', 'B', 5.01, 3, 12, { isSameDayConsolidation: true }),
+      // explicit elapsedDays recorded at rating time wins over the log sequence
+      mk('c1', 'C', 20, 4, 30, { elapsedDays: 1 }),
+    ];
+
+    const points = computeEmpiricalForgettingPoints(logs);
+    const five = points.find((p) => p.dayBucket === 5)!;
+    expect(five.sampleCount).toBe(2);
+    expect(five.empiricalRetention).toBe(50); // 1 of 2 recalled, NOT 100% by construction
+    expect(five.meanElapsedDays).toBe(5);
+
+    const one = points.find((p) => p.dayBucket === 1)!;
+    expect(one.sampleCount).toBe(1);
+    expect(one.empiricalRetention).toBe(100);
+
+    // Old (buggy) grouping would have put the forgotten review in the 1-day bucket
+    // and the recalled one in the 12-day bucket.
+    expect(points.find((p) => p.dayBucket === 12)).toBeUndefined();
+  });
+
+  it('aligns cross-day due dates to daily rollover hour (04:00), unlocks morning reviews after late-night study, and unifies TodayHub with 14-day forecast', () => {
+    const lateNightDec13 = new Date(2026, 11, 13, 22, 30, 0, 0);
+    const afterMidnightPreRollover = new Date(2026, 11, 14, 1, 30, 0, 0);
+    const morningDec14 = new Date(2026, 11, 14, 8, 0, 0, 0);
+
+    // 01:30 AM before 04:00 rollover belongs to Dec 13's study day
+    expect(toStudyDateKey(lateNightDec13, 4)).toBe('2026-12-13');
+    expect(toStudyDateKey(afterMidnightPreRollover, 4)).toBe('2026-12-13');
+    expect(toStudyDateKey(morningDec14, 4)).toBe('2026-12-14');
+    expect(getStudyDayStart(afterMidnightPreRollover, 4)).toEqual(
+      new Date(2026, 11, 13, 4, 0, 0, 0)
+    );
+
+    // Scheduling a 1-day review at 22:30 on Dec 13 aligns due timestamp to Dec 14 04:00 (not Dec 14 22:30!)
+    const initial = createInitialFSRSState(lateNightDec13);
+    const sspOut = scheduleSspMmc({
+      current: initial,
+      rating: 1, // forgotten -> 1 day scheduled interval
+      desiredRetention: 0.9,
+      now: lateNightDec13,
+      rolloverHour: 4,
+    });
+    expect(sspOut.next.scheduledDays).toBe(1);
+    expect(new Date(sspOut.next.due)).toEqual(new Date(2026, 11, 14, 4, 0, 0, 0));
+
+    // Not due yet at 23:55 Dec 13 or 01:30 AM Dec 14 (still Dec 13 study day), due at 08:00 AM Dec 14
+    expect(isCardDue(sspOut.next, afterMidnightPreRollover, 4)).toBe(false);
+    expect(isCardDue(sspOut.next, morningDec14, 4)).toBe(true);
+
+    // Legacy card previously saved with wall-clock due `Dec 14 22:30` ALSO unlocks at `Dec 14 08:00`!
+    const legacyLateDueCard: StudyCard = {
+      id: 'legacy_evening',
+      deckId: 'd1',
+      cardType: 'basic',
+      front: 'Legacy Q',
+      back: 'Legacy A',
+      tags: [],
+      createdAt: lateNightDec13.toISOString(),
+      updatedAt: lateNightDec13.toISOString(),
+      fsrs: {
+        ...sspOut.next,
+        state: 'review',
+        scheduledDays: 1,
+        due: new Date(2026, 11, 14, 22, 30, 0, 0).toISOString(),
+      },
+    };
+    expect(isCardDue(legacyLateDueCard.fsrs, morningDec14, 4)).toBe(true);
+
+    // Meanwhile, a 15-minute sub-day FSRS learning step due at 08:15 AM stays locked at 08:00 AM
+    const intradayStepState = {
+      ...createInitialFSRSState(morningDec14),
+      state: 'learning' as const,
+      scheduledDays: 0,
+      due: new Date(morningDec14.getTime() + 15 * 60_000).toISOString(),
+    };
+    expect(isCardDue(intradayStepState, morningDec14, 4)).toBe(false);
+    expect(
+      isCardDue(
+        intradayStepState,
+        new Date(morningDec14.getTime() + 16 * 60_000),
+        4
+      )
+    ).toBe(true);
+
+    // TodayHub (`computeAllDeckStatsMap`) and StatsView 14-day forecast (`buckets[0]`) agree 1-to-1 at 08:00 AM!
+    const db = createEmptyDatabase();
+    db.settings.dayRolloverHour = 4;
+    db.decks.push({
+      id: 'd1',
+      name: 'Rollover Deck',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 20,
+      dailyReviewLimit: 100,
+      desiredRetention: 0.9,
+      createdAt: lateNightDec13.toISOString(),
+      updatedAt: lateNightDec13.toISOString(),
+    });
+    db.cards.push(legacyLateDueCard);
+
+    const snapAtMorning = computeAllDeckStatsMap(db, morningDec14);
+    const forecastAtMorning = computeReviewForecast(db.cards, 14, morningDec14, 4);
+    expect(snapAtMorning.globalStats.dueCount).toBe(1);
+    expect(forecastAtMorning[0].shortLabel).toBe('今天');
+    expect(forecastAtMorning[0].dueCount).toBe(1);
+  });
+
+  it('exempts same-day consolidation repeats and deduplicates per-card reviews against dailyReviewLimit', () => {
+    const now = new Date(2026, 11, 14, 10, 0, 0, 0);
+    const yesterdayRollover = getStudyDayStart(
+      new Date(2026, 11, 13, 10, 0, 0, 0),
+      4
+    );
+    const db = createEmptyDatabase();
+    db.settings.dayRolloverHour = 4;
+    db.decks.push({
+      id: 'd1',
+      name: 'Quota Deck',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 10,
+      dailyReviewLimit: 2, // strict limit of 2 review cards per day
+      desiredRetention: 0.9,
+      createdAt: yesterdayRollover.toISOString(),
+      updatedAt: yesterdayRollover.toISOString(),
+    });
+
+    // Card A was already reviewed today (now scheduled for tomorrow), Card B is still due today
+    db.cards.push(
+      {
+        id: 'cardA',
+        deckId: 'd1',
+        cardType: 'basic',
+        front: 'QA',
+        back: 'AA',
+        tags: [],
+        createdAt: yesterdayRollover.toISOString(),
+        updatedAt: now.toISOString(),
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'review',
+          stability: 4,
+          difficulty: 5,
+          scheduledDays: 2,
+          due: getNextStudyDayStart(now, 2, 4).toISOString(),
+        },
+      },
+      {
+        id: 'cardB',
+        deckId: 'd1',
+        cardType: 'basic',
+        front: 'QB',
+        back: 'AB',
+        tags: [],
+        createdAt: yesterdayRollover.toISOString(),
+        updatedAt: yesterdayRollover.toISOString(),
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'review',
+          stability: 4,
+          difficulty: 5,
+          scheduledDays: 1,
+          due: getStudyDayStart(now, 4).toISOString(),
+        },
+      }
+    );
+
+    // Card A failed first review today, then had 3 same-day consolidation repeats
+    const mkLog = (id: string, isSameDayConsolidation: boolean): ReviewLogEntry => ({
+      id,
+      cardId: 'cardA',
+      deckId: 'd1',
+      rating: isSameDayConsolidation ? 3 : 1,
+      stateBefore: 'review',
+      stateAfter: 'review',
+      stabilityBefore: 3,
+      stabilityAfter: 4,
+      difficultyAfter: 5,
+      scheduledDays: 1,
+      durationMs: 1200,
+      reviewedAt: now.toISOString(),
+      dateKey: toStudyDateKey(now, 4),
+      isSameDayConsolidation,
+    });
+    db.reviewLogs.push(
+      mkLog('l1', false),
+      mkLog('l2', true),
+      mkLog('l3', true),
+      mkLog('l4', true)
+    );
+
+    const snap = computeAllDeckStatsMap(db, now);
+    // Only 1 unique review card (cardA) consumed quota, NOT 4! Card B remains actionable today!
+    expect(snap.globalStats.studiedTodayReview).toBe(1);
+    expect(snap.globalStats.dueCount).toBe(1);
+    expect(buildStudyQueue(db, 'd1', 'review-only', now).map((c) => c.id)).toEqual([
+      'cardB',
+    ]);
+  });
+
+  it('clears 10-day historical overdue backlog in Vacation Freeze without shifting far-future mature or suspended cards, and supports review-safe Undo', () => {
+    const now = new Date(2026, 11, 14, 10, 0, 0, 0);
+    const db = createEmptyDatabase();
+    db.settings.dayRolloverHour = 4;
+    db.decks.push({
+      id: 'd_vac',
+      name: 'Vacation Deck',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 20,
+      dailyReviewLimit: 100,
+      desiredRetention: 0.9,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+
+    const tenDaysAgoIso = new Date(now.getTime() - 10 * 86_400_000).toISOString();
+    const tomorrowDueIso = getNextStudyDayStart(now, 1, 4).toISOString();
+    const farFutureIso = getNextStudyDayStart(now, 30, 4).toISOString();
+
+    const mkCard = (
+      id: string,
+      due: string,
+      extraFsrs: Partial<StudyCard['fsrs']> = {}
+    ): StudyCard => ({
+      id,
+      deckId: 'd_vac',
+      cardType: 'basic',
+      front: id,
+      back: id,
+      tags: [],
+      createdAt: tenDaysAgoIso,
+      updatedAt: tenDaysAgoIso,
+      fsrs: {
+        ...createInitialFSRSState(now),
+        state: 'review',
+        stability: 6,
+        halflife: 6,
+        difficulty: 5,
+        scheduledDays: 4,
+        lastReview: tenDaysAgoIso,
+        due,
+        ...extraFsrs,
+      },
+    });
+
+    db.cards.push(
+      mkCard('overdue_10d', tenDaysAgoIso),
+      mkCard('due_tomorrow_in_vacation', tomorrowDueIso),
+      mkCard('far_future_30d', farFutureIso, { stability: 45, halflife: 45 }),
+      mkCard('suspended_overdue', tenDaysAgoIso, { suspended: true }),
+      mkCard('unseen_new', tenDaysAgoIso, { state: 'new' })
+    );
+
+    // 2-day vacation (today Dec 14 + tomorrow Dec 15 off -> resume on Dec 16 04:00)
+    const plan = planSmartPostpone(
+      db,
+      { mode: 'vacation', deckId: null, vacationDays: 2 },
+      now
+    );
+    expect(plan.dueTodayBefore).toBe(1);
+    expect(plan.dueTodayAfter).toBe(0);
+    expect(plan.affectedCount).toBe(2); // overdue_10d + due_tomorrow_in_vacation
+    expect(plan.protectedFutureCount).toBe(1); // far_future_30d untouched!
+
+    const applied = applyPostponePlan(db, plan, now);
+    const afterDb = applied.db;
+    expect(computeAllDeckStatsMap(afterDb, now).globalStats.dueCount).toBe(0);
+
+    const overdueAfter = afterDb.cards.find((c) => c.id === 'overdue_10d')!;
+    expect(overdueAfter.fsrs.due).toBe(getNextStudyDayStart(now, 2, 4).toISOString());
+    // Memory parameters MUST remain untouched
+    expect(overdueAfter.fsrs.lastReview).toBe(tenDaysAgoIso);
+    expect(overdueAfter.fsrs.halflife).toBe(6);
+
+    // Far-future & suspended cards untouched
+    expect(afterDb.cards.find((c) => c.id === 'far_future_30d')!.fsrs.due).toBe(
+      farFutureIso
+    );
+    expect(afterDb.cards.find((c) => c.id === 'suspended_overdue')!.fsrs.due).toBe(
+      tenDaysAgoIso
+    );
+
+    // Simulate user reviewing `due_tomorrow_in_vacation` early (changing its due), then clicking Undo
+    const reviewedDueIso = getNextStudyDayStart(now, 9, 4).toISOString();
+    const dbWithOneReviewed = {
+      ...afterDb,
+      cards: afterDb.cards.map((c) =>
+        c.id === 'due_tomorrow_in_vacation'
+          ? { ...c, fsrs: { ...c.fsrs, due: reviewedDueIso } }
+          : c
+      ),
+    };
+
+    const undone = undoLastPostpone(dbWithOneReviewed);
+    expect(undone.restoredCount).toBe(1);
+    expect(undone.skippedReviewedCount).toBe(1);
+    expect(undone.db.lastPostponeSnapshot).toBeUndefined();
+    expect(undone.db.cards.find((c) => c.id === 'overdue_10d')!.fsrs.due).toBe(
+      tenDaysAgoIso
+    );
+    expect(
+      undone.db.cards.find((c) => c.id === 'due_tomorrow_in_vacation')!.fsrs.due
+    ).toBe(reviewedDueIso);
+  });
+
+  it('keeps fragile short-term cards today and water-fills sturdy high-halflife cards across future days in Smart Backlog Mercy', () => {
+    const now = new Date(2026, 11, 14, 10, 0, 0, 0);
+    const db = createEmptyDatabase();
+    db.settings.dayRolloverHour = 4;
+    db.decks.push({
+      id: 'd_mercy',
+      name: 'Mercy Deck',
+      parentId: null,
+      description: '',
+      icon: 'Layers',
+      accentColor: '#14B886',
+      dailyNewLimit: 20,
+      dailyReviewLimit: 120,
+      desiredRetention: 0.9,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+    });
+
+    const todayDueIso = getStudyDayStart(now, 4).toISOString();
+    const twoDaysAgoIso = new Date(now.getTime() - 2 * 86_400_000).toISOString();
+    const tomorrowDueIso = getNextStudyDayStart(now, 1, 4).toISOString();
+
+    // 2 fragile learning cards due today
+    for (let i = 1; i <= 2; i++) {
+      db.cards.push({
+        id: `fragile_${i}`,
+        deckId: 'd_mercy',
+        cardType: 'basic',
+        front: `F${i}`,
+        back: `F${i}`,
+        tags: [],
+        createdAt: twoDaysAgoIso,
+        updatedAt: twoDaysAgoIso,
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'learning',
+          stability: 1.2,
+          halflife: 1.2,
+          difficulty: 7,
+          scheduledDays: 1,
+          lastReview: twoDaysAgoIso,
+          due: todayDueIso,
+        },
+      });
+    }
+
+    // 6 sturdy review cards due today with increasing half-lives (12..62 days)
+    for (let i = 1; i <= 6; i++) {
+      const hl = 12 + i * 10;
+      db.cards.push({
+        id: `sturdy_${i}`,
+        deckId: 'd_mercy',
+        cardType: 'basic',
+        front: `S${i}`,
+        back: `S${i}`,
+        tags: [],
+        createdAt: twoDaysAgoIso,
+        updatedAt: twoDaysAgoIso,
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'review',
+          stability: hl,
+          halflife: hl,
+          difficulty: 4,
+          scheduledDays: 10,
+          lastReview: twoDaysAgoIso,
+          due: todayDueIso,
+        },
+      });
+    }
+
+    // 2 cards already scheduled on Tomorrow (day +1), 0 on day +2 and day +3
+    for (let i = 1; i <= 2; i++) {
+      db.cards.push({
+        id: `existing_tom_${i}`,
+        deckId: 'd_mercy',
+        cardType: 'basic',
+        front: `T${i}`,
+        back: `T${i}`,
+        tags: [],
+        createdAt: twoDaysAgoIso,
+        updatedAt: twoDaysAgoIso,
+        fsrs: {
+          ...createInitialFSRSState(now),
+          state: 'review',
+          stability: 20,
+          halflife: 20,
+          difficulty: 5,
+          scheduledDays: 5,
+          lastReview: twoDaysAgoIso,
+          due: tomorrowDueIso,
+        },
+      });
+    }
+
+    const plan = planSmartPostpone(
+      db,
+      { mode: 'mercy', deckId: null, keepTodayLimit: 2, spreadDays: 3 },
+      now
+    );
+    expect(plan.dueTodayBefore).toBe(8);
+    expect(plan.dueTodayAfter).toBe(2);
+    expect(plan.affectedCount).toBe(6);
+
+    // Fragile learning cards MUST stay today (never postponed!)
+    const movedIds = new Set(plan.updates.map((u) => u.cardId));
+    expect(movedIds.has('fragile_1')).toBe(false);
+    expect(movedIds.has('fragile_2')).toBe(false);
+
+    // Water-filling 6 cards onto base loads [2, 0, 0] across days [+1, +2, +3] yields balanced totals [3, 3, 2]!
+    expect(plan.buckets[1].afterCount).toBe(3);
+    expect(plan.buckets[2].afterCount).toBe(3);
+    expect(plan.buckets[3].afterCount).toBe(2);
+
+    // Sturdiest card (`sturdy_6`, hl = 72) is assigned to the furthest day (+3)
+    const sturdiestUpdate = plan.updates.find((u) => u.cardId === 'sturdy_6')!;
+    expect(sturdiestUpdate.targetDayOffset).toBe(3);
   });
 });

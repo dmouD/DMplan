@@ -1529,16 +1529,6 @@ export const Bookshelf3DGallery: React.FC<Bookshelf3DGalleryProps> = ({
             )}
           </div>
 
-          {/* Top-Center: DMplan Mint-Emerald Brand Emblem */}
-          <div className="flex flex-col items-center text-center">
-            <span className="text-lg font-extrabold tracking-[0.2em] text-brand-ink">
-              精读藏书阁
-            </span>
-            <span className="font-mono text-[9.5px] font-semibold tracking-[0.24em] text-muted-foreground uppercase">
-              DMPLAN 3D LIBRARY · {allVolumes.length} BOOKS ({db.documents.length} CHAPTERS)
-            </span>
-          </div>
-
           {/* Top-Right: Import Books & Switch back to Classic Shelf */}
           <div className="flex flex-wrap items-center gap-2">
             <Button

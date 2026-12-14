@@ -69,7 +69,9 @@ import {
 } from './PassageHighlightOverlay';
 import { PassageNoteEditor } from './PassageNoteEditor';
 import {
+  PassageBottomResizeHandle,
   PassageResizableHandle,
+  usePassageNoteHeight,
   usePassageRightPanelWidth,
 } from './PassageResizableSplit';
 import { Badge } from '@/components/ui/badge';
@@ -545,9 +547,17 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     resetWidth: resetRightWidth,
     startResize: startResizeRight,
   } = usePassageRightPanelWidth('dmplan_passage_right_width_v1', 380);
+  const {
+    height: rightPanelHeight,
+    isDraggingHeight: isResizingRightHeight,
+    resetHeight: resetRightHeight,
+    startHeightResize: startResizeRightHeight,
+  } = usePassageNoteHeight('dmplan_reader_note_height_v1', 560);
   const studioRowRef = useRef<HTMLDivElement | null>(null);
+  const rightDrawerCardRef = useRef<HTMLDivElement | null>(null);
   const [colorFilter, setColorFilter] = useState<'all' | HighlightColor>('all');
   const [selectionAnchor, setSelectionAnchor] = useState<SelectionAnchorPayload | null>(null);
+  const selectionDraftLockedRef = useRef(false);
   const [activePopoverHl, setActivePopoverHl] = useState<{
     highlightId: string;
     sectionId: string;
@@ -1156,6 +1166,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   };
 
   const handleMouseUp = () => {
+    if (selectionDraftLockedRef.current) return;
     const activeRoot = viewWholeDoc ? wholeProseRef.current : sectionProseRef.current;
     if (!activeRoot || typeof window === 'undefined') return;
     const sel = window.getSelection();
@@ -1464,6 +1475,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   };
 
   const handleOpenHighlightPopover = (highlightId: string, rect: DOMRect) => {
+    if (selectionDraftLockedRef.current) return;
     for (const sec of activeDoc.sections) {
       const hit = getEffectiveSectionHighlights(sec).find((h) => h.id === highlightId);
       if (hit) {
@@ -1704,7 +1716,14 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     : 'reflow';
 
   return (
-    <div className="mx-auto flex w-full max-w-[1560px] flex-col gap-5">
+    <div
+      className={cn(
+        'mx-auto flex w-full flex-col gap-5',
+        rightPanelWidth > 460 || splitNoteMode
+          ? 'max-w-[min(96vw,1860px)]'
+          : 'max-w-[1560px]'
+      )}
+    >
       {/* Reader Header */}
       <Card className="flex-row flex-wrap items-center justify-between gap-3.5 px-6 py-4">
         <div className="min-w-0">
@@ -2916,25 +2935,29 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           )}
         </article>
 
-        {/* Draggable Splitter + Right Sticky 3-in-1 Companion Drawer (stays pinned beside article while scrolling) */}
+        {/* Right Sticky 3-in-1 Companion Drawer with Left-Docked Width Handle (sticks & resizes 1-to-1 with Note panel!) */}
         {!rightDrawerCollapsed && (
-          <>
+          <Card
+            ref={rightDrawerCardRef}
+            role="complementary"
+            data-testid="reader-right-drawer"
+            style={
+              {
+                '--reader-right-w': `${rightPanelWidth}px`,
+                '--reader-right-h': `${rightPanelHeight}px`,
+              } as React.CSSProperties
+            }
+            className={cn(
+              'relative flex w-full shrink-0 flex-col gap-3 p-4 shadow-card lg:ml-3.5 lg:h-[var(--reader-right-h)] lg:w-[var(--reader-right-w)]',
+              rightPanelHeight <= 760 && 'lg:sticky lg:top-0'
+            )}
+          >
             <PassageResizableHandle
+              docked
               isDragging={isResizingRight}
               onMouseDown={(e) => startResizeRight(e, studioRowRef.current)}
               onDoubleClick={resetRightWidth}
             />
-
-            <Card
-              role="complementary"
-              data-testid="reader-right-drawer"
-              style={
-                {
-                  '--reader-right-w': `${rightPanelWidth}px`,
-                } as React.CSSProperties
-              }
-              className="flex w-full shrink-0 flex-col gap-3 overflow-hidden p-4 shadow-card lg:sticky lg:top-0 lg:max-h-[calc(100vh-108px)] lg:w-[var(--reader-right-w)]"
-            >
               {/* 3-in-1 Drawer Fixed Top Tabs */}
               <div className="flex shrink-0 items-center justify-between gap-1.5">
                 <div className="grid flex-1 grid-cols-3 gap-1 rounded-xl bg-muted/80 p-1 text-xs">
@@ -3260,8 +3283,16 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                   </div>
                 )}
               </div>
+
+              <PassageBottomResizeHandle
+                isDragging={isResizingRightHeight}
+                testId="reader-note-height-handle"
+                onMouseDown={(e) =>
+                  startResizeRightHeight(e, rightDrawerCardRef.current)
+                }
+                onDoubleClick={resetRightHeight}
+              />
             </Card>
-          </>
         )}
       </div>
 
@@ -3270,6 +3301,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
         selection={selectionAnchor}
         onCreateHighlight={handleCreateHighlightFromSelection}
         onDismiss={() => setSelectionAnchor(null)}
+        onDraftLockChange={(locked) => {
+          selectionDraftLockedRef.current = locked;
+        }}
       />
 
       <ActiveHighlightPopover

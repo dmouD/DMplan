@@ -188,13 +188,25 @@ export async function openPdfSessionFromMediaUri(
       const activeDesktopAPI = desktopAPI;
       const activeMediaId = cleanId;
       const initialLen = Math.min(PDF_RANGE_CHUNK_BYTES, meta.size);
-      const initialData = await readDesktopPdfRange(
-        activeDesktopAPI,
-        activeMediaId,
-        0,
-        initialLen,
-        meta.size
-      );
+      const tailBlockIndex = Math.floor((meta.size - 1) / PDF_RANGE_CHUNK_BYTES);
+      const [initialData] = await Promise.all([
+        readDesktopPdfRange(
+          activeDesktopAPI,
+          activeMediaId,
+          0,
+          initialLen,
+          meta.size
+        ),
+        // Pre-warm tail block containing non-linearized PDF /XRef & /Trailer into RAM LRU cache
+        tailBlockIndex > 0
+          ? fetchDesktopAlignedBlock(
+              activeDesktopAPI,
+              activeMediaId,
+              tailBlockIndex,
+              meta.size
+            )
+          : Promise.resolve(null),
+      ]);
       if (initialData && initialData.length > 0) {
         let aborted = false;
         class DesktopPdfRangeTransport extends pdfjs.PDFDataRangeTransport {

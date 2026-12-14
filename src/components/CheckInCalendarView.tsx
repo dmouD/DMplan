@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays,
   CheckCircle2,
@@ -13,7 +13,8 @@ import {
 } from 'lucide-react';
 import { DMplanDatabase } from '../types/models';
 import { StreakSummary } from '../core/analytics';
-import { toLocalDateKey } from '../core/fsrs';
+import { getStudyDayStart, toLocalDateKey, toStudyDateKey } from '../core/fsrs';
+import { useStudyClock } from '../core/studyClock';
 import { AnimatedNumber } from './AnimatedNumber';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -64,12 +65,26 @@ export const CheckInCalendarView: React.FC<CheckInCalendarViewProps> = ({
   streak,
   onStartStudy,
 }) => {
-  const now = new Date();
-  const todayKey = toLocalDateKey(now);
+  const liveNow = useStudyClock(db.settings.dayRolloverHour);
+  const studyToday = getStudyDayStart(liveNow, db.settings.dayRolloverHour);
+  const todayKey = toStudyDateKey(liveNow, db.settings.dayRolloverHour);
 
-  const [viewYear, setViewYear] = useState<number>(now.getFullYear());
-  const [viewMonth, setViewMonth] = useState<number>(now.getMonth()); // 0..11
+  const [viewYear, setViewYear] = useState<number>(studyToday.getFullYear());
+  const [viewMonth, setViewMonth] = useState<number>(studyToday.getMonth()); // 0..11
   const [selectedDateKey, setSelectedDateKey] = useState<string>(todayKey);
+  const prevTodayKeyRef = useRef<string>(todayKey);
+
+  useEffect(() => {
+    if (prevTodayKeyRef.current !== todayKey) {
+      const wasOnPrevToday = selectedDateKey === prevTodayKeyRef.current;
+      prevTodayKeyRef.current = todayKey;
+      if (wasOnPrevToday) {
+        setViewYear(studyToday.getFullYear());
+        setViewMonth(studyToday.getMonth());
+        setSelectedDateKey(todayKey);
+      }
+    }
+  }, [todayKey, selectedDateKey, studyToday]);
 
   // Aggregate daily check-in records across all reviewLogs and focusSessions
   const recordsByDate = useMemo(() => {
@@ -199,10 +214,10 @@ export const CheckInCalendarView: React.FC<CheckInCalendarViewProps> = ({
   };
 
   const goCurrentMonth = () => {
-    const cur = new Date();
-    setViewYear(cur.getFullYear());
-    setViewMonth(cur.getMonth());
-    setSelectedDateKey(toLocalDateKey(cur));
+    const curStudy = getStudyDayStart(new Date(), db.settings.dayRolloverHour);
+    setViewYear(curStudy.getFullYear());
+    setViewMonth(curStudy.getMonth());
+    setSelectedDateKey(toLocalDateKey(curStudy));
   };
 
   const selectedRecord = recordsByDate.get(selectedDateKey) || null;

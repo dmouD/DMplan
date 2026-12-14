@@ -5,6 +5,8 @@ import {
   DMplanDesktopAPI,
   DownloadUpdateOptions,
   PlatformInfo,
+  PostponeUndoEntry,
+  PostponeUndoSnapshot,
   UpdateCheckResult,
   UpdateConfigOptions,
   UpdateState,
@@ -13,7 +15,7 @@ import { createEmptyDatabase } from './seedData';
 import { sanitizeLegacyPdfDocument } from './pdfTextSanitizer';
 
 const WEB_STORAGE_KEY = 'dmplan_database_v1';
-export const DEFAULT_APP_VERSION = '1.1.1';
+export const DEFAULT_APP_VERSION = '1.1.5';
 export const GITHUB_RELEASES_URL = 'https://github.com/dmouD/DMplan/releases';
 const GITHUB_LATEST_API_URL = 'https://api.github.com/repos/dmouD/DMplan/releases/latest';
 
@@ -306,6 +308,46 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
     });
   });
 
+  let sanitizedPostponeSnap: PostponeUndoSnapshot | undefined;
+  const rawSnap = db.lastPostponeSnapshot;
+  if (
+    rawSnap &&
+    typeof rawSnap === 'object' &&
+    typeof rawSnap.id === 'string' &&
+    (rawSnap.mode === 'vacation' || rawSnap.mode === 'mercy') &&
+    Array.isArray(rawSnap.entries)
+  ) {
+    const validCardIds = new Set(rawCards.map((c) => c.id));
+    const entries: PostponeUndoEntry[] = rawSnap.entries.filter(
+      (e): e is PostponeUndoEntry =>
+        Boolean(
+          e &&
+            typeof e === 'object' &&
+            typeof e.cardId === 'string' &&
+            validCardIds.has(e.cardId) &&
+            typeof e.previousDue === 'string' &&
+            typeof e.appliedDue === 'string'
+        )
+    );
+    if (entries.length > 0) {
+      sanitizedPostponeSnap = {
+        id: rawSnap.id,
+        mode: rawSnap.mode,
+        deckId: typeof rawSnap.deckId === 'string' ? rawSnap.deckId : null,
+        deckLabel:
+          typeof rawSnap.deckLabel === 'string' && rawSnap.deckLabel
+            ? rawSnap.deckLabel
+            : '全部知识牌组',
+        createdAt:
+          typeof rawSnap.createdAt === 'string'
+            ? rawSnap.createdAt
+            : new Date().toISOString(),
+        summary: typeof rawSnap.summary === 'string' ? rawSnap.summary : '',
+        entries,
+      };
+    }
+  }
+
   return {
     schemaVersion:
       typeof db.schemaVersion === 'number' &&
@@ -320,6 +362,7 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
     reviewLogs: Array.isArray(db.reviewLogs) ? db.reviewLogs || [] : [],
     tasks: rawTasks,
     focusSessions: rawFocusSessions,
+    ...(sanitizedPostponeSnap ? { lastPostponeSnapshot: sanitizedPostponeSnap } : {}),
     settings: {
       theme:
         rawSettings.theme === 'dark' || rawSettings.theme === 'light'
@@ -360,6 +403,13 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
         rawSettings.vacationPostponeDays >= 0
           ? rawSettings.vacationPostponeDays
           : 0,
+      dayRolloverHour:
+        typeof rawSettings.dayRolloverHour === 'number' &&
+        Number.isFinite(rawSettings.dayRolloverHour) &&
+        rawSettings.dayRolloverHour >= 0 &&
+        rawSettings.dayRolloverHour <= 12
+          ? Math.floor(rawSettings.dayRolloverHour)
+          : 4,
       hideTutorialInSidebar:
         typeof rawSettings.hideTutorialInSidebar === 'boolean'
           ? rawSettings.hideTutorialInSidebar

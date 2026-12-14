@@ -24,6 +24,7 @@ import {
   PassageHighlight,
   PlanTask,
   PlatformInfo,
+  PostponeMode,
   Rating,
   ReaderFolder,
   ReadingDocument,
@@ -36,10 +37,16 @@ import {
 } from './types/models';
 import {
   createInitialFSRSState,
-  postponeCardDue,
   scheduleFSRS,
   toLocalDateKey,
+  toStudyDateKey,
 } from './core/fsrs';
+import {
+  applyPostponePlan,
+  planSmartPostpone,
+  undoLastPostpone,
+} from './core/postpone';
+import { useStudyClock } from './core/studyClock';
 import {
   estimatePersonalMemoryFactor,
   getTodayFirstReviewedCardIds,
@@ -124,7 +131,7 @@ const TAB_TITLES: Record<NavTab, string> = {
   today: '今日学习与抗遗忘规划',
   decks: '知识牌组与卡片管理',
   reader: 'README / 长文渐进精读工作台',
-  editor: '富文本制卡与批量导入',
+  editor: '制卡与批量导入',
   stats: '记忆曲线与学习统计看板',
   planner: '日程规划与番茄专注',
   tutorial: '交互式图形使用教程',
@@ -135,6 +142,7 @@ const TAB_TITLES: Record<NavTab, string> = {
 
 export const App: React.FC = () => {
   const [db, setDb] = useState<DMplanDatabase | null>(null);
+  const liveNow = useStudyClock(db?.settings.dayRolloverHour);
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('today');
   const [lastWorkspaceTab, setLastWorkspaceTab] = useState<NavTab>('today');
@@ -143,6 +151,8 @@ export const App: React.FC = () => {
   const [editingCard, setEditingCard] = useState<StudyCard | null>(null);
   const [editorDefaultDeckId, setEditorDefaultDeckId] = useState<string | null>(null);
   const [editorSubTab, setEditorSubTab] = useState<'create' | 'import' | 'agent'>('create');
+  const [plannerPostponeMode, setPlannerPostponeMode] =
+    useState<PostponeMode>('vacation');
 
   // Active Study Session
   const [activeSession, setActiveSession] = useState<{
@@ -213,7 +223,7 @@ export const App: React.FC = () => {
                 {
                   id: `focus_${Date.now().toString(36)}`,
                   startedAt: now.toISOString(),
-                  dateKey: toLocalDateKey(now),
+                  dateKey: toStudyDateKey(now, prev.settings.dayRolloverHour),
                   minutes,
                   mode,
                   linkedDeckId,
@@ -650,7 +660,12 @@ export const App: React.FC = () => {
   const streak = useMemo(
     () =>
       db
-        ? computeStreakSummary(db.reviewLogs, db.focusSessions)
+        ? computeStreakSummary(
+            db.reviewLogs,
+            db.focusSessions,
+            liveNow,
+            db.settings.dayRolloverHour
+          )
         : {
             currentStreak: 0,
             longestStreak: 0,
@@ -658,7 +673,7 @@ export const App: React.FC = () => {
             todayCards: 0,
             todayMinutes: 0,
           },
-    [db?.reviewLogs, db?.focusSessions]
+    [db?.reviewLogs, db?.focusSessions, db?.settings.dayRolloverHour, liveNow]
   );
 
   const handleStartSession = useCallback(
@@ -693,6 +708,7 @@ export const App: React.FC = () => {
       const now = new Date();
       const deck = db?.decks.find((d) => d.id === card.deckId);
       const retention = deck?.desiredRetention ?? 0.9;
+      const rolloverHour = db?.settings.dayRolloverHour;
       const useSspMmc = (db?.settings.schedulerAlgorithm || 'ssp-mmc') === 'ssp-mmc';
 
       let nextState = card.fsrs;
@@ -708,11 +724,12 @@ export const App: React.FC = () => {
           isSameDayRepeat,
           allCardsForBalance: db?.cards || [],
           now,
+          rolloverHour,
         });
         nextState = outcome.next;
         sameDayConsolidations = outcome.sameDayConsolidations;
       } else {
-        nextState = scheduleFSRS(card.fsrs, rating, retention, now).next;
+        nextState = scheduleFSRS(card.fsrs, rating, retention, now, rolloverHour).next;
         sameDayConsolidations = rating === 1 ? 1 : 0;
       }
 
@@ -724,6 +741,10 @@ export const App: React.FC = () => {
       const logId = `log_${Date.now().toString(36)}_${Math.random()
         .toString(36)
         .slice(2, 6)}`;
+      const lastReviewMs = card.fsrs.lastReview ? Date.parse(card.fsrs.lastReview) : NaN;
+      const elapsedDays = Number.isFinite(lastReviewMs)
+        ? Number(Math.max(0, (now.getTime() - lastReviewMs) / 86_400_000).toFixed(3))
+        : undefined;
       const logEntry: ReviewLogEntry = {
         id: logId,
         cardId: card.id,
@@ -735,9 +756,10 @@ export const App: React.FC = () => {
         stabilityAfter: nextState.stability,
         difficultyAfter: nextState.difficulty,
         scheduledDays: nextState.scheduledDays,
+        elapsedDays,
         durationMs,
         reviewedAt: now.toISOString(),
-        dateKey: toLocalDateKey(now),
+        dateKey: toStudyDateKey(now, rolloverHour),
         isSameDayConsolidation: isSameDayRepeat,
       };
 
@@ -752,7 +774,13 @@ export const App: React.FC = () => {
       );
       return { updatedCard, logId, sameDayConsolidations };
     },
-    [db?.decks, db?.settings.schedulerAlgorithm, db?.reviewLogs, db?.cards]
+    [
+      db?.decks,
+      db?.settings.schedulerAlgorithm,
+      db?.settings.dayRolloverHour,
+      db?.reviewLogs,
+      db?.cards,
+    ]
   );
 
   const handleUndoRating = useCallback((cardSnapshot: StudyCard, logId: string) => {
@@ -1231,10 +1259,11 @@ export const App: React.FC = () => {
                 setEditorSubTab('import');
                 handleSelectTab('editor');
               }}
-              title="导入 README.md 或词库 (Ctrl+I)"
+              title="导入卡片或笔记 (Ctrl+I)"
+              data-testid="header-import-btn"
             >
               <Upload />
-              <span className="max-[1180px]:hidden">导入 README</span>
+              <span className="max-[1180px]:hidden">导入</span>
             </Button>
             <Button
               type="button"
@@ -1292,6 +1321,15 @@ export const App: React.FC = () => {
               streak={streak}
               onStartSession={handleStartSession}
               onOpenCalendar={() => setActiveTab('calendar')}
+              onOpenWorkloadRelief={() => {
+                setPlannerPostponeMode('mercy');
+                setActiveTab('planner');
+                window.setTimeout(() => {
+                  document
+                    .getElementById('workload-postpone-card')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }, 80);
+              }}
               onOpenReaderDoc={(docId) => {
                 if (docId) setReaderDocId(docId);
                 setActiveTab('reader');
@@ -2055,6 +2093,15 @@ export const App: React.FC = () => {
                 if (plan.focusDeckId) {
                   setSelectedDeckId(plan.focusDeckId);
                 }
+                if (plan.cards.length === 0 && plan.documents.length > 0) {
+                  setActiveTab('reader');
+                  showToast(
+                    plan.documents.length === 1
+                      ? `已将《${plan.documents[0].title}》导入精读工作台！`
+                      : `已将 ${plan.documents.length} 本书籍/文档导入精读工作台！`
+                  );
+                  return;
+                }
                 setActiveTab('decks');
 
                 const deckInfo =
@@ -2076,6 +2123,7 @@ export const App: React.FC = () => {
             <PlannerFocusView
               db={db}
               pomodoro={pomodoro}
+              initialPostponeMode={plannerPostponeMode}
               onStartDeckStudy={(dId) => handleStartSession(dId, 'smart')}
               onAddTask={(taskInput: Omit<PlanTask, 'id' | 'createdAt'>) => {
                 const task: PlanTask = {
@@ -2110,19 +2158,36 @@ export const App: React.FC = () => {
                     : prev
                 )
               }
-              onPostponeAllDue={(days) => {
+              onApplySmartPostpone={(opts) => {
+                const now = new Date();
+                const previewOutcome = applyPostponePlan(
+                  db,
+                  planSmartPostpone(db, opts, now),
+                  now
+                );
                 setDb((prev) =>
                   prev
-                    ? {
-                        ...prev,
-                        cards: prev.cards.map((c) => ({
-                          ...c,
-                          fsrs: postponeCardDue(c.fsrs, days),
-                        })),
-                      }
+                    ? applyPostponePlan(
+                        prev,
+                        planSmartPostpone(prev, opts, now),
+                        now
+                      ).db
                     : prev
                 );
-                showToast(`已将所有在学卡片复习日期顺延 ${days} 天`);
+                showToast(previewOutcome.summary);
+              }}
+              onUndoLastPostpone={() => {
+                const previewUndo = undoLastPostpone(db);
+                setDb((prev) => (prev ? undoLastPostpone(prev).db : prev));
+                if (previewUndo.restoredCount > 0) {
+                  showToast(
+                    previewUndo.skippedReviewedCount > 0
+                      ? `已撤回顺延并恢复 ${previewUndo.restoredCount} 张卡片原计划（${previewUndo.skippedReviewedCount} 张已新复习卡片保留最新进度）`
+                      : `已撤回上次顺延，${previewUndo.restoredCount} 张卡片已恢复原计划日期`
+                  );
+                } else {
+                  showToast('上次调配的卡片均已更新复习进度，无需回滚');
+                }
               }}
             />
           )}
@@ -2529,7 +2594,7 @@ export const App: React.FC = () => {
                       {
                         id: `focus_${Date.now().toString(36)}`,
                         startedAt: now.toISOString(),
-                        dateKey: toLocalDateKey(now),
+                        dateKey: toStudyDateKey(now, prev.settings.dayRolloverHour),
                         minutes: mins,
                         mode: 'immersive',
                         note: `完成「${activeSession.deckTitle}」学习复习`,

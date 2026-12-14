@@ -348,6 +348,34 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
                 <NativeSelectOption value="no">隐藏快捷键提示（极简沉浸）</NativeSelectOption>
               </NativeSelect>
             </Field>
+
+            <Field>
+              <FieldLabel htmlFor="setting-day-rollover">
+                每日复习刷新时间（换日线）
+              </FieldLabel>
+              <NativeSelect
+                id="setting-day-rollover"
+                data-testid="setting-day-rollover"
+                className="select-field"
+                value={String(db.settings.dayRolloverHour ?? 4)}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    dayRolloverHour: Number(e.target.value),
+                  })
+                }
+              >
+                <NativeSelectOption value="0">
+                  00:00 午夜零点（自然日切分）
+                </NativeSelectOption>
+                <NativeSelectOption value="2">02:00 凌晨两点</NativeSelectOption>
+                <NativeSelectOption value="3">03:00 凌晨三点</NativeSelectOption>
+                <NativeSelectOption value="4">
+                  04:00 凌晨四点（默认推荐 · 防熬夜断签，早起全量解锁）
+                </NativeSelectOption>
+                <NativeSelectOption value="5">05:00 清晨五点</NativeSelectOption>
+                <NativeSelectOption value="6">06:00 清晨六点</NativeSelectOption>
+              </NativeSelect>
+            </Field>
           </div>
 
           {/* Interactive 3D Bookshelf Switch */}
