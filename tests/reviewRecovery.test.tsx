@@ -12,8 +12,11 @@ import type { DMplanDatabase, StudyCard } from '../src/types/models';
 const at = (hour: number, minute = 0) => new Date(2026, 11, 15, hour, minute);
 const storageKey = 'dmplan_database_v1';
 const question = '换日复习测试题';
+const modes = ['智能规划', '仅复习到期卡', '长文精读专场', '星标与难点强训', '加练'] as const;
+const mixedModes = ['长文精读专场', '星标与难点强训'] as const;
+const starredPassage = { cardType: 'passage', starred: true } as const;
 
-describe('Review recovery at the study-day boundary', () => {
+describe('Scheduled study, voluntary practice and recovery', () => {
   let container: HTMLDivElement;
   let root: Root;
 
@@ -32,7 +35,11 @@ describe('Review recovery at the study-day boundary', () => {
     vi.unstubAllGlobals();
   });
 
-  const mount = async (now: Date, algorithm: 'ssp-mmc' | 'fsrs', fsrs = createInitialFSRSState(now)) => {
+  const mount = async (
+    now: Date, algorithm: 'ssp-mmc' | 'fsrs', fsrs = createInitialFSRSState(now),
+    options: Partial<Pick<StudyCard, 'cardType' | 'starred'>> = {},
+    includeFuture = false
+  ) => {
     vi.setSystemTime(now);
     const db = createEmptyDatabase();
     db.settings.dayRolloverHour = 4;
@@ -41,8 +48,14 @@ describe('Review recovery at the study-day boundary', () => {
     db.decks = [{ ...createSeedDatabase(now).decks[0], dailyReviewLimit: 1 }];
     db.cards = [{
       id: 'card', deckId: db.decks[0].id, cardType: 'basic', front: question, back: '答案',
-      tags: [], createdAt: now.toISOString(), updatedAt: now.toISOString(), fsrs,
+      tags: [], createdAt: now.toISOString(), updatedAt: now.toISOString(), fsrs, ...options,
     }];
+    if (includeFuture) {
+      db.cards.push({
+        ...db.cards[0], id: 'extra', front: '计划外测试题',
+        fsrs: { ...fsrs, state: 'review', reps: 1, scheduledDays: 2, due: new Date(+now + 172800000).toISOString() },
+      });
+    }
     localStorage.setItem(storageKey, JSON.stringify(db));
     await act(async () => { root.render(<App />); });
   };
@@ -56,11 +69,22 @@ describe('Review recovery at the study-day boundary', () => {
     expect(button, label).toBeTruthy();
     await act(async () => { button!.click(); });
   };
-  const start = async (mode?: '星标与难点强训' | '仅复习到期卡') => {
-    if (mode) await click(mode);
-    await click('开始学习与复习');
+  const start = async (mode: typeof modes[number] = '智能规划') => {
+    const selector = '[data-testid="today-mode-tablist"] [role="tab"]';
+    await click(mode, selector);
+    if (mode === '加练') {
+      const fifth = container.querySelectorAll(selector)[4];
+      expect(fifth?.textContent).toBe('加练');
+      expect(fifth.getAttribute('aria-selected')).toBe('true');
+    }
+    await click(mode === '加练' ? '开始加练' : '开始学习与复习');
+    expect(container.querySelector('.study-overlay')).toBeTruthy();
   };
-  const grade = async (label: '忘记' | '认识') => {
+  const expectPlanComplete = () => {
+    expect(container.querySelector('.study-overlay h2')?.textContent).toContain('已完成今日的复习和学习');
+    expect(container.querySelector('.study-overlay')?.textContent).not.toContain(question);
+  };
+  const grade = async (label: '忘记' | '模糊' | '认识' | '熟知') => {
     expect(container.querySelector('.study-overlay')?.textContent).toContain(question);
     await click('显示答案与解析');
     await click(label, '.rating-btn');
@@ -80,7 +104,7 @@ describe('Review recovery at the study-day boundary', () => {
       ...createInitialFSRSState(now), state: 'review', difficulty: 5, stability: 3,
       lastReview: new Date(2026, 11, 14, 10).toISOString(), scheduledDays: 1, reps: 1, due,
     });
-    await start('星标与难点强训');
+    await start('加练');
     await grade('认识');
     await exit();
     expect(saved().cards[0].fsrs).toMatchObject({ due, reps: 1 });
@@ -95,7 +119,108 @@ describe('Review recovery at the study-day boundary', () => {
     expect(db.reviewLogs.map((log) => log.isSameDayConsolidation)).toEqual([true, false]);
     expect(computeDeckStats(db, null)).toMatchObject({ studiedTodayReview: 1, dueCount: 0 });
     await start('仅复习到期卡');
-    expect(container.textContent).toContain('当前队列已全部清空');
+    expectPlanComplete();
+  });
+
+  it.each(mixedModes)('keeps repeats before optional practice and undoes across the boundary in %s', async (mode) => {
+    await mount(at(10), 'ssp-mmc', undefined, starredPassage, true);
+    await start(mode);
+    const screen = () => container.querySelector('.study-overlay')?.textContent;
+    await grade('忘记');
+    expect(screen()).toContain('还需答出 2 次');
+    await grade('认识');
+    expect(screen()).toContain('还需答出 1 次');
+    await grade('认识');
+    expect(screen()).toContain('计划外测试题');
+    expect(screen()).toContain('加练 · 不改变正式复习计划');
+    await click('显示答案与解析');
+    await click('熟知', '.rating-btn');
+    expect(screen()).toContain('完成并返回看板');
+    await click('撤回');
+    expect(screen()).toContain('计划外测试题');
+    await click('撤回');
+    expect(screen()).toContain('还需答出 1 次');
+    await grade('认识');
+    expect(screen()).toContain('计划外测试题');
+    await click('显示答案与解析');
+    await click('熟知', '.rating-btn');
+    await exit();
+    expect(saved().reviewLogs.map((log) => [!!log.isPractice, log.isSameDayConsolidation]))
+      .toEqual([[false, false], [false, true], [false, true], [true, true]]);
+  });
+
+  it.each(mixedModes)('grades planned cards normally in %s and allows extra practice once the plan is done', async (mode) => {
+    await mount(at(10), 'ssp-mmc', undefined, starredPassage);
+    await start(mode);
+    await grade('认识');
+    await exit();
+    const planned = saved();
+    expect(planned.cards[0].fsrs.reps).toBe(1);
+    expect(planned.reviewLogs[0].isPractice).not.toBe(true);
+    expect(planned.reviewLogs[0].isSameDayConsolidation).toBe(false);
+    expect(computeDeckStats(planned, null)).toMatchObject({ studiedTodayNew: 1, dueCount: 0 });
+
+    for (const entry of ['智能规划', '仅复习到期卡'] as const) {
+      await start(entry);
+      expectPlanComplete();
+      await exit();
+    }
+    await start(mode);
+    await grade('熟知');
+    await exit();
+    const db = saved();
+    expect(db.cards[0].fsrs).toEqual(planned.cards[0].fsrs);
+    expect(db.reviewLogs).toHaveLength(2);
+    expect(db.reviewLogs[1]).toMatchObject({ isPractice: true, isSameDayConsolidation: true });
+    expect(computeDeckStats(db, null)).toMatchObject({ studiedTodayNew: 1, studiedTodayReview: 0, dueCount: 0 });
+  });
+
+  it.each(['ssp-mmc', 'fsrs'] as const)('logs practice and updates lifetime coverage without changing the %s plan', async (algorithm) => {
+    await mount(at(10), algorithm);
+    const original = saved().cards[0].fsrs;
+    const coverage = () => container.querySelector('[data-testid="study-all-progress"] [role="progressbar"]')
+      ?.getAttribute('aria-valuetext');
+    expect(coverage()).toContain('已复习 0 / 1 张');
+    for (const [label, rating, repeats] of [['忘记', 1, 2], ['模糊', 2, 1], ['熟知', 4, 0]] as const) {
+      await start('加练');
+      await grade(label);
+      const overlay = container.querySelector('.study-overlay')?.textContent;
+      expect(overlay).toContain(repeats ? `还需答出 ${repeats} 次` : '本轮加练已完成');
+      await exit();
+      const db = saved();
+      expect(db.cards[0].fsrs).toEqual(original);
+      expect(db.reviewLogs.at(-1)).toMatchObject({
+        rating, isPractice: true, isSameDayConsolidation: true, stateBefore: 'new', stateAfter: 'new',
+      });
+      expect(computeDeckStats(db, null)).toMatchObject({
+        studiedTodayNew: 0, studiedTodayReview: 0, newAvailableCount: 1, consolidationCount: 0,
+      });
+      expect(coverage()).toContain('已复习 1 / 1 张');
+    }
+    expect(saved().reviewLogs).toHaveLength(3);
+    await start();
+    expect(container.querySelector('[data-testid="study-session-consolidating-badge"]')).toBeNull();
+    await grade('认识');
+    await exit();
+    expect(saved().cards[0].fsrs.reps).toBe(1);
+    expect(computeDeckStats(saved(), null)).toMatchObject({ studiedTodayNew: 1, newAvailableCount: 0 });
+  });
+
+  it.each(['ssp-mmc', 'fsrs'] as const)('keeps both pending %s repeats when the card is answered in practice', async (algorithm) => {
+    await mount(at(10), algorithm);
+    await start();
+    await grade('忘记');
+    await exit();
+    const scheduled = saved().cards[0].fsrs;
+    if (algorithm === 'fsrs') await advanceTo(new Date(scheduled.due));
+    await start('加练');
+    await grade('熟知');
+    await exit();
+    expect(saved().cards[0].fsrs).toEqual(scheduled);
+    await start('仅复习到期卡');
+    expect(container.querySelector('.study-overlay')?.textContent).toContain('还需答出 2 次');
+    await grade('认识');
+    expect(container.querySelector('.study-overlay')?.textContent).toContain('还需答出 1 次');
   });
 
   it('treats a pending SSP card as a first review after rollover in an open session', async () => {
@@ -113,10 +238,10 @@ describe('Review recovery at the study-day boundary', () => {
     expect(Date.parse(db.cards[0].fsrs.due)).toBeGreaterThan(Date.now());
     expect(db.reviewLogs.map((log) => log.isSameDayConsolidation)).toEqual([false, false]);
     await start('仅复习到期卡');
-    expect(container.textContent).toContain('当前队列已全部清空');
+    expectPlanComplete();
   });
 
-  it('keeps the FSRS wait across rollover even when smart study falls back to practice', async () => {
+  it('keeps a starred passage out of all five modes until the FSRS step is due across rollover', async () => {
     const checkTodayAndForecast = async (count: number) => {
       expect(container.textContent).toContain(`待复习 ${count}`);
       await click('记忆统计', '[data-nav-id="stats"]');
@@ -124,7 +249,7 @@ describe('Review recovery at the study-day boundary', () => {
       expect(today?.getAttribute('title')).toBe(`${toStudyDateKey(new Date(), 4)}：预计到期 ${count} 张`);
       await click('今日学习', '[data-nav-id="today"]');
     };
-    await mount(at(3, 58), 'fsrs');
+    await mount(at(3, 58), 'fsrs', undefined, starredPassage);
     await start();
     await grade('忘记');
     await exit();
@@ -132,11 +257,20 @@ describe('Review recovery at the study-day boundary', () => {
     for (const time of [at(3, 59), at(4, 1)]) {
       await advanceTo(time);
       await checkTodayAndForecast(0);
-      await start();
-      expect(container.textContent, time.toTimeString()).not.toContain(question);
-      await exit();
+      for (const mode of modes) {
+        await start(mode);
+        const overlay = container.querySelector('.study-overlay')?.textContent;
+        expect(overlay, mode).not.toContain(question);
+        expect(overlay, mode).toContain('等待回炉');
+        expect(overlay, mode).toContain('04:03');
+        await exit();
+      }
     }
+    await start();
     await advanceTo(at(4, 3));
+    expect(container.querySelector('.study-overlay')?.textContent).toContain('04:03');
+    expect(container.querySelector('.study-overlay')?.textContent).not.toContain('已完成今日');
+    await exit();
     await checkTodayAndForecast(1);
     await start();
     expect(container.querySelector('[data-testid="study-session-progress-count"]')?.textContent).toBe('0 / 1');

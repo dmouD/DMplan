@@ -45,7 +45,7 @@
 
 > **防止覆盖旧包。** [stage-release.mjs](../scripts/stage-release.mjs) 会清空并重建整个 `dist-release/`。`pnpm run dist:all` 和 `pnpm run dist:stage` 都会触发清理。需要保留的包请先备份到该目录以外，或在独立源码副本构建。只做[人工审查](./code-review.md)时无需运行这两条命令。
 
-本地 1.1.6 在独立副本构建。含牌组累计复习进度的归档位于 `dist-release/1.1.6-progress/`，含 `windows/`、`linux/` 和 `SHA256SUMS`。此前的 `1.1.6/`、`1.1.6-reviewed/`、`1.1.6-modular/` 和 `1.1.6-stats/` 留作对照。各目录使用相同的版本号和文件名，请用对应目录里的校验和核对。版本子目录由构建者另存，下次清理也会受影响。
+本地 1.1.6 在独立副本构建。含今日学习累计进度及独立加练入口的归档位于 `dist-release/1.1.6-today/`，含 `windows/`、`linux/` 和 `SHA256SUMS`。此前的 `1.1.6/`、`1.1.6-reviewed/`、`1.1.6-modular/`、`1.1.6-stats/` 和 `1.1.6-progress/` 留作对照。各目录使用相同的版本号和文件名，请用对应目录里的校验和核对。版本子目录由构建者另存，下次清理也会受影响。
 
 脚本默认输出的文件如下。Windows 安装版需要能找到 NSIS 的 `makensis`，否则脚本会跳过安装版。
 

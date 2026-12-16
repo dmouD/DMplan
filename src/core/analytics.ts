@@ -429,36 +429,71 @@ export function computeAllDeckStatsMap(
   };
 }
 
-/**
- * Build an ordered study session queue:
- * 1. Urgent learning / relearning cards due now
- * 2. Interleaved due review cards + new cards (within daily quota)
- * 3. Restore unfinished repeats at the remaining spacing from today's ratings
- */
+function byPracticePriority(a: StudyCard, b: StudyCard): number {
+  if (Boolean(b.starred) !== Boolean(a.starred)) return b.starred ? 1 : -1;
+  if (b.fsrs.lapses !== a.fsrs.lapses) return b.fsrs.lapses - a.fsrs.lapses;
+  return (b.fsrs.difficulty || 5) - (a.fsrs.difficulty || 5);
+}
+
+function trainingOrder(logs: ReviewLogEntry[]) {
+  // Forgetting a new card does not necessarily increment its lapse counter.
+  const forgotten = new Set<string>();
+  for (const log of logs) {
+    if (log.rating === 1) forgotten.add(log.cardId);
+  }
+  const priority = (card: StudyCard) => {
+    if (card.starred) return 2;
+    return card.fsrs.lapses > 0 || card.fsrs.difficulty >= 7 || forgotten.has(card.id) ? 1 : 0;
+  };
+  return (a: StudyCard, b: StudyCard) => priority(b) - priority(a) || byPracticePriority(a, b);
+}
+
 export function buildStudyQueue(
   db: DMplanDatabase,
   deckId: string | null,
   mode: StudySessionMode,
   now: Date = new Date()
 ): StudyCard[] {
+  return buildStudySession(db, deckId, mode, now).queue;
+}
+
+/**
+ * Build an ordered study session queue:
+ * 1. Urgent learning / relearning cards due now
+ * 2. Interleaved due review cards + new cards (within daily quota)
+ * 3. Restore unfinished repeats at the remaining spacing from today's ratings
+ * 4. In mixed modes, identify additional cards that must not change the schedule
+ */
+export function buildStudySession(
+  db: DMplanDatabase,
+  deckId: string | null,
+  mode: StudySessionMode,
+  now: Date = new Date()
+): { queue: StudyCard[]; practiceIds: Set<string> } {
   const rolloverHour = normalizeRolloverHour(db.settings?.dayRolloverHour);
   const scopeIds = getDescendantDeckIds(db.decks, deckId);
-  const progress = getTodayReviewProgress(db.reviewLogs, now, rolloverHour);
+  const progress = mode === 'cram' ? null : getTodayReviewProgress(db.reviewLogs, now, rolloverHour);
   const pending = new Map<string, StudyCard>();
   const regular: StudyCard[] = [];
+  const practiceIds = new Set<string>();
 
   // A minute-based learning step can cross rollover and outlive its rating log's study day.
-  // Check the timestamp before any queue (including smart mode's cram fallback) can admit it.
+  // Check the timestamp before any queue, including voluntary practice, can admit it.
   for (const c of db.cards) {
     if (!scopeIds.has(c.deckId) || c.fsrs.suspended || c.fsrs.mastered) continue;
-    if (mode === 'passage' && c.cardType !== 'passage') continue;
     if (isWaitingForLearningStep(c, now)) continue;
-    if (progress.consolidationPositions.has(c.id)) {
-      pending.set(c.id, c);
+    if (progress?.consolidationPositions.has(c.id)) {
+      if (mode !== 'passage' || c.cardType === 'passage') pending.set(c.id, c);
     } else {
       regular.push(c);
     }
   }
+  // Scheduled repeats are eligible for practice but keep their spacing only in scheduled sessions.
+  if (!progress) {
+    for (const card of regular) practiceIds.add(card.id);
+    return { queue: regular.sort(trainingOrder(db.reviewLogs)), practiceIds };
+  }
+
   const resumeConsolidations = (queue: StudyCard[]) => {
     // Several cards can exhaust their gap while studying a different deck. Repeated
     // splices at zero would reverse their order and shift the whole queue each time.
@@ -473,23 +508,6 @@ export function buildStudyQueue(
     }
     return ready.length ? ready.concat(queue) : queue;
   };
-
-  if (mode === 'passage') {
-    regular.sort(
-      (a, b) => new Date(a.fsrs.due).getTime() - new Date(b.fsrs.due).getTime()
-    );
-    return resumeConsolidations(regular);
-  }
-
-  if (mode === 'cram') {
-    // Prioritize starred, relearning, high difficulty, then due order
-    regular.sort((a, b) => {
-      if (Boolean(b.starred) !== Boolean(a.starred)) return b.starred ? 1 : -1;
-      if (b.fsrs.lapses !== a.fsrs.lapses) return b.fsrs.lapses - a.fsrs.lapses;
-      return (b.fsrs.difficulty || 5) - (a.fsrs.difficulty || 5);
-    });
-    return resumeConsolidations(regular);
-  }
 
   const snap = computeAllDeckStatsMap(db, now, progress);
   const nowMs = now.getTime();
@@ -522,7 +540,7 @@ export function buildStudyQueue(
     }
   } else {
     const stats = snap.statsByDeckId.get(deckId);
-    if (!stats) return [];
+    if (!stats) return { queue: [], practiceIds };
     const bucket = makeBucket(stats);
     for (const id of scopeIds) bucketByDeck.set(id, bucket);
   }
@@ -544,7 +562,7 @@ export function buildStudyQueue(
   const duePool = buckets.flatMap((bucket) => bucket.due.sort(byUrgency).slice(0, bucket.dueLimit));
   if (buckets.length > 1) duePool.sort(byUrgency);
   const dueCards = duePool.map((item) => item.card);
-  if (mode === 'review-only') return resumeConsolidations(dueCards);
+  if (mode === 'review-only') return { queue: resumeConsolidations(dueCards), practiceIds };
 
   const newCards: StudyCard[] = [];
   const active = buckets.filter((bucket) => bucket.fresh.length > 0);
@@ -556,7 +574,32 @@ export function buildStudyQueue(
     }
     active.length = remaining;
   }
-  if (mode === 'new-only') return newCards;
+  if (mode === 'new-only') return { queue: newCards, practiceIds };
+
+  if (mode === 'passage' || mode === 'starred') {
+    // Fill the same quotas as smart study before filtering by card type. Keep
+    // repeats in the scheduled group so practice never delays a required repeat.
+    const planned = new Set(dueCards.concat(newCards));
+    const scheduled: StudyCard[] = [];
+    const reviewedToday: StudyCard[] = [];
+    const other: StudyCard[] = [];
+    for (const card of regular) {
+      if (mode === 'passage' && card.cardType !== 'passage') continue;
+      if (planned.has(card)) {
+        scheduled.push(card);
+      } else {
+        practiceIds.add(card.id);
+        if (progress.consolidationsLeft.has(card.id)) reviewedToday.push(card);
+        else other.push(card);
+      }
+    }
+    const compare = mode === 'starred'
+      ? trainingOrder(db.reviewLogs)
+      : (a: StudyCard, b: StudyCard) => Date.parse(a.fsrs.due) - Date.parse(b.fsrs.due);
+    const queue = resumeConsolidations(scheduled.sort(compare))
+      .concat(reviewedToday.sort(compare), other.sort(compare));
+    return { queue, practiceIds };
+  }
 
   // 'smart': Interleave 3 due reviews per 1 new card (balanced rhythm)
   const interleaved: StudyCard[] = [];
@@ -570,7 +613,7 @@ export function buildStudyQueue(
       interleaved.push(newCards[ni++]);
     }
   }
-  return resumeConsolidations(interleaved);
+  return { queue: resumeConsolidations(interleaved), practiceIds };
 }
 
 export interface StreakSummary {
@@ -591,12 +634,14 @@ export function computeStreakSummary(
   const todayKey = toLocalDateKey(studyDayStart);
   const activeDates = new Set<string>();
   let todayCards = 0;
+  let studiedToday = false;
   let reviewMs = 0;
   let focusMinutes = 0;
   for (const log of reviewLogs) {
     activeDates.add(log.dateKey);
     if (log.dateKey === todayKey) {
-      todayCards++;
+      studiedToday = true;
+      if (!log.isPractice) todayCards++;
       reviewMs += log.durationMs;
     }
   }
@@ -647,7 +692,7 @@ export function computeStreakSummary(
     longestStreak: Math.max(longestStreak, currentStreak),
     totalActiveDays: activeDates.size,
     todayCards,
-    todayMinutes: Math.max(todayCards > 0 ? 1 : 0, Math.round(reviewMs / 60_000 + focusMinutes)),
+    todayMinutes: Math.max(studiedToday ? 1 : 0, Math.round(reviewMs / 60_000 + focusMinutes)),
   };
 }
 

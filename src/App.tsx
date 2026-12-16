@@ -37,7 +37,7 @@ import {
   estimatePersonalMemoryFactor,
   scheduleSspMmc,
 } from './core/sspMmc';
-import { buildStudyQueue, computeStreakSummary } from './core/analytics';
+import { buildStudySession, computeStreakSummary } from './core/analytics';
 import {
   PlannedBatchImportResult,
   resolveLinkedSectionForCard,
@@ -113,6 +113,7 @@ export const App: React.FC = () => {
   // Active Study Session
   const [activeSession, setActiveSession] = useState<{
     queue: StudyCard[];
+    practiceIds: Set<string>;
     mode: StudySessionMode;
     deckId: string | null;
     deckTitle: string;
@@ -286,20 +287,14 @@ export const App: React.FC = () => {
   const handleStartSession = useCallback(
     (deckId: string | null, mode: StudySessionMode) => {
       if (!db) return;
-      const now = new Date();
-      let queue = buildStudyQueue(db, deckId, mode, now);
-      let effectiveMode = mode;
-      if (queue.length === 0 && mode === 'smart') {
-        // Offer active practice if today's scheduled queue is already done
-        queue = buildStudyQueue(db, deckId, 'cram', now);
-        effectiveMode = 'cram';
-      }
+      const { queue, practiceIds } = buildStudySession(db, deckId, mode);
       const deckName = deckId
         ? db.decks.find((d) => d.id === deckId)?.name || '知识牌组'
         : '全部牌组智能联学';
       setActiveSession({
         queue,
-        mode: effectiveMode,
+        practiceIds,
+        mode,
         deckId,
         deckTitle: deckName,
       });
@@ -313,7 +308,8 @@ export const App: React.FC = () => {
       rating: Rating,
       durationMs: number,
       isSameDayRepeat: boolean,
-      now: Date
+      now: Date,
+      isPractice: boolean
     ) => {
       const deck = db?.decks.find((d) => d.id === card.deckId);
       const retention = deck?.desiredRetention ?? 0.9;
@@ -323,7 +319,7 @@ export const App: React.FC = () => {
       let nextState = card.fsrs;
       let sameDayConsolidations = 0;
 
-      if (useSspMmc) {
+      if (!isPractice && useSspMmc) {
         const personalFactor = estimatePersonalMemoryFactor(db?.reviewLogs || []);
         const outcome = scheduleSspMmc({
           current: card.fsrs,
@@ -337,12 +333,12 @@ export const App: React.FC = () => {
         });
         nextState = outcome.next;
         sameDayConsolidations = outcome.sameDayConsolidations;
-      } else {
+      } else if (!isPractice) {
         nextState = scheduleFSRS(card.fsrs, rating, retention, now, rolloverHour).next;
         sameDayConsolidations = rating === 1 ? 1 : 0;
       }
 
-      const updatedCard: StudyCard = {
+      const updatedCard: StudyCard = isPractice ? card : {
         ...card,
         updatedAt: now.toISOString(),
         fsrs: nextState,
@@ -370,13 +366,14 @@ export const App: React.FC = () => {
         reviewedAt: now.toISOString(),
         dateKey: toStudyDateKey(now, rolloverHour),
         isSameDayConsolidation: isSameDayRepeat,
+        ...(isPractice && { isPractice: true }),
       };
 
       setDb((prev) =>
         prev
           ? {
               ...prev,
-              cards: prev.cards.map((c) => (c.id === card.id ? updatedCard : c)),
+              cards: isPractice ? prev.cards : prev.cards.map((c) => (c.id === card.id ? updatedCard : c)),
               reviewLogs: [...prev.reviewLogs, logEntry],
             }
           : prev
@@ -1194,6 +1191,7 @@ export const App: React.FC = () => {
           initialQueue={activeSession.queue}
           mode={activeSession.mode}
           sessionDeckId={activeSession.deckId}
+          practiceIds={activeSession.practiceIds}
           deckTitle={activeSession.deckTitle}
           pomodoro={pomodoro}
           onRateCard={handleRateCard}

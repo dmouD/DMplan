@@ -1682,7 +1682,7 @@ describe('DMplan End-to-End UI Integration', () => {
     const tabs = Array.from(
       container.querySelectorAll<HTMLButtonElement>('[data-testid="today-mode-tablist"] [role="tab"]')
     );
-    expect(tabs.map((t) => t.dataset.modeId)).toEqual(['smart', 'review-only', 'passage', 'cram']);
+    expect(tabs.map((t) => t.dataset.modeId)).toEqual(['smart', 'review-only', 'passage', 'starred', 'cram']);
     expect(tabs[0].getAttribute('aria-selected')).toBe('true');
     expect(tabs[0].className).toContain('text-primary-foreground');
 
@@ -1692,6 +1692,7 @@ describe('DMplan End-to-End UI Integration', () => {
       { left: 178, top: 4, width: 112, height: 32 },
       { left: 294, top: 4, width: 112, height: 32 },
       { left: 410, top: 4, width: 124, height: 32 },
+      { left: 4, top: 40, width: 60, height: 32 },
     ];
     tabs.forEach((btn, i) => {
       Object.defineProperty(btn, 'offsetLeft', { configurable: true, value: rects[i].left });
@@ -1729,13 +1730,13 @@ describe('DMplan End-to-End UI Integration', () => {
     await act(async () => {
       tabs[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
     });
-    expect(tabs[3].getAttribute('aria-selected')).toBe('true');
-    expect(glider!.style.transform).toBe('translate3d(410px, 4px, 0)');
-    expect(glider!.style.width).toBe('124px');
+    expect(tabs[4].getAttribute('aria-selected')).toBe('true');
+    expect(glider!.style.transform).toBe('translate3d(4px, 40px, 0)');
+    expect(glider!.style.width).toBe('60px');
 
     // Clicking start study CTA forwards the currently selected mode
     const startBtn = Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find((b) =>
-      b.textContent?.includes('开始学习与复习')
+      b.textContent?.includes('开始加练')
     );
     expect(startBtn).toBeTruthy();
     await act(async () => {
@@ -1744,7 +1745,7 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(startedModes).toEqual([{ deckId: null, mode: 'cram' }]);
 
     await act(async () => {
-      tabs[3].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+      tabs[4].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
     });
     expect(tabs[0].getAttribute('aria-selected')).toBe('true');
     expect(glider!.style.transform).toBe('translate3d(4px, 4px, 0)');
@@ -5284,7 +5285,7 @@ describe('DMplan End-to-End UI Integration', () => {
     await exit();
     const firstDue = saved().cards[0].fsrs.due;
     if (algorithm === 'fsrs') {
-      // The smart-mode fallback to practice must not bypass the 5-minute step.
+      // Smart mode must not bypass the 5-minute step.
       await click('开始学习与复习');
       expect(container.textContent).not.toContain('回炉测试题');
       await exit();
@@ -5306,7 +5307,7 @@ describe('DMplan End-to-End UI Integration', () => {
     if (algorithm === 'ssp-mmc') expect(saved().cards[0].fsrs.due).toBe(firstDue);
     await click('仅复习到期卡');
     await click('开始学习与复习');
-    expect(container.textContent).toContain('当前队列已全部清空');
+    expect(container.textContent).toContain('已完成今日的复习和学习');
   });
 
   it('persists dayRolloverHour in Settings and live-refreshes TodayHub & Sidebar due counts on window wake-up across rollover', async () => {

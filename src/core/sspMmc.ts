@@ -246,7 +246,7 @@ export function estimatePersonalMemoryFactor(reviewLogs: ReviewLogEntry[]): numb
   let cleanRecalls = 0;
   for (let i = reviewLogs.length - 1; i >= 0 && count < 120; i--) {
     const log = reviewLogs[i];
-    if (log.stateBefore === 'new') continue;
+    if (log.isPractice || log.stateBefore === 'new') continue;
     count++;
     if (log.rating >= 3) cleanRecalls++;
   }
@@ -718,6 +718,8 @@ export function getTodayReviewProgress(
   let answered = 0;
   // Logs are appended in rating order. Undo removes the corresponding log.
   for (const log of reviewLogs) {
+    // Voluntary practice neither creates formal repeats nor consumes their spacing.
+    if (log.isPractice) continue;
     if (
       log.dateKey !== todayKey &&
       log.reviewedAt < olderThan &&

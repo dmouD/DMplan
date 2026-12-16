@@ -13,10 +13,11 @@ function makeDatabase() {
   const db = createEmptyDatabase();
   db.settings.autoCheckUpdates = false;
   const seed = createSeedDatabase(now);
-  const deck = { ...seed.decks[0], dailyNewLimit: 2 };
+  const deck = { ...seed.decks[0], description: '', dailyNewLimit: 2 };
   db.decks = [
     { ...deck, id: 'math', name: '数学' },
     { ...deck, id: 'algebra', name: '代数', parentId: 'math' },
+    { ...deck, id: 'linear', name: '线性代数', parentId: 'algebra' },
     { ...deck, id: 'history', name: '历史' },
   ];
   const card = (deckId: string, front: string, state: Partial<StudyCard['fsrs']> = {}): StudyCard => ({
@@ -29,7 +30,7 @@ function makeDatabase() {
     lastReview: new Date(2026, 11, 16, 10).toISOString(), due: new Date(2026, 11, 24, 4).toISOString(),
   };
   db.cards = [
-    card('algebra', '方程题'), card('math', '几何题'), card('algebra', '超出新卡限额'),
+    card('algebra', '方程题'), card('math', '几何题'), card('linear', '超出新卡限额'),
     card('algebra', '暂停新卡', { suspended: true }), card('algebra', '代数旧卡', reviewed),
     card('math', '直接标熟', { mastered: true }), card('history', '朝代题'),
     card('history', '暂停旧卡', { ...reviewed, suspended: true }),
@@ -41,13 +42,13 @@ function makeDatabase() {
   return db;
 }
 
-describe('Study deck progress', () => {
+describe('Cumulative review progress on Today', () => {
   let container: HTMLDivElement;
   let root: Root;
 
   beforeEach(() => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
-    vi.useFakeTimers({ now, toFake: ['Date'] });
+    vi.useFakeTimers({ now, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     container = document.body.appendChild(document.createElement('div'));
     root = createRoot(container);
   });
@@ -65,67 +66,96 @@ describe('Study deck progress', () => {
     expect(button, label).toBeTruthy();
     await act(async () => { button!.click(); });
   };
-  const start = async (scope: 'math' | 'all', db = makeDatabase()) => {
+  const mount = async (db = makeDatabase()) => {
     localStorage.setItem(storageKey, JSON.stringify(db));
     await act(async () => { root.render(<App />); });
+  };
+  const overlay = () => container.querySelector('.study-overlay')!;
+  const expectSessionOnly = () => {
+    expect(overlay().querySelector('[data-testid="study-all-progress"], [data-testid="study-deck-progress"]')).toBeNull();
+  };
+  const mathCard = () => container.querySelector('[data-deck-id="math"][data-testid="study-deck-progress"]')!
+    .closest('[data-slot="card"]')!;
+  const start = async (scope: 'math' | 'all') => {
     if (scope === 'math') {
-      const math = container.querySelector('[aria-label="数学 掌握度"]')!.closest('[data-slot="card"]')!;
-      await click('开始本组', math);
+      await click('开始本组', mathCard());
     } else {
       await click('开始学习与复习');
     }
     await act(async () => { await vi.dynamicImportSettled(); });
+    expectSessionOnly();
+  };
+  const leave = async (label: '退出' | '完成并返回看板') => {
+    await click(label, overlay());
+    await act(async () => { vi.advanceTimersByTime(250); });
+    expect(overlay()).toBeNull();
   };
   const rate = async (label: '模糊' | '认识') => {
-    await click('显示答案与解析');
-    await click(label, container.querySelector('.study-overlay')!);
+    await click('显示答案与解析', overlay());
+    await click(label, overlay());
   };
-  const text = (id: string) => container.querySelector(`[data-testid="${id}"]`)?.textContent?.replace(/\s/g, '');
-  const progress = (name: string, done: number, total: number, remainingPct: number) => {
-    const content = text(name === '全部牌组' ? 'study-all-progress' : 'study-deck-progress');
-    expect(content).toContain(name);
-    expect(content).toContain(`已复习${done}/${total}张`);
-    expect(content).toContain(`剩余${total - done}张`);
-    expect(content).toContain(`${remainingPct}%`);
+  const text = (id: string) => overlay().querySelector(`[data-testid="${id}"]`)?.textContent?.replace(/\s/g, '');
+  const labels = { all: '全部牌组', math: '数学', algebra: '代数', linear: '线性代数', history: '历史' };
+  const progress = (id: keyof typeof labels, done: number, total: number, remainingPct: number) => {
+    const row = id === 'all' ? '[data-testid="study-all-progress"]'
+      : `[data-testid="study-deck-progress"][data-deck-id="${id}"]`;
+    const bar = container.querySelector(`${row} [role="progressbar"]`);
+    expect(bar?.getAttribute('aria-label')).toBe(`${labels[id]}累计已复习`);
+    expect(bar?.getAttribute('aria-valuetext')).toBe(
+      `已复习 ${done} / ${total} 张，剩余 ${total - done} 张（${remainingPct}%）`
+    );
   };
 
-  it('includes descendants and paused cards beyond the daily queue, counting the first rating and mastery once', async () => {
+  it('shows every deck on Today, including paused cards and descendants beyond the daily queue', async () => {
+    await mount();
+    expect(container.querySelectorAll('[data-testid="study-deck-progress"]')).toHaveLength(4);
+    expect(mathCard().textContent?.match(/数学/g)).toHaveLength(1);
+    progress('math', 2, 6, 66.7);
+    for (const details of mathCard().querySelectorAll('details')) {
+      await act(async () => { details.querySelector('summary')!.click(); });
+      expect(details.open).toBe(true);
+    }
+    progress('algebra', 1, 4, 75);
+    progress('linear', 0, 1, 100);
+    progress('history', 1, 2, 50);
+    progress('all', 3, 8, 62.5);
+  });
+
+  it('keeps only round progress in study and counts mastery and a repeated card once on return', async () => {
+    await mount();
     await start('math');
     expect(text('study-session-progress-count')).toBe('0/2');
-    progress('数学', 2, 6, 66.7);
-    progress('全部牌组', 3, 8, 62.5);
-
     await rate('模糊');
     expect(text('study-session-progress-count')).toBe('0/2');
     expect(text('study-session-consolidating-badge')).toBe('待回炉1');
-    progress('数学', 3, 6, 50);
-    progress('全部牌组', 4, 8, 50);
-    await click('撤回');
-    progress('数学', 2, 6, 66.7);
-    progress('全部牌组', 3, 8, 62.5);
-
-    await rate('模糊');
-    await click('标熟');
+    await click('标熟', overlay());
     expect(text('study-session-progress-count')).toBe('1/2');
-    progress('数学', 4, 6, 33.3);
-    progress('全部牌组', 5, 8, 37.5);
     await rate('认识');
-    expect(container.textContent).toContain('完成并返回看板');
-    progress('数学', 4, 6, 33.3);
-    progress('全部牌组', 5, 8, 37.5);
+    expectSessionOnly();
+    await leave('完成并返回看板');
+    progress('algebra', 2, 4, 50);
+    progress('math', 4, 6, 33.3);
+    progress('all', 5, 8, 37.5);
   });
 
-  it('follows the current card’s deck in a mixed session, including when undo switches back', async () => {
+  it('credits a first rating before consolidation while leaving unrelated decks unchanged', async () => {
+    await mount();
     await start('all');
     expect(text('study-session-progress-count')).toBe('0/3');
-    progress('代数', 1, 4, 75);
-    progress('全部牌组', 3, 8, 62.5);
-    await rate('认识');
-    progress('历史', 1, 2, 50);
-    progress('全部牌组', 4, 8, 50);
-    await click('撤回');
-    progress('代数', 1, 4, 75);
-    progress('全部牌组', 3, 8, 62.5);
+    await rate('模糊');
+    await click('撤回', overlay());
+    expect(text('study-session-consolidating-badge')).toBeUndefined();
+    await leave('退出');
+    progress('algebra', 1, 4, 75);
+    progress('all', 3, 8, 62.5);
+
+    await start('all');
+    await rate('模糊');
+    await leave('退出');
+    progress('algebra', 2, 4, 50);
+    progress('math', 3, 6, 50);
+    progress('history', 1, 2, 50);
+    progress('all', 4, 8, 50);
   });
 
   it('counts a scheduled review on a later day once and restores progress when undoing from completion', async () => {
@@ -134,21 +164,21 @@ describe('Study deck progress', () => {
     const old = db.cards.find((c) => c.id === '代数旧卡')!;
     old.fsrs.due = new Date(2026, 11, 17, 4).toISOString();
     old.fsrs.scheduledDays = 1;
-    await start('math', db);
-    expect(container.querySelector('.study-overlay')?.textContent).toContain(old.front);
+    await mount(db);
+    await start('math');
+    expect(overlay().textContent).toContain(old.front);
     await rate('认识');
     expect(text('study-session-progress-count')).toBe('1/2');
-    progress('数学', 2, 6, 66.7);
-    progress('全部牌组', 3, 8, 62.5);
     await rate('认识');
-    expect(container.textContent).toContain('完成并返回看板');
-    progress('数学', 3, 6, 50);
-    progress('全部牌组', 4, 8, 50);
+    expect(overlay().textContent).toContain('完成并返回看板');
     for (const count of ['1/2', '0/2']) {
-      await click('撤回');
+      await click('撤回', overlay());
       expect(text('study-session-progress-count')).toBe(count);
-      progress('数学', 2, 6, 66.7);
-      progress('全部牌组', 3, 8, 62.5);
     }
+    await rate('认识');
+    await leave('退出');
+    progress('algebra', 1, 4, 75);
+    progress('math', 2, 6, 66.7);
+    progress('all', 3, 8, 62.5);
   });
 });

@@ -338,7 +338,7 @@ export function scheduleFSRS(
   };
 }
 
-const RATING_META: Record<Rating, { label: string; sublabel: string }> = {
+export const RATING_META: Record<Rating, { label: string; sublabel: string }> = {
   1: { label: '忘记', sublabel: '完全没印象' },
   2: { label: '模糊', sublabel: '想起来较吃力' },
   3: { label: '认识', sublabel: '正常回忆起' },

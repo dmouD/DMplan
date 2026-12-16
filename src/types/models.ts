@@ -173,6 +173,7 @@ export interface ReviewLogEntry {
   reviewedAt: string;
   dateKey: string; // Local YYYY-MM-DD
   isSameDayConsolidation?: boolean;
+  isPractice?: boolean; // Voluntary practice, excluded from scheduled reviews and repeats
 }
 
 export interface PlanTask {
@@ -257,7 +258,8 @@ export type StudySessionMode =
   | 'review-only' // Only due reviews
   | 'new-only'    // Only new cards
   | 'passage'     // Long-form incremental reading & passage mastery
-  | 'cram';       // Extra practice (starred / lapsed / all cards in deck)
+  | 'starred'     // Prioritize starred and difficult cards
+  | 'cram';       // Voluntary practice across all eligible cards
 
 export interface PlatformInfo {
   platform: string;

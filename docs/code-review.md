@@ -29,8 +29,9 @@ git ls-files --others --exclude-standard
 | 场景 | 从哪里开始读 | 要回答的问题 |
 | --- | --- | --- |
 | 点评分按钮 | [StudySessionModal](../src/components/StudySessionModal.tsx) 的 `handleRate` → [App](../src/App.tsx) 的 `handleRateCard` → [SSP-MMC](../src/core/sspMmc.ts) 或 [FSRS](../src/core/fsrs.ts) | 评分值与键盘数字是否混淆？谁改了到期时间 `due`？谁追加了评分日志？ |
-| 退出再进入 | [App](../src/App.tsx) 的 `handleStartSession` → [analytics](../src/core/analytics.ts) 的 `buildStudyQueue` → [sspMmc](../src/core/sspMmc.ts) 的 `getTodayReviewProgress` | 用同一批日志恢复后，次数、位置和可复习时间是否与退出前一致？队列空了还会执行什么？ |
-| 累计复习进度 | [学习页](../src/components/StudySessionModal.tsx) 的 `progressDeckId` → [StudyDeckProgress](../src/components/StudyDeckProgress.tsx) | 选父牌组后，子牌组切换是否改变统计范围？暂停卡、标熟卡、未到期卡是否仍在分母里？同卡跨天评分或回炉是否重复累计？ |
+| 退出再进入 | [App](../src/App.tsx) 的 `handleStartSession` → [analytics](../src/core/analytics.ts) 的 `buildStudySession` → [sspMmc](../src/core/sspMmc.ts) 的 `getTodayReviewProgress` | 用同一批日志恢复后，次数、位置和可复习时间是否与退出前一致？队列空了还会执行什么？ |
+| 累计复习进度 | [今日学习](../src/components/TodayHub.tsx) → [统计](../src/core/deckReviewProgress.ts) → [进度条](../src/components/StudyDeckProgress.tsx) | 父牌组是否汇总所有子牌组？暂停、标熟和未到期卡是否仍在分母里？回炉是否重复累计？ |
+| 独立加练 | [选卡](../src/core/analytics.ts) 的 `practiceIds` → [本轮回炉](../src/components/StudySessionModal.tsx) → [评分](../src/App.tsx) 的 `isPractice` | 混合队列中计划内卡是否先完成？计划外卡的 `fsrs` 对象、今日额度和正式回炉是否保持原值？ |
 | 撤回评分 | [StudySessionModal](../src/components/StudySessionModal.tsx) 的 `handleUndo` → [App](../src/App.tsx) 的 `handleUndoRating` | 是否只撤回目标日志、调度字段和插入的那次回炉？后来写的笔记、星标和标熟状态还在吗？ |
 | Markdown 与旧批注 | [importer](../src/core/importer.ts) → [markdown](../src/core/markdown.ts) → [RichContent](../src/components/RichContent.tsx) → [domHighlighter](../src/core/domHighlighter.ts) | 先对照导入原文、可见正文和批注摘录 `quote`。哪一步开始不一致？ |
 | 更新进度与提醒 | [useAppUpdater](../src/core/useAppUpdater.ts) 的 `onProgress` → [顶栏](../src/components/AppUpdater.tsx)和[弹窗](../src/components/AppUpdateDialog.tsx) | 卸载时是否退订？同一版本会重复提醒吗？旧响应能否覆盖就绪事件？切换目标版本后还能重启旧版吗？ |
@@ -60,7 +61,17 @@ pnpm run dev
 {{c1::取数::指令}}  ~~删去~~  $x^2$
 ```
 
-**累计复习进度。** 准备 100 张卡，其中 30 张已有评分。再次复习其中 5 张，仍应显示已复习 30 张、剩余 70 张（70%）。再首次复习 5 张新卡，预期剩余 65 张（65%）。撤回最后一次新卡评分时应回到剩余 66 张。重新评分后退出再进入，核对显示仍为 65 张。通过「开始本组」进入时检查父子牌组汇总，再从「开始学习与复习」进入，观察左侧随卡片所属牌组切换。
+**累计复习进度。** 准备 100 张卡，其中 30 张已有评分。打开「今日学习」，看圆环下面的全库进度，展开「我的牌组队列」中的「子牌组进度」。复习 5 张旧卡，退出后仍应显示已复习 30 张、剩余 70 张（70%）。首次复习另外 5 张再返回，应剩 65 张（65%）。试一次撤回首次评分并退出，预期剩 66 张。答题和完成页都不应出现累计进度栏。
+
+**五个入口。** 让今日额度用完，保留至少一张未到期长文和一张星标卡。逐个选择模式并点开始。
+
+| 入口 | 人工核对 |
+| --- | --- |
+| 智能规划、仅复习到期卡 | 显示「已完成今日的复习和学习」。同样检查顶栏「开始学习」和「开始本组」，避免空队列自动进入加练。 |
+| 长文精读专场、星标与难点强训 | 今日完成后仍能练习。再用有今日任务的牌组复测，先出计划内卡，随后优先练今天已复习的卡。计划外卡显示「加练」提示。 |
+| 加练 | 从全部可练卡开始，优先星标和难点。点「忘记」后本轮出现待回炉，退出后该回炉消失。重新进入智能规划仍应显示完成页。 |
+
+分别用 SSP-MMC 和 FSRS 试一次加练。检查加练「熟知」前后的正式到期时间，另用一张正式回炉卡验证加练不会抵扣剩余次数。FSRS 尚未解锁时，五个入口都不能提前出题。可对照[队列测试](../tests/studyModes.test.ts)、[学习恢复测试](../tests/reviewRecovery.test.tsx)及[进度测试](../tests/studyDeckProgress.test.tsx)。
 
 **复核根组件拆分。** 在测试库里快速切换两次主题，刷新后检查颜色与图标。打开牌组并移动一张卡，再到精读页写一条笔记，切换标签后回来核对。设置系统减少动态效果后再切换主题。订阅、下载乱序和保存失败用下一节的模拟桌面接口测试复现，无需实际下载更新或破坏磁盘权限。
 
@@ -74,6 +85,7 @@ pnpm run dev
 pnpm exec vitest run tests/core.test.ts -t "resumes"
 pnpm exec vitest run tests/markdown.test.ts tests/studyPerformance.test.ts
 pnpm exec vitest run tests/reviewRecovery.test.tsx tests/studyDeckProgress.test.tsx
+pnpm exec vitest run tests/studyModes.test.ts tests/deckReviewProgress.test.ts
 pnpm exec vitest run tests/appUpdater.test.tsx tests/updateRelaunch.test.tsx tests/themeTransition.test.tsx
 pnpm exec vitest run tests/ui.test.tsx -t "resumes pending consolidation|keeps later notes|skips mastered cards|retains fractional seconds"
 ```

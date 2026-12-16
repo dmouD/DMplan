@@ -166,7 +166,8 @@ studyplan_app/
 │   │   ├── globals.css                 # Tailwind v4 入口、@custom-variant dark、明暗主题与语义色 token
 │   │   └── app.css                     # 30 个命名 @keyframes 动效（22 个核心由 E2E 校验）、.dmplan-prose 排版、KaTeX/遮罩/热力图样式
 │   ├── core/
-│   │   ├── analytics.ts                # 牌组树（含环检测）、单遍聚合统计、5 模式队列、连续打卡、24 周热力图、预测
+│   │   ├── analytics.ts                # 牌组树（含环检测）、单遍聚合统计、学习队列、连续打卡、24 周热力图、预测
+│   │   ├── deckReviewProgress.ts       # 全库及多级牌组的累计复习张数
 │   │   ├── bookParsers.ts              # MDX / EPUB / PDF 多格式离线解析、封面提取与布纹书脊主题配色引擎
 │   │   ├── domHighlighter.ts           # 非侵入式 DOM 文本节点/内联公式 4 色荧光染色、上下文锚点定位与滚动闪烁
 │   │   ├── fsrs.ts                     # FSRS v4.5/v5 调度引擎、遗忘曲线、假期顺延与日期键工具
@@ -205,7 +206,7 @@ studyplan_app/
 │       ├── SettingsDataView.tsx        # 外观/调度/更新配置、数据目录打开、备份导出导入与清理
 │       ├── Sidebar.tsx                 # 左侧导航栏（NavTab）、滑动指示器、牌组快捷过滤与主题切换
 │       ├── StatsView.tsx               # 核心 KPI、24 周热力图、DHP/FSRS 曲线对比与 14 天负荷预测
-│       ├── StudyDeckProgress.tsx       # 当前牌组和全库的累计复习张数、剩余张数与剩余比例
+│       ├── StudyDeckProgress.tsx       # 今日学习的全库及各级牌组进度
 │       ├── StudySessionModal.tsx       # 全屏沉浸式复习与宽屏精读弹窗（共享随章笔记/划线与防剧透折叠）
 │       ├── TaskPriority.tsx            # 任务优先级元数据、排序、彩色徽章/左侧色条与分段选择器（共享组件）
 │       ├── TodayHub.tsx                # 今日学习总览、学习模式选择、完成度圆环与今日任务
@@ -216,7 +217,9 @@ studyplan_app/
 │   ├── updateRelaunch.test.tsx        # 重启等待、保存失败与退出窗口
 │   ├── core.test.ts                    # 核心领域算法与存储适配器 Vitest 单测
 │   ├── markdown.test.ts                # 题干导入、排版、挖空及缓存边界
-│   ├── reviewRecovery.test.tsx         # 强训首评、换日、FSRS 等待与跨组回炉顺序
+│   ├── reviewRecovery.test.tsx         # 正式评分与加练隔离、换日、FSRS 等待与回炉顺序
+│   ├── studyModes.test.ts              # 五个入口的选卡、排序与正式配额
+│   ├── deckReviewProgress.test.ts      # 多级汇总、历史评分与移动卡片
 │   ├── studyDeckProgress.test.tsx      # 累计复习、父子牌组、暂停卡、跨天与回炉去重
 │   ├── studyPerformance.test.ts        # 策略表、日志重放、配额与队列等价性
 │   ├── ui.test.tsx                     # 前端工作台完整交互流程 Vitest + jsdom 集成测试
@@ -368,13 +371,13 @@ DMplanDatabase (schemaVersion = 1)
  │    └── fsrs: FSRSCardState      # 统一记忆状态（state, stability, halflife, optimalRetention, difficulty, due, reps, lapses, mastered, suspended）
  ├── documents: ReadingDocument[]  # 精读文档（markdown 原文 + sections: ReadingSection[] + lastSectionId + folderId）
  ├── readerFolders?: ReaderFolder[] # 精读工作台书架文件夹（name, color, collapsed, createdAt）
- ├── reviewLogs: ReviewLogEntry[]  # 复习日志（rating 1..4、前后稳定性、dateKey、isSameDayConsolidation）
+ ├── reviewLogs: ReviewLogEntry[]  # 复习日志（rating 1..4、前后稳定性、dateKey、isSameDayConsolidation、isPractice）
  ├── tasks: PlanTask[]             # 学习任务（dueDate, priority, estimatedMinutes, linkedDeckId/linkedDocId）
  ├── focusSessions: FocusSession[] # 专注记录（pomodoro | immersive | reading）
  └── settings: AppSettings         # 外观（theme/fontScale/readerWidth）、算法（ssp-mmc | fsrs）、专注、教程与更新器配置
 ```
 
-同时定义了 `StudySessionMode`（`'smart' | 'review-only' | 'new-only' | 'passage' | 'cram'`）、`UpdatePhase` / `UpdateState` / `UpdateCheckResult` 与 `DMplanDesktopAPI` 接口。
+同时定义了 `StudySessionMode`（`'smart' | 'review-only' | 'new-only' | 'passage' | 'starred' | 'cram'`）、`UpdatePhase` / `UpdateState` / `UpdateCheckResult` 与 `DMplanDesktopAPI` 接口。
 
 ---
 
@@ -389,7 +392,7 @@ DMplanDatabase (schemaVersion = 1)
 | [`src/core/markdown.ts`](../src/core/markdown.ts) | **离线富文本与矢量图渲染管道（`renderRichMarkdown`）**：<br>1. 优先识别 ```` ```svg ```` / ```` ```xml-svg ```` 矢量图围栏与多行原生 `<svg>...</svg>`，经 `DOMPurify`（`svg` + `svgFilters` 专用配置）净化后存入 `svgVault`，再保护普通围栏代码块与行内代码；<br>2. 保护行间公式（`$$...$$` / `\[...\]`）；<br>3. 保护行内公式（`$...$` / `\(...\)`）并用 `KaTeX` 离线渲染（支持公式内部直接书写 `{{cN::答案::提示}}`）；<br>4. 基于平衡括号状态机（`replaceClozeTokens`）解析 `{{cN::answer::hint}}` 生成交互式挖空占位或揭示态；<br>5. 转换 GitHub 风格提示块（`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`）并保护 `data:image/svg+xml` 与 `dmplan-media://<id>` 图片引用；<br>6. 通过 `marked`（GFM + `breaks`）渲染并收集 H1–H3 `TocItem` 目录；<br>7. 按“挖空 → 数学 → 代码”逆序还原占位符；<br>8. 调用 `DOMPurify` 白名单净化 HTML/MathML 后还原已净化的 SVG/媒体图框并写入 LRU 渲染缓存。另导出 `extractClozeItems`。 |
 | [`src/core/mediaStorage.ts`](../src/core/mediaStorage.ts) | **双模本地媒体存储与 SVG 净化（`storeMediaBlob` / `resolveMediaUrl`）**：桌面端对接 `DMplanAPI.saveMedia/loadMedia`（落盘 `media/<sha256-128bit>.<ext>`），浏览器/预览模式自动回退至 `IndexedDB`（`jsdom` 回退内存 Map）；将 `dmplan-media://<id>` 解析为符合离线 CSP `img-src 'self' data: blob:` 的 `blob:` 或净化后的 `data:image/svg+xml` URL，并提供全量备份媒体打包与多选伴随图片自动改写。 |
 | [`src/core/importer.ts`](../src/core/importer.ts) | **结构化导入与导出**：<br>- `parseMarkdownToStudyPack`：按 `#..###` 标题拆分为 `ReadingDocument` 与 `ReadingSection[]`，自动三路抽卡——含 `{{...}}` 段落生成 `cloze` 卡、不含显式挖空且长度 `>= 45` 字符的章节生成 `passage` 精读卡（附自检要点）、`- **术语**：解释` 结构提取概念 `cloze` 卡；<br>- `parseDelimitedCards`：兼容 CSV/TSV（支持引号转义、`<br/>` 换行还原与表头跳过）；<br>- `exportDeckToMarkdown` / `exportDeckToTSV` 与备份校验 `validateImportedDatabase`。 |
-| [`src/core/analytics.ts`](../src/core/analytics.ts) | **树形统计、队列编排与看板计算**：<br>- `buildDeckTree`（含 `createsCycle` 环检测防死循环）与 `getDescendantDeckIds`；<br>- `computeDeckStats`（聚合同级与子牌组今日额度与平均保持率）；<br>- `buildStudyQueue` 支持 5 种模式（`smart` 按 3:1 交错到期复习与当日新卡、`review-only`、`new-only`、`passage`、`cram`）；<br>- `computeStreakSummary`、`computeHeatmapGrid`（24 周）、`computeReviewForecast`（14 天）、`computeMaturityBreakdown`、`buildForgettingCurveSeries`。 |
+| [`src/core/analytics.ts`](../src/core/analytics.ts) | **树形统计、队列编排与看板计算**：<br>- `buildDeckTree`（含 `createsCycle` 环检测防死循环）与 `getDescendantDeckIds`；<br>- `computeDeckStats`（聚合同级与子牌组今日额度与平均保持率）；<br>- `buildStudySession` 返回有序队列及计划外卡片的 ID 集合，`buildStudyQueue` 仅返回队列。今日学习有五个入口，另保留内部的 `new-only` 类型；<br>- `computeStreakSummary`、`computeHeatmapGrid`（24 周）、`computeReviewForecast`（14 天）、`computeMaturityBreakdown`、`buildForgettingCurveSeries`。 |
 | [`src/core/seedData.ts`](../src/core/seedData.ts) | `createEmptyDatabase()` 返回纯净空白初始库（默认首次启动状态）；`createSeedDatabase()` 生成含 4 个牌组、11 张覆盖全部 5 题型的示例卡片（含内联 SVG 马尔可夫决策过程图像遮罩卡）与 21 天复习历史的可选演示库。 |
 | [useAppUpdater.ts](../src/core/useAppUpdater.ts) | 启动检查、订阅、同版本提醒去重和更新命令。旧响应不能覆盖实时进度。 |
 | [useDatabasePersistence.ts](../src/core/useDatabasePersistence.ts) | 追踪待保存修改与正在进行的写入。更新重启等待写入成功，失败时保留待重试的数据。 |
@@ -400,11 +403,25 @@ DMplanDatabase (schemaVersion = 1)
 
 1. [学习窗口](../src/components/StudySessionModal.tsx)的 `handleRate` 根据按钮取评分值。默认 SSP-MMC 快捷键从左到右是「认识、模糊、忘记、熟知」，对应写入日志的数值依次为 3、2、1、4。[App](../src/App.tsx) 的 `handleRateCard` 更新卡片并追加 `reviewLogs`。SSP-MMC 回炉点「认识」保留原跨天计划，点「熟知」会重新计算调度。
 2. [sspMmc.ts](../src/core/sspMmc.ts) 的 `nextConsolidationsLeft` 与 `consolidationSpacing` 供实时答题和日志重放共用。点「忘记」重置为两次，隔三次作答再出现。点「模糊」保留至少一次，隔四次作答再出现。「认识」或「熟知」减一次，若仍有剩余就排到队尾。队列不足时插到末尾。
-3. 重新进入时，`getTodayReviewProgress` 按当前本地换日线过滤日志，按追加顺序重放。有效时间戳优先，无法解析时使用 `dateKey`。已答次数按当天全库日志计算。剩余次数和位置由日志推导，无需另存一份学习队列。重放时用最近几个待答位置追踪重叠的插入，已经错过的回炉位置按先后顺序恢复。
-4. [analytics.ts](../src/core/analytics.ts) 的 `buildStudyQueue` 先按牌组和模式过滤，排除暂停、已标熟的卡。普通卡按根牌组配额分组，智能模式按三张到期卡配一张新卡。恢复的回炉卡按剩余间隔插入，不额外占用复习名额。「仅新卡」不加入回炉。看板将已解锁的回炉卡按卡计入待复习数，一张卡剩两次也只计一张。
-5. [fsrs.ts](../src/core/fsrs.ts) 的 `isIntradayLearningStep` 识别不足一天的学习或重学步骤。同一学习日退出重进要等原定 `due`，原会话内仍按答题间隔插回。[studyClock.ts](../src/core/studyClock.ts) 每 30 秒及窗口重新聚焦、页面重新可见和换日时刷新时间。所有新建队列都先检查分钟级等待，包括智能学习为空时的强训回退。
-6. 学习窗口在评分时重新读取学习日，使用同一时间戳判定是否跨日、计算调度并写入日志。SSP-MMC 主动加练不占正式首评，换日后不再沿用上一学习日的回炉次数。
+3. 重新进入时，`getTodayReviewProgress` 按当前本地换日线过滤日志，按追加顺序重放。有效时间戳优先，无法解析时使用 `dateKey`。已答次数按当天全库的正式学习日志计算，跳过 `isPractice`。剩余次数和位置由日志推导，无需另存一份学习队列。重放时用最近几个待答位置追踪重叠的插入，已经错过的回炉位置按先后顺序恢复。
+4. [analytics.ts](../src/core/analytics.ts) 的 `buildStudySession` 先按牌组和模式过滤，排除暂停、已标熟的卡。普通卡按根牌组配额分组，智能模式按三张到期卡配一张新卡。恢复的回炉卡按剩余间隔插入，不额外占用复习名额。「仅新卡」不加入回炉。看板将已解锁的回炉卡按卡计入待复习数，一张卡剩两次也只计一张。
+5. [fsrs.ts](../src/core/fsrs.ts) 的 `isIntradayLearningStep` 识别不足一天的学习或重学步骤。同一学习日退出重进要等原定 `due`，原会话内仍按答题间隔插回。[studyClock.ts](../src/core/studyClock.ts) 每 30 秒及窗口重新聚焦、页面重新可见和换日时刷新时间。所有新建队列都先检查分钟级等待，包括计划外的练习。等待页提示原定解锁时间，到点重新进入即可。
+6. 学习窗口在评分时重新读取学习日，使用同一时间戳判定是否跨日、计算调度并写入日志。正式学习换日后不再沿用上一学习日的回炉次数。
 7. 撤回以相反顺序删除回炉插入和对应评分日志，只回滚该次评分修改的调度状态。笔记、批注、星标和手动标熟保留当前值。队列在定位下一题及计算间隔时跳过已标熟卡。完成页与答题页共用同一个计时起点。
+
+#### 今日学习的五个入口
+
+| 入口 | 选卡和评分 |
+| --- | --- |
+| 智能规划 `smart` | 按今日限额安排到期卡、新卡及已解锁回炉。计划清空后显示完成页。 |
+| 仅复习到期卡 `review-only` | 到期卡和已解锁回炉。还有计划新卡时提示仍可新学。 |
+| 长文精读专场 `passage` | 保留全部可练长文，按今日计划、今天正式评过的卡、其余卡排序。每组按到期时间排序。 |
+| 星标与难点强训 `starred` | 保留全部可练卡，使用与长文相同的分组顺序。组内优先星标、曾遗忘或难度至少 7 的卡，待回炉卡按间隔恢复。 |
+| 加练 `cram` | 全部可练卡，星标和难点优先。即使卡片同时在今日计划内，本次也仅记录加练。 |
+
+长文与强训使用智能规划的同一份额度来区分计划内外，先完成正式卡及其回炉。今日任务完成后，这两个入口仍可继续练习。所有模式都排除已标熟、已暂停以及尚未到解锁时间的卡片。
+
+计划外卡的 ID 写入本轮 `practiceIds`。评分日志标记 `isPractice: true`，保留练习时间、活跃日和累计进度。两种算法都跳过正式调度，今日已完成数、正式配额、记忆参数和待回炉间隔保持原值。加练时点「忘记」或「模糊」只在本轮插回。旧日志没有该字段时仍按原有规则读取。
 
 ### 5.2 加载、渲染与内存
 
@@ -427,16 +444,16 @@ DMplanDatabase (schemaVersion = 1)
 - **主题切换。** [useThemeTransition](../src/core/useThemeTransition.ts) 只在 `startViewTransition` 的快照回调里用 `flushSync` 同步主题与图标。减少动画、接口缺失或启动过渡失败时走普通更新。连续点击时丢弃旧动画的回调。
 - **后台更新。** [AppUpdaterProvider](../src/components/AppUpdater.tsx) 持有 [useAppUpdater](../src/core/useAppUpdater.ts) 的状态。进度事件只触发顶栏、[更新弹窗](../src/components/AppUpdateDialog.tsx)和已打开的设置页刷新。卸载时取消订阅。弹窗状态由 React 管理，通知去重和异步响应顺序单独记录，避免不同版本共用下载和重启操作。
 
-**两种学习进度。** 顶栏按本轮队列计算通关张数。题卡上方的累计进度按牌组中的全部卡片计算，包含未到期、超出今日限额和暂停的卡片。进度条显示已复习比例，旁边的百分比显示剩余比例。进入学习时对历史评分中的卡片 ID 去重，本轮评分、标熟和撤回直接读取实时卡片状态。移动卡片后按当前牌组统计，删除的卡片不再参与计算。
+**今日、本轮和累计进度。** 今日目标圆环按本学习日的正式作答和剩余任务计算。答题顶栏显示本轮通关和待回炉。只有「今日学习」展示累计进度，条形图表示已复习比例，旁边的数字表示剩余张数和比例。[累计统计](../src/core/deckReviewProgress.ts) 按现有卡片的评分记录与标熟状态去重，包含未到期、超出限额和暂停的卡片。按当前归属自底向上汇总到父牌组。移动卡片后更新归属，删除卡片后不再参与统计。
 
 ### 6.2 业务视图与组件矩阵（`src/components/*.tsx`）
 
 | 组件文件 | 职责边界 |
 | :--- | :--- |
 | [`Sidebar.tsx`](../src/components/Sidebar.tsx) | 定义 `NavTab`（10 视图），渲染左侧导航栏、DOM 测量滑动高亮指示器、左上角品牌关于入口、可展开多级牌组快捷树与待复习徽标、底部连续打卡入口与主题切换开关 |
-| [`TodayHub.tsx`](../src/components/TodayHub.tsx) | 今日学习中心：KPI 动态数字、学习模式选择器（`smart`/`review-only`/`passage`/`cram`）、完成度 SVG 圆环、各牌组快速开始卡片与按优先级排序着色的今日任务清单 |
+| [`TodayHub.tsx`](../src/components/TodayHub.tsx) | 今日学习中心：KPI 动态数字、学习模式选择器（`smart`/`review-only`/`passage`/`starred`/`cram`）、完成度 SVG 圆环、各牌组快速开始卡片与按优先级排序着色的今日任务清单 |
 | [`DecksView.tsx`](../src/components/DecksView.tsx) | 牌组树管理器、多维度搜索/题型/状态筛选、卡片详情预览、新建/子牌组配置对话框（每日新卡/复习上限与目标保持率）、标熟/暂停/标星切换及 `.md`/`.tsv` 导出 |
-| [StudyDeckProgress.tsx](../src/components/StudyDeckProgress.tsx) | 学习页和完成页显示当前范围及全部牌组的累计进度。选父牌组时包含全部子牌组，全库学习时随当前卡切换牌组。首次评分或标熟计一张，跨天复习和回炉不重复计数。暂停卡保留原进度。 |
+| [StudyDeckProgress.tsx](../src/components/StudyDeckProgress.tsx) | 「今日学习」圆环下展示全库累计进度，牌组卡展示父组进度，可展开查看多级子牌组。答题和完成页不显示累计进度。 |
 | [`StudySessionModal.tsx`](../src/components/StudySessionModal.tsx) | 全屏沉浸式复习弹窗：自动区分常规闪卡居中布局（`860px`）与 `passage` 双栏学术阅读+粘性 TOC 布局（`1180px`/`1340px`）；支持交互式挖空、图片遮罩点击/全显、选择题即时判分、划词抽卡、`忘记`/`模糊` 当日重现队列插入、`Ctrl+Z` 撤销、快捷键（`Space`/`1-4`）及独立计时组件。撤回记录用链表保存卡片快照、评分和队列插入位置，避免每次评分都保留整份队列 |
 | [`ReaderStudio.tsx`](../src/components/ReaderStudio.tsx) | 三栏式 README / 长文渐进精读工作台：左侧支持书架文件夹分组收纳、流畅折叠动画、文件夹/书名双向搜索及一键按学科归档；中间按需切换章节与全文；右侧实时目录（TOC）与文本划词一键生成挖空闪卡 |
 | [`CardEditorStudio.tsx`](../src/components/CardEditorStudio.tsx) | 制卡与导入工作室（滑动指示器三子页）：`create`（支持 5 种题型编辑器、SVG 矢量图模板、题干/解析配图按钮与剪贴板截图粘贴/拖拽入库、图片遮罩绘制与右侧实时预览）、`import`（Markdown/TSV 粘贴或含伴随图片的本地多文件导入预览）、`agent`（挂载 `AgentOrganizePanel`） |
@@ -481,6 +498,6 @@ DMplanDatabase (schemaVersion = 1)
 | 测试层 | 文件与覆盖范围 | 执行命令 |
 | :--- | :--- | :--- |
 | **1. TypeScript 静态类型检查** | 全量 `src/` 与 `tests/` 严格类型校验 | `pnpm run typecheck` |
-| **2. 前端 Vitest 单元与 UI 集成测试** | [`tests/core.test.ts`](../tests/core.test.ts)（FSRS、Markdown/KaTeX/Cloze、导入导出、分析、SSP-MMC、存储/IPC 与边界测试）<br>[`tests/markdown.test.ts`](../tests/markdown.test.ts)（中文排版、导入与缓存）<br>[`tests/studyPerformance.test.ts`](../tests/studyPerformance.test.ts)（策略表、日志和队列结果等价性）<br>[`tests/reviewRecovery.test.tsx`](../tests/reviewRecovery.test.tsx)（强训、换日、FSRS 等待与多卡重叠）<br>[`tests/ui.test.tsx`](../tests/ui.test.tsx)（`jsdom` 工作台、回炉、撤回与长文交互） | `pnpm test` |
+| **2. 前端 Vitest 单元与 UI 集成测试** | [`tests/core.test.ts`](../tests/core.test.ts)（FSRS、Markdown/KaTeX/Cloze、导入导出、分析、SSP-MMC、存储/IPC 与边界测试）<br>[`tests/markdown.test.ts`](../tests/markdown.test.ts)（中文排版、导入与缓存）<br>[`tests/studyPerformance.test.ts`](../tests/studyPerformance.test.ts)（策略表、日志和队列结果等价性）<br>[`tests/reviewRecovery.test.tsx`](../tests/reviewRecovery.test.tsx)（加练、换日、FSRS 等待与多卡重叠）<br>[学习模式](../tests/studyModes.test.ts)、[累计统计](../tests/deckReviewProgress.test.ts)、[今日学习界面](../tests/studyDeckProgress.test.tsx)<br>[`tests/ui.test.tsx`](../tests/ui.test.tsx)（`jsdom` 工作台、回炉、撤回与长文交互） | `pnpm test` |
 | **3. Go 后端与宿主单元测试** | [`main_test.go`](../main_test.go)（导航协议拦截）<br>[`internal/store/store_test.go`](../internal/store/store_test.go)（原子写入、`.bak` 恢复、Windows 锁回退、日快照）<br>[`internal/app/service_test.go`](../internal/app/service_test.go)（17 个 IPC 方法、本地媒体去重与相对图片自动入库、对话框、GitHub API、外链白名单）<br>[`internal/app/updater_test.go`](../internal/app/updater_test.go)（镜像前缀、HTML 拒绝、看门狗、下载/取消/重启状态机） | Windows PowerShell:<br>`$env:CGO_ENABLED="0"; go test -count=1 ./...`<br>Linux Bash:<br>`CGO_ENABLED=0 go test -count=1 ./...` |
 | **4. Node E2E 交付物与规范套件** | [`tests/e2e/run-e2e.mjs`](../tests/e2e/run-e2e.mjs) + [`self-test.mjs`](../tests/e2e/self-test.mjs) + [`lib/helpers.mjs`](../tests/e2e/lib/helpers.mjs) + `tiers/tier1..4.mjs`（校验仓库规范、二进制格式、CSP、22 个核心 keyframes、KaTeX 字体与文档链接/路径/指令一致性） | 自检夹具：`node tests/e2e/run-e2e.mjs --self-test`<br>列出用例：`node tests/e2e/run-e2e.mjs --list`<br>完整交付验证：`node tests/e2e/run-e2e.mjs --tier all` |
