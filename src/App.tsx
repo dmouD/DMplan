@@ -49,7 +49,6 @@ import {
 import { useStudyClock } from './core/studyClock';
 import {
   estimatePersonalMemoryFactor,
-  getTodayFirstReviewedCardIds,
   scheduleSspMmc,
 } from './core/sspMmc';
 import {
@@ -89,16 +88,10 @@ import { createEmptyDatabase, createSeedDatabase } from './core/seedData';
 import { usePomodoro } from './core/usePomodoro';
 import { NavTab, Sidebar } from './components/Sidebar';
 import { TodayHub } from './components/TodayHub';
-import { DecksView } from './components/DecksView';
-import { StudySessionModal } from './components/StudySessionModal';
-import { ReaderStudio } from './components/ReaderStudio';
-import { CardEditorStudio } from './components/CardEditorStudio';
 import { StatsView } from './components/StatsView';
 import { PlannerFocusView } from './components/PlannerFocusView';
 import { CheckInCalendarView } from './components/CheckInCalendarView';
-import { TutorialView } from './components/TutorialView';
 import { AboutStarfieldView } from './components/AboutStarfieldView';
-import { RichContent } from './components/RichContent';
 import { SettingsDataView } from './components/SettingsDataView';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -114,6 +107,14 @@ import {
 import { Progress } from '@/components/ui/progress';
 import { Separator } from '@/components/ui/separator';
 import { TooltipProvider } from '@/components/ui/tooltip';
+
+// The dashboard can start without the book reader, editor or Markdown/KaTeX engine.
+const DecksView = React.lazy(() => import('./components/DecksView').then(m => ({ default: m.DecksView })));
+const ReaderStudio = React.lazy(() => import('./components/ReaderStudio').then(m => ({ default: m.ReaderStudio })));
+const CardEditorStudio = React.lazy(() => import('./components/CardEditorStudio').then(m => ({ default: m.CardEditorStudio })));
+const StudySessionModal = React.lazy(() => import('./components/StudySessionModal').then(m => ({ default: m.StudySessionModal })));
+const TutorialView = React.lazy(() => import('./components/TutorialView').then(m => ({ default: m.TutorialView })));
+const RichContent = React.lazy(() => import('./components/RichContent').then(m => ({ default: m.RichContent })));
 
 function downloadTextFallback(filename: string, content: string) {
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
@@ -679,11 +680,12 @@ export const App: React.FC = () => {
   const handleStartSession = useCallback(
     (deckId: string | null, mode: StudySessionMode) => {
       if (!db) return;
-      let queue = buildStudyQueue(db, deckId, mode, new Date());
+      const now = new Date();
+      let queue = buildStudyQueue(db, deckId, mode, now);
       let effectiveMode = mode;
       if (queue.length === 0 && mode === 'smart') {
         // Offer active practice if today's scheduled queue is already done
-        queue = buildStudyQueue(db, deckId, 'cram', new Date());
+        queue = buildStudyQueue(db, deckId, 'cram', now);
         effectiveMode = 'cram';
       }
       const deckName = deckId
@@ -703,9 +705,9 @@ export const App: React.FC = () => {
       card: StudyCard,
       rating: Rating,
       durationMs: number,
-      isSameDayRepeat = false
+      isSameDayRepeat: boolean,
+      now: Date
     ) => {
-      const now = new Date();
       const deck = db?.decks.find((d) => d.id === card.deckId);
       const retention = deck?.desiredRetention ?? 0.9;
       const rolloverHour = db?.settings.dayRolloverHour;
@@ -789,7 +791,17 @@ export const App: React.FC = () => {
         ? {
             ...prev,
             cards: prev.cards.map((c) =>
-              c.id === cardSnapshot.id ? cardSnapshot : c
+              c.id === cardSnapshot.id
+                ? {
+                    ...c,
+                    // Only undo scheduling. Notes, stars and manual status changes can be newer.
+                    fsrs: {
+                      ...cardSnapshot.fsrs,
+                      mastered: c.fsrs.mastered,
+                      suspended: c.fsrs.suspended,
+                    },
+                  }
+                : c
             ),
             reviewLogs: prev.reviewLogs.filter((l) => l.id !== logId),
           }
@@ -1315,6 +1327,7 @@ export const App: React.FC = () => {
           ref={scrollBodyRef}
         >
           <div key={activeTab} className="page-transition">
+          <React.Suspense fallback={<span role="status">正在加载…</span>}>
           {activeTab === 'today' && (
             <TodayHub
               db={db}
@@ -2316,6 +2329,7 @@ export const App: React.FC = () => {
               }}
             />
           )}
+          </React.Suspense>
           </div>
         </main>
       </div>
@@ -2330,6 +2344,7 @@ export const App: React.FC = () => {
 
       {/* Immersive Full-Screen Study & README Reader Overlay ("开始后...") */}
       {activeSession && (
+        <React.Suspense fallback={<div role="status" className="fixed inset-0 z-50 grid place-items-center bg-background">正在加载卡片…</div>}>
         <StudySessionModal
           db={db}
           initialQueue={activeSession.queue}
@@ -2607,6 +2622,7 @@ export const App: React.FC = () => {
           }}
           onClose={() => setActiveSession(null)}
         />
+        </React.Suspense>
       )}
 
       {toast && (
@@ -2698,11 +2714,13 @@ export const App: React.FC = () => {
                     }
                   }}
                 >
-                  <RichContent
-                    markdown={updateDialogInfo.releaseNotes}
-                    revealAllCloze={true}
-                    className="dmplan-release-notes"
-                  />
+                  <React.Suspense fallback={null}>
+                    <RichContent
+                      markdown={updateDialogInfo.releaseNotes}
+                      revealAllCloze={true}
+                      className="dmplan-release-notes"
+                    />
+                  </React.Suspense>
                 </div>
               )}
 

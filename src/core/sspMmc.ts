@@ -123,16 +123,19 @@ let cachedSspTable: SspPolicyTable | null = null;
 
 function halflifeToGridIndex(h: number, hGrid: number[]): number {
   if (h >= TARGET_LONG_TERM_HALFLIFE) return H_GRID_SIZE;
-  let bestIdx = 0;
-  let bestDist = Infinity;
-  for (let i = 0; i < hGrid.length; i++) {
-    const dist = Math.abs(Math.log(hGrid[i]) - Math.log(Math.max(MIN_HALFLIFE, h)));
-    if (dist < bestDist) {
-      bestDist = dist;
-      bestIdx = i;
-    }
+  // The grid is increasing. Compare the two neighbours in log space, taking
+  // the lower index on a tie just as the original linear search did.
+  let lo = 0;
+  let hi = hGrid.length - 1;
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (hGrid[mid] < h) lo = mid;
+    else hi = mid;
   }
-  return bestIdx;
+  const target = Math.log(Math.max(MIN_HALFLIFE, h));
+  return Math.abs(Math.log(hGrid[hi]) - target) < Math.abs(Math.log(hGrid[lo]) - target)
+    ? hi
+    : lo;
 }
 
 export function getSspMmcPolicyTable(): SspPolicyTable {
@@ -153,36 +156,41 @@ export function getSspMmcPolicyTable(): SspPolicyTable {
     new Array<number>(H_GRID_SIZE).fill(0.86)
   );
 
+  // Each candidate's successor states are fixed across all Bellman sweeps.
+  // Compute them once, in the same difficulty / halflife / retention order.
+  const transitionCount = D_LEVELS * H_GRID_SIZE * CANDIDATE_RETENTIONS.length;
+  const nextRecall = new Uint16Array(transitionCount);
+  const nextForget = new Uint16Array(transitionCount);
+  let transition = 0;
   for (let dIdx = 0; dIdx < D_LEVELS; dIdx++) {
     for (let hIdx = 0; hIdx < H_GRID_SIZE; hIdx++) {
       J[dIdx][hIdx] = (H_GRID_SIZE - hIdx) * 6;
+      const h = hGrid[hIdx];
+      for (const r of CANDIDATE_RETENTIONS) {
+        const hRec = calcNextRecallHalflife(h, dIdx + 1, r);
+        const hFgt = calcNextForgetHalflife(h, dIdx + 1, r);
+        nextRecall[transition] = Math.max(hIdx + 1, halflifeToGridIndex(hRec, hGrid));
+        nextForget[transition] = Math.min(hIdx, halflifeToGridIndex(hFgt, hGrid));
+        transition++;
+      }
     }
   }
 
   for (let iter = 0; iter < 55; iter++) {
     let maxDelta = 0;
+    transition = 0;
     for (let dIdx = 0; dIdx < D_LEVELS; dIdx++) {
-      const dLevel = dIdx + 1;
+      const recallCosts = J[Math.max(0, dIdx - 1)];
+      const forgetCosts = J[Math.min(D_LEVELS - 1, dIdx + 2)];
       for (let hIdx = 0; hIdx < H_GRID_SIZE; hIdx++) {
-        const h = hGrid[hIdx];
         let bestCost = Infinity;
         let bestR = 0.86;
 
         for (const r of CANDIDATE_RETENTIONS) {
-          const hRec = calcNextRecallHalflife(h, dLevel, r, 1.0);
-          const nextRecIdx =
-            hRec >= TARGET_LONG_TERM_HALFLIFE
-              ? H_GRID_SIZE
-              : Math.max(hIdx + 1, halflifeToGridIndex(hRec, hGrid));
-          const dRecIdx = Math.max(0, dIdx - 1);
-
-          const hFgt = calcNextForgetHalflife(h, dLevel, r);
-          const nextFgtIdx = Math.min(hIdx, halflifeToGridIndex(hFgt, hGrid));
-          const dFgtIdx = Math.min(D_LEVELS - 1, dIdx + 2);
-
           const qValue =
-            r * (DHP_THETA.recallCost + J[dRecIdx][nextRecIdx]) +
-            (1 - r) * (DHP_THETA.forgetCost + J[dFgtIdx][nextFgtIdx]);
+            r * (DHP_THETA.recallCost + recallCosts[nextRecall[transition]]) +
+            (1 - r) * (DHP_THETA.forgetCost + forgetCosts[nextForget[transition]]);
+          transition++;
 
           if (qValue < bestCost) {
             bestCost = qValue;
@@ -234,11 +242,16 @@ export function lookupSspOptimalSchedule(
 }
 
 export function estimatePersonalMemoryFactor(reviewLogs: ReviewLogEntry[]): number {
-  const crossDayLogs = reviewLogs.filter((l) => l.stateBefore !== 'new');
-  if (crossDayLogs.length < 8) return 1.0;
-  const recent = crossDayLogs.slice(-120);
-  const cleanRecalls = recent.filter((l) => l.rating >= 3).length;
-  const empiricalRate = cleanRecalls / recent.length;
+  let count = 0;
+  let cleanRecalls = 0;
+  for (let i = reviewLogs.length - 1; i >= 0 && count < 120; i--) {
+    const log = reviewLogs[i];
+    if (log.stateBefore === 'new') continue;
+    count++;
+    if (log.rating >= 3) cleanRecalls++;
+  }
+  if (count < 8) return 1.0;
+  const empiricalRate = cleanRecalls / count;
   const factor = 1 + (empiricalRate - 0.85) * 1.1;
   return Number(Math.min(1.28, Math.max(0.82, factor)).toFixed(3));
 }
@@ -256,7 +269,7 @@ export function balanceIntervalAcrossDays(
 
   for (const c of allCards) {
     if (c.fsrs.mastered || c.fsrs.suspended || c.fsrs.state === 'new') continue;
-    const diff = Math.round((new Date(c.fsrs.due).getTime() - todayStart) / 86_400_000);
+    const diff = Math.round((Date.parse(c.fsrs.due) - todayStart) / 86_400_000);
     if (counts.has(diff)) {
       counts.set(diff, (counts.get(diff) || 0) + 1);
     }
@@ -669,26 +682,75 @@ export function buildDhpCurves(maxDays = 30) {
   });
 }
 
-export function getTodayFirstReviewedCardIds(
+/** Shared by live ratings and replay of the persisted log after leaving a session. */
+export function nextConsolidationsLeft(remaining: number, rating: Rating): number {
+  if (rating === 1) return 2;
+  if (rating === 2) return Math.max(1, remaining);
+  return Math.max(0, remaining - 1);
+}
+
+/** A successful first repeat of a forgotten card sends its final repeat to the end. */
+export function consolidationSpacing(rating: Rating): number {
+  return rating === 1 ? 3 : rating === 2 ? 4 : Infinity;
+}
+
+const UTC_LOG_TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
+
+export function getTodayReviewProgress(
   reviewLogs: ReviewLogEntry[],
   now: Date = new Date(),
   rolloverHour?: number
-): Set<string> {
+) {
   const startMs = getStudyDayStart(now, rolloverHour).getTime();
   const endMs = getNextStudyDayStart(now, 1, rolloverHour).getTime();
   const todayKey = toStudyDateKey(now, rolloverHour);
-  const ids = new Set<string>();
-  for (const l of reviewLogs) {
-    if (l.reviewedAt) {
-      const t = Date.parse(l.reviewedAt);
-      if (Number.isFinite(t)) {
-        if (t >= startMs && t < endMs) ids.add(l.cardId);
-        continue;
+  // Persisted UTC timestamps sort chronologically. Parse near-boundary values
+  // (including dates JS may normalize, e.g. Feb 31 at 24:00) and legacy formats.
+  const olderThan = new Date(startMs - 4 * 86_400_000).toISOString();
+  const firstReviews: ReviewLogEntry[] = [];
+  const consolidationsLeft = new Map<string, number>();
+  const consolidationPositions = new Map<string, number>();
+  // Track only the next few finite slots. A later insertion can push an earlier
+  // repeat back (e.g. 模糊 then 忘记). Only a slot actually passed over, such as
+  // while answering in another deck, belongs in the overdue prefix.
+  const upcoming: (string | undefined)[] = [];
+  const overdue = new Set<string>();
+  let answered = 0;
+  // Logs are appended in rating order. Undo removes the corresponding log.
+  for (const log of reviewLogs) {
+    if (
+      log.dateKey !== todayKey &&
+      log.reviewedAt < olderThan &&
+      UTC_LOG_TIMESTAMP.test(log.reviewedAt)
+    ) continue;
+    const t = Date.parse(log.reviewedAt);
+    if (Number.isFinite(t) ? t < startMs || t >= endMs : log.dateKey !== todayKey) continue;
+    answered += 1;
+    if (upcoming.length) {
+      const expected = upcoming.shift();
+      if (expected && expected !== log.cardId) overdue.add(expected);
+      // A short queue may show a repeat before its nominal gap runs out.
+      const early = upcoming.indexOf(log.cardId);
+      if (early !== -1) upcoming[early] = undefined;
+    }
+    overdue.delete(log.cardId);
+    if (!log.isSameDayConsolidation) firstReviews.push(log);
+    // Keep zeroes so a completed card is still recognized as reviewed today.
+    const remaining = nextConsolidationsLeft(consolidationsLeft.get(log.cardId) ?? 0, log.rating);
+    consolidationsLeft.set(log.cardId, remaining);
+    // Reinsert in last-rating order so overlapping repeats use the same splice order as live study.
+    consolidationPositions.delete(log.cardId);
+    if (remaining > 0) {
+      const gap = consolidationSpacing(log.rating);
+      consolidationPositions.set(log.cardId, answered + gap);
+      if (Number.isFinite(gap)) {
+        if (upcoming.length < gap) upcoming.length = gap;
+        upcoming.splice(gap, 0, log.cardId);
       }
     }
-    if (l.dateKey === todayKey) {
-      ids.add(l.cardId);
-    }
   }
-  return ids;
+  for (const [id, position] of consolidationPositions) {
+    consolidationPositions.set(id, Math.max(0, position - answered));
+  }
+  return { firstReviews, consolidationsLeft, consolidationPositions, overdue };
 }

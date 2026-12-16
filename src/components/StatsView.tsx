@@ -79,8 +79,8 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
   );
   const forecast = useMemo(
     () =>
-      computeReviewForecast(db.cards, 14, liveNow, db.settings.dayRolloverHour),
-    [db.cards, liveNow, db.settings.dayRolloverHour]
+      computeReviewForecast(db.cards, 14, liveNow, db.settings.dayRolloverHour, db.reviewLogs),
+    [db.cards, liveNow, db.settings.dayRolloverHour, db.reviewLogs]
   );
   const persistence = useMemo(
     () => computePersistenceBreakdown(db.cards),

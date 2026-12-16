@@ -10,11 +10,11 @@ import {
   computeRetrievability,
   getNextStudyDayStart,
   getStudyDayStart,
-  isCardDue,
+  isIntradayLearningStep,
   normalizeRolloverHour,
   toLocalDateKey,
-  toStudyDateKey,
 } from './fsrs';
+import { getTodayReviewProgress } from './sspMmc';
 
 export interface DeckNode extends Deck {
   children: DeckNode[];
@@ -25,6 +25,7 @@ export interface DeckDailyStats {
   deckId: string;
   totalCards: number;
   dueCount: number;
+  consolidationCount: number; // Included in dueCount, exempt from the daily limit
   newAvailableCount: number;
   learningCount: number;
   masteredCount: number;
@@ -37,6 +38,7 @@ export interface DeckDailyStats {
 export interface AllDeckStatsSnapshot {
   deckTree: DeckNode[];
   globalStats: DeckDailyStats;
+  readyConsolidationIds: Set<string>;
   statsByDeckId: Map<string, DeckDailyStats>;
   activeTotalByDeckId: Map<string, number>;
   directTotalByDeckId: Map<string, number>;
@@ -144,6 +146,7 @@ export function computeDeckStats(
     deckId: deckId || 'none',
     totalCards: 0,
     dueCount: 0,
+    consolidationCount: 0,
     newAvailableCount: 0,
     learningCount: 0,
     masteredCount: 0,
@@ -159,6 +162,7 @@ interface RawDeckAcc {
   activeTotal: number;
   unseenCount: number;
   dueRawCount: number;
+  consolidationCount: number;
   learningCount: number;
   masteredCount: number;
   passageCount: number;
@@ -174,6 +178,7 @@ function createRawDeckAcc(): RawDeckAcc {
     activeTotal: 0,
     unseenCount: 0,
     dueRawCount: 0,
+    consolidationCount: 0,
     learningCount: 0,
     masteredCount: 0,
     passageCount: 0,
@@ -188,6 +193,7 @@ function mergeRawDeckAcc(target: RawDeckAcc, child: RawDeckAcc): void {
   target.activeTotal += child.activeTotal;
   target.unseenCount += child.unseenCount;
   target.dueRawCount += child.dueRawCount;
+  target.consolidationCount += child.consolidationCount;
   target.learningCount += child.learningCount;
   target.masteredCount += child.masteredCount;
   target.passageCount += child.passageCount;
@@ -239,7 +245,8 @@ function finalizeDeckStatsFromAcc(
   return {
     deckId,
     totalCards: acc.activeTotal,
-    dueCount: Math.min(acc.dueRawCount, remainingReviewQuota),
+    dueCount: Math.min(acc.dueRawCount, remainingReviewQuota) + acc.consolidationCount,
+    consolidationCount: acc.consolidationCount,
     newAvailableCount: Math.min(acc.unseenCount, remainingNewQuota),
     learningCount: acc.learningCount,
     masteredCount: acc.masteredCount,
@@ -250,6 +257,17 @@ function finalizeDeckStatsFromAcc(
   };
 }
 
+function isWaitingForLearningStep(card: StudyCard, now: Date): boolean {
+  return isIntradayLearningStep(card.fsrs) && Date.parse(card.fsrs.due) > now.getTime();
+}
+
+/** For active non-new cards, return the due timestamp only when the step is ready. */
+function scheduledDueTime(card: StudyCard, nowMs: number, nextDayMs: number): number | null {
+  const due = Date.parse(card.fsrs.due);
+  const ready = isIntradayLearningStep(card.fsrs) ? due <= nowMs : due < nextDayMs;
+  return ready ? due : null;
+}
+
 /**
  * Single-pass O(D + N + L) bottom-up aggregation for all decks and global summary.
  * Eliminates O(D^2 + D * N) redundant scans when thousands of cards and deep deck trees exist.
@@ -258,14 +276,14 @@ export function computeAllDeckStatsMap(
   db: Pick<DMplanDatabase, 'decks' | 'cards' | 'reviewLogs'> & {
     settings?: Partial<DMplanDatabase['settings']>;
   },
-  now: Date = new Date()
+  now: Date = new Date(),
+  progress = getTodayReviewProgress(db.reviewLogs, now, db.settings?.dayRolloverHour)
 ): AllDeckStatsSnapshot {
   const deckTree = buildDeckTree(db.decks);
   const rolloverHour = normalizeRolloverHour(db.settings?.dayRolloverHour);
   const nowMs = now.getTime();
-  const studyDayStartMs = getStudyDayStart(now, rolloverHour).getTime();
   const nextStudyDayStartMs = getNextStudyDayStart(now, 1, rolloverHour).getTime();
-  const todayKey = toStudyDateKey(now, rolloverHour);
+  const readyConsolidationIds = new Set<string>();
 
   const directAccByDeck = new Map<string, RawDeckAcc>();
   for (const d of db.decks) {
@@ -280,21 +298,20 @@ export function computeAllDeckStatsMap(
 
     acc.activeTotal += 1;
     const isMastered = Boolean(c.fsrs.mastered);
-    if (c.fsrs.state === 'new') {
-      if (!isMastered) acc.unseenCount += 1;
-    } else {
-      if (!isMastered) {
-        const dueMs = Date.parse(c.fsrs.due);
-        const isIntradayStep =
-          (c.fsrs.state === 'learning' || c.fsrs.state === 'relearning') &&
-          (!c.fsrs.scheduledDays || c.fsrs.scheduledDays < 1);
-        const dueNow =
-          Number.isFinite(dueMs) &&
-          (isIntradayStep ? dueMs <= nowMs : dueMs < nextStudyDayStartMs);
-        if (dueNow) {
-          acc.dueRawCount += 1;
+    if (!isMastered) {
+      // A pending repeat is actionable once, outside the quota charged on first rating.
+      if (progress.consolidationPositions.has(c.id)) {
+        if (!isWaitingForLearningStep(c, now)) {
+          readyConsolidationIds.add(c.id);
+          acc.consolidationCount += 1;
         }
+      } else if (c.fsrs.state === 'new') {
+        acc.unseenCount += 1;
+      } else if (scheduledDueTime(c, nowMs, nextStudyDayStartMs) !== null) {
+        acc.dueRawCount += 1;
       }
+    }
+    if (c.fsrs.state !== 'new') {
       if (
         !isMastered &&
         (c.fsrs.state === 'learning' || c.fsrs.state === 'relearning')
@@ -318,23 +335,7 @@ export function computeAllDeckStatsMap(
     }
   }
 
-  for (const l of db.reviewLogs) {
-    // Exempt same-day short-term consolidation repeats from consuming extra daily quotas
-    if (l.isSameDayConsolidation) continue;
-
-    let inTodayWindow = false;
-    if (l.reviewedAt) {
-      const t = Date.parse(l.reviewedAt);
-      if (Number.isFinite(t)) {
-        inTodayWindow = t >= studyDayStartMs && t < nextStudyDayStartMs;
-      } else {
-        inTodayWindow = l.dateKey === todayKey;
-      }
-    } else {
-      inTodayWindow = l.dateKey === todayKey;
-    }
-    if (!inTodayWindow) continue;
-
+  for (const l of progress.firstReviews) {
     const acc = directAccByDeck.get(l.deckId);
     if (!acc) continue;
     if (l.stateBefore === 'new') {
@@ -408,6 +409,7 @@ export function computeAllDeckStatsMap(
     deckId: 'all',
     totalCards: globalAcc.activeTotal,
     dueCount: globalDueCapped,
+    consolidationCount: globalAcc.consolidationCount,
     newAvailableCount: globalNewCapped,
     learningCount: globalAcc.learningCount,
     masteredCount: globalAcc.masteredCount,
@@ -420,6 +422,7 @@ export function computeAllDeckStatsMap(
   return {
     deckTree,
     globalStats,
+    readyConsolidationIds,
     statsByDeckId,
     activeTotalByDeckId,
     directTotalByDeckId,
@@ -430,6 +433,7 @@ export function computeAllDeckStatsMap(
  * Build an ordered study session queue:
  * 1. Urgent learning / relearning cards due now
  * 2. Interleaved due review cards + new cards (within daily quota)
+ * 3. Restore unfinished repeats at the remaining spacing from today's ratings
  */
 export function buildStudyQueue(
   db: DMplanDatabase,
@@ -439,94 +443,119 @@ export function buildStudyQueue(
 ): StudyCard[] {
   const rolloverHour = normalizeRolloverHour(db.settings?.dayRolloverHour);
   const scopeIds = getDescendantDeckIds(db.decks, deckId);
-  const eligible = db.cards.filter(
-    (c) => scopeIds.has(c.deckId) && !c.fsrs.suspended && !c.fsrs.mastered
-  );
+  const progress = getTodayReviewProgress(db.reviewLogs, now, rolloverHour);
+  const pending = new Map<string, StudyCard>();
+  const regular: StudyCard[] = [];
+
+  // A minute-based learning step can cross rollover and outlive its rating log's study day.
+  // Check the timestamp before any queue (including smart mode's cram fallback) can admit it.
+  for (const c of db.cards) {
+    if (!scopeIds.has(c.deckId) || c.fsrs.suspended || c.fsrs.mastered) continue;
+    if (mode === 'passage' && c.cardType !== 'passage') continue;
+    if (isWaitingForLearningStep(c, now)) continue;
+    if (progress.consolidationPositions.has(c.id)) {
+      pending.set(c.id, c);
+    } else {
+      regular.push(c);
+    }
+  }
+  const resumeConsolidations = (queue: StudyCard[]) => {
+    // Several cards can exhaust their gap while studying a different deck. Repeated
+    // splices at zero would reverse their order and shift the whole queue each time.
+    const ready: StudyCard[] = [];
+    for (const id of progress.overdue) {
+      const card = pending.get(id);
+      if (card) ready.push(card);
+    }
+    for (const [id, position] of progress.consolidationPositions) {
+      const card = pending.get(id);
+      if (card && !progress.overdue.has(id)) queue.splice(Math.max(0, position - ready.length), 0, card);
+    }
+    return ready.length ? ready.concat(queue) : queue;
+  };
 
   if (mode === 'passage') {
-    const passages = eligible.filter((c) => c.cardType === 'passage');
-    return passages.sort(
+    regular.sort(
       (a, b) => new Date(a.fsrs.due).getTime() - new Date(b.fsrs.due).getTime()
     );
+    return resumeConsolidations(regular);
   }
 
   if (mode === 'cram') {
     // Prioritize starred, relearning, high difficulty, then due order
-    return [...eligible].sort((a, b) => {
+    regular.sort((a, b) => {
       if (Boolean(b.starred) !== Boolean(a.starred)) return b.starred ? 1 : -1;
       if (b.fsrs.lapses !== a.fsrs.lapses) return b.fsrs.lapses - a.fsrs.lapses;
       return (b.fsrs.difficulty || 5) - (a.fsrs.difficulty || 5);
     });
+    return resumeConsolidations(regular);
   }
 
-  const sortDueUrgency = (a: StudyCard, b: StudyCard) => {
-    const aUrgent = a.fsrs.state === 'relearning' || a.fsrs.state === 'learning' ? 0 : 1;
-    const bUrgent = b.fsrs.state === 'relearning' || b.fsrs.state === 'learning' ? 0 : 1;
-    if (aUrgent !== bUrgent) return aUrgent - bUrgent;
-    return new Date(a.fsrs.due).getTime() - new Date(b.fsrs.due).getTime();
+  const snap = computeAllDeckStatsMap(db, now, progress);
+  const nowMs = now.getTime();
+  const nextDayMs = getNextStudyDayStart(now, 1, rolloverHour).getTime();
+  type DueItem = { card: StudyCard; due: number; priority: number };
+  type Bucket = { dueLimit: number; newLimit: number; due: DueItem[]; fresh: StudyCard[] };
+  const buckets: Bucket[] = [];
+  const bucketByDeck = new Map<string, Bucket>();
+  const makeBucket = (stats: DeckDailyStats): Bucket => {
+    const bucket: Bucket = {
+      dueLimit: mode === 'new-only' ? 0 : stats.dueCount - stats.consolidationCount,
+      newLimit: mode === 'review-only' ? 0 : stats.newAvailableCount,
+      due: [],
+      fresh: [],
+    };
+    buckets.push(bucket);
+    return bucket;
   };
 
-  let dueCards: StudyCard[];
-  let newCards: StudyCard[];
-
+  // Register each descendant once, then distribute cards in database order.
+  // Root order resolves ties and determines the round-robin order of new cards.
   if (deckId === null) {
-    // Enforce each root deck's own daily quota independently so global sessions match TodayHub per-deck counts 1-to-1
-    const snap = computeAllDeckStatsMap(db, now);
-    const collectSubtreeIds = (node: DeckNode, out: Set<string>) => {
-      out.add(node.id);
-      for (const ch of node.children) collectSubtreeIds(ch, out);
+    const register = (node: DeckNode, bucket: Bucket) => {
+      bucketByDeck.set(node.id, bucket);
+      for (const child of node.children) register(child, bucket);
     };
-    const rootDuePool: StudyCard[] = [];
-    const rootNewBuckets: StudyCard[][] = [];
     for (const root of snap.deckTree) {
-      const rootSt = snap.statsByDeckId.get(root.id);
-      if (!rootSt || (rootSt.dueCount === 0 && rootSt.newAvailableCount === 0)) {
-        continue;
-      }
-      const subIds = new Set<string>();
-      collectSubtreeIds(root, subIds);
-      const rootEligible = eligible.filter((c) => subIds.has(c.deckId));
-      if (rootSt.dueCount > 0) {
-        const rDue = rootEligible
-          .filter((c) => isCardDue(c.fsrs, now, rolloverHour))
-          .sort(sortDueUrgency)
-          .slice(0, rootSt.dueCount);
-        rootDuePool.push(...rDue);
-      }
-      if (rootSt.newAvailableCount > 0) {
-        const rNew = rootEligible
-          .filter((c) => c.fsrs.state === 'new')
-          .slice(0, rootSt.newAvailableCount);
-        if (rNew.length > 0) rootNewBuckets.push(rNew);
-      }
-    }
-    dueCards = rootDuePool.sort(sortDueUrgency);
-    // Round-robin new cards across active subjects so learners study a balanced mix
-    newCards = [];
-    let cursor = 0;
-    let addedAny = true;
-    while (addedAny) {
-      addedAny = false;
-      for (const bucket of rootNewBuckets) {
-        if (cursor < bucket.length) {
-          newCards.push(bucket[cursor]);
-          addedAny = true;
-        }
-      }
-      cursor += 1;
+      const stats = snap.statsByDeckId.get(root.id);
+      if (stats) register(root, makeBucket(stats));
     }
   } else {
-    const stats = computeDeckStats(db, deckId, now);
-    dueCards = eligible
-      .filter((c) => isCardDue(c.fsrs, now, rolloverHour))
-      .sort(sortDueUrgency)
-      .slice(0, stats.dueCount);
-    newCards = eligible
-      .filter((c) => c.fsrs.state === 'new')
-      .slice(0, stats.newAvailableCount);
+    const stats = snap.statsByDeckId.get(deckId);
+    if (!stats) return [];
+    const bucket = makeBucket(stats);
+    for (const id of scopeIds) bucketByDeck.set(id, bucket);
   }
 
-  if (mode === 'review-only') return dueCards;
+  for (const card of regular) {
+    const bucket = bucketByDeck.get(card.deckId);
+    if (!bucket) continue;
+    if (card.fsrs.state === 'new') {
+      if (bucket.fresh.length + 1 <= bucket.newLimit) bucket.fresh.push(card);
+    } else if (bucket.dueLimit > 0) {
+      const due = scheduledDueTime(card, nowMs, nextDayMs);
+      if (due === null) continue;
+      const priority = card.fsrs.state === 'learning' || card.fsrs.state === 'relearning' ? 0 : 1;
+      bucket.due.push({ card, due, priority });
+    }
+  }
+
+  const byUrgency = (a: DueItem, b: DueItem) => a.priority - b.priority || a.due - b.due;
+  const duePool = buckets.flatMap((bucket) => bucket.due.sort(byUrgency).slice(0, bucket.dueLimit));
+  if (buckets.length > 1) duePool.sort(byUrgency);
+  const dueCards = duePool.map((item) => item.card);
+  if (mode === 'review-only') return resumeConsolidations(dueCards);
+
+  const newCards: StudyCard[] = [];
+  const active = buckets.filter((bucket) => bucket.fresh.length > 0);
+  for (let cursor = 0; active.length; cursor++) {
+    let remaining = 0;
+    for (const bucket of active) {
+      newCards.push(bucket.fresh[cursor]);
+      if (cursor + 1 < bucket.fresh.length) active[remaining++] = bucket;
+    }
+    active.length = remaining;
+  }
   if (mode === 'new-only') return newCards;
 
   // 'smart': Interleave 3 due reviews per 1 new card (balanced rhythm)
@@ -541,7 +570,7 @@ export function buildStudyQueue(
       interleaved.push(newCards[ni++]);
     }
   }
-  return interleaved;
+  return resumeConsolidations(interleaved);
 }
 
 export interface StreakSummary {
@@ -558,12 +587,24 @@ export function computeStreakSummary(
   now: Date = new Date(),
   rolloverHour?: number
 ): StreakSummary {
-  const activeDates = new Set<string>();
-  for (const log of reviewLogs) activeDates.add(log.dateKey);
-  for (const fs of focusSessions) activeDates.add(fs.dateKey);
-
   const studyDayStart = getStudyDayStart(now, rolloverHour);
   const todayKey = toLocalDateKey(studyDayStart);
+  const activeDates = new Set<string>();
+  let todayCards = 0;
+  let reviewMs = 0;
+  let focusMinutes = 0;
+  for (const log of reviewLogs) {
+    activeDates.add(log.dateKey);
+    if (log.dateKey === todayKey) {
+      todayCards++;
+      reviewMs += log.durationMs;
+    }
+  }
+  for (const fs of focusSessions) {
+    activeDates.add(fs.dateKey);
+    if (fs.dateKey === todayKey) focusMinutes += fs.minutes;
+  }
+
   const yesterday = new Date(
     studyDayStart.getFullYear(),
     studyDayStart.getMonth(),
@@ -601,21 +642,12 @@ export function computeStreakSummary(
     prevMs = ms;
   }
 
-  const todayLogs = reviewLogs.filter((l) => l.dateKey === todayKey);
-  const reviewMinutes = todayLogs.reduce((acc, l) => acc + l.durationMs, 0) / 60_000;
-  const focusMinutes = focusSessions
-    .filter((f) => f.dateKey === todayKey)
-    .reduce((acc, f) => acc + f.minutes, 0);
-
   return {
     currentStreak,
     longestStreak: Math.max(longestStreak, currentStreak),
     totalActiveDays: activeDates.size,
-    todayCards: todayLogs.length,
-    todayMinutes: Math.max(
-      todayLogs.length > 0 ? 1 : 0,
-      Math.round(reviewMinutes + focusMinutes)
-    ),
+    todayCards,
+    todayMinutes: Math.max(todayCards > 0 ? 1 : 0, Math.round(reviewMs / 60_000 + focusMinutes)),
   };
 }
 
@@ -680,11 +712,10 @@ export function computeReviewForecast(
   cards: StudyCard[],
   days = 14,
   now: Date = new Date(),
-  rolloverHour?: number
+  rolloverHour?: number,
+  reviewLogs: ReviewLogEntry[] = []
 ): ForecastBar[] {
-  const active = cards.filter(
-    (c) => !c.fsrs.suspended && !c.fsrs.mastered && c.fsrs.state !== 'new'
-  );
+  const { consolidationPositions } = getTodayReviewProgress(reviewLogs, now, rolloverHour);
   const todayStartDate = getStudyDayStart(now, rolloverHour);
   const todayUtcDay = Date.UTC(
     todayStartDate.getFullYear(),
@@ -694,11 +725,16 @@ export function computeReviewForecast(
   const nextStudyDayStart = getNextStudyDayStart(now, 1, rolloverHour).getTime();
 
   const buckets = new Array<number>(days).fill(0);
-  for (const c of active) {
+  for (const c of cards) {
+    if (c.fsrs.suspended || c.fsrs.mastered) continue;
+    // A same-day repeat and a future scheduled review can both be outstanding.
+    const pending = consolidationPositions.has(c.id);
+    if (pending && !isWaitingForLearningStep(c, now)) buckets[0] += 1;
+    if (c.fsrs.state === 'new') continue;
     const dueTime = Date.parse(c.fsrs.due);
     if (!Number.isFinite(dueTime)) continue;
     if (dueTime < nextStudyDayStart) {
-      buckets[0] += 1;
+      if (!pending && !isWaitingForLearningStep(c, now)) buckets[0] += 1;
     } else {
       const dueStudyStart = getStudyDayStart(new Date(dueTime), rolloverHour);
       const dueUtcDay = Date.UTC(

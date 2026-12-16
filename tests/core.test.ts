@@ -2073,6 +2073,138 @@ deck: 操作系统 / 第2章 进程与线程
     expect(forecastAtMorning[0].dueCount).toBe(1);
   });
 
+  it('resumes the original spacing after intervening answers, undo and partial consolidation', () => {
+    const now = new Date(2026, 11, 15, 10);
+    const db = createSeedDatabase(now);
+    const deckId = db.decks[0].id;
+    const log = (cardId: string, rating: ReviewLogEntry['rating']): ReviewLogEntry => ({
+      ...db.reviewLogs[0],
+      id: cardId + rating,
+      cardId,
+      deckId,
+      rating,
+      reviewedAt: now.toISOString(),
+      dateKey: toStudyDateKey(now),
+    });
+    const queue = () => buildStudyQueue(db, null, 'smart', now).map((card) => card.id);
+    const due = getNextStudyDayStart(now).toISOString();
+    db.cards = ['forgot', 'vague', 'a', 'b', 'c', 'd', 'e'].map((id) => ({
+      ...db.cards[0], id, deckId,
+      fsrs: ['forgot', 'vague'].includes(id)
+        ? { ...createInitialFSRSState(now), state: 'learning', scheduledDays: 1, due }
+        : createInitialFSRSState(now),
+    }));
+    db.reviewLogs = [log('forgot', 1), log('vague', 2)];
+    expect(queue()).toEqual(['a', 'b', 'forgot', 'c', 'vague', 'd', 'e']);
+    db.reviewLogs.push(log('x', 3), log('y', 3));
+    expect(queue()).toEqual(['forgot', 'a', 'vague', 'b', 'c', 'd', 'e']);
+
+    const firstPass = { ...log('forgot', 3), isSameDayConsolidation: true };
+    db.reviewLogs.push(firstPass);
+    expect(queue()).toEqual(['a', 'vague', 'b', 'c', 'd', 'e', 'forgot']);
+    db.reviewLogs.pop();
+    expect(queue()).toEqual(['forgot', 'a', 'vague', 'b', 'c', 'd', 'e']);
+    db.reviewLogs.push(firstPass, { ...log('forgot', 2), isSameDayConsolidation: true });
+    expect(queue()).toEqual(['vague', 'a', 'b', 'c', 'forgot', 'd', 'e']);
+  });
+
+  it('resumes unfinished consolidations across deck scopes without consuming another review slot', () => {
+    const now = new Date(2026, 11, 15, 23, 30);
+    const db = createSeedDatabase(now);
+    const [root, child, other] = db.decks;
+    root.dailyReviewLimit = child.dailyReviewLimit = 2;
+    db.settings.dayRolloverHour = 5;
+    const future = getNextStudyDayStart(now, 3, 5).toISOString();
+    const makeCard = (id: string): StudyCard => ({
+      ...db.cards[0],
+      id,
+      deckId: child.id,
+      fsrs: {
+        ...createInitialFSRSState(now),
+        state: 'relearning',
+        scheduledDays: 3,
+        due: future,
+        lastReview: now.toISOString(),
+      },
+    });
+    const pending = makeCard('pending');
+    const paused = makeCard('paused');
+    paused.fsrs.suspended = true;
+    const mastered = makeCard('mastered');
+    mastered.fsrs.mastered = true;
+    const due = makeCard('due');
+    due.fsrs.due = now.toISOString();
+    const excess = { ...due, id: 'over-quota' };
+    db.cards = [due, excess, pending, paused, mastered];
+    const log = (card: StudyCard, rating: ReviewLogEntry['rating'], repeat = false): ReviewLogEntry => ({
+      ...db.reviewLogs[0],
+      id: card.id + rating,
+      cardId: card.id,
+      deckId: card.deckId,
+      rating,
+      stateBefore: 'review',
+      stateAfter: card.fsrs.state,
+      reviewedAt: now.toISOString(),
+      dateKey: toStudyDateKey(now, 5),
+      isSameDayConsolidation: repeat,
+    });
+    db.reviewLogs = [log(pending, 1), log(pending, 3, true), log(paused, 2, true), log(mastered, 2, true)];
+
+    const beforeRollover = new Date(2026, 11, 16, 4, 59);
+    for (const scope of [null, root.id, child.id]) {
+      const stats = computeDeckStats(db, scope, beforeRollover);
+      expect(stats.studiedTodayReview).toBe(1);
+      expect(stats.dueCount).toBe(2);
+      for (const mode of ['smart', 'review-only'] as const) {
+        const queue = buildStudyQueue(db, scope, mode, beforeRollover);
+        expect(queue.map((c) => c.id).sort()).toEqual(['due', 'pending']);
+      }
+    }
+    expect(buildStudyQueue(db, other.id, 'smart', beforeRollover)).toEqual([]);
+    expect(buildStudyQueue(db, null, 'new-only', beforeRollover)).toEqual([]);
+    expect(buildStudyQueue(db, null, 'smart', getNextStudyDayStart(now, 1, 5))).toEqual([due, excess]);
+    const forecast = computeReviewForecast([pending, paused, mastered], 4, beforeRollover, 5, db.reviewLogs);
+    expect(forecast.map((day) => day.dueCount)).toEqual([1, 0, 0, 1]);
+
+    root.dailyReviewLimit = 1;
+    expect(buildStudyQueue(db, null, 'smart', now)).toEqual([pending]);
+    db.reviewLogs.push(log(pending, 4, true));
+    expect(buildStudyQueue(db, null, 'smart', now)).toEqual([]);
+  });
+
+  it('resumes FSRS consolidation exactly at the learning step, even with no review quota left', () => {
+    const now = new Date(2026, 11, 15, 9);
+    const db = createSeedDatabase(now);
+    db.settings.schedulerAlgorithm = 'fsrs';
+    const deck = db.decks[0];
+    deck.dailyReviewLimit = 0;
+    const fsrs = scheduleFSRS(createInitialFSRSState(now), 2, 0.9, now).next;
+    const card = { ...db.cards[0], deckId: deck.id, fsrs };
+    db.cards = [card];
+    db.reviewLogs = [{
+      ...db.reviewLogs[0],
+      cardId: card.id,
+      deckId: deck.id,
+      rating: 2,
+      stateBefore: 'new',
+      stateAfter: fsrs.state,
+      reviewedAt: now.toISOString(),
+      dateKey: toStudyDateKey(now),
+    }];
+    const ready = new Date(fsrs.due);
+    const waiting = new Date(ready.getTime() - 1);
+    const forecast = (at: Date) => computeReviewForecast(db.cards, 1, at, 4, db.reviewLogs)[0];
+    expect(forecast(waiting).dueCount).toBe(0);
+    expect(forecast(ready).dueCount).toBe(1);
+    expect(buildStudyQueue(db, deck.id, 'smart', waiting)).toEqual([]);
+    expect(computeDeckStats(db, null, waiting).dueCount).toBe(0);
+    expect(buildStudyQueue(db, deck.id, 'review-only', ready)).toEqual([card]);
+    expect(computeDeckStats(db, null, ready).dueCount).toBe(1);
+    deck.dailyReviewLimit = 10;
+    expect(buildStudyQueue(db, null, 'smart', ready)).toEqual([card]);
+    expect(computeDeckStats(db, null, ready).dueCount).toBe(1);
+  });
+
   it('exempts same-day consolidation repeats and deduplicates per-card reviews against dailyReviewLimit', () => {
     const now = new Date(2026, 11, 14, 10, 0, 0, 0);
     const yesterdayRollover = getStudyDayStart(

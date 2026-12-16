@@ -532,7 +532,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     activeDoc?.lastSectionId || activeDoc?.sections[0]?.id || ''
   );
   const [viewWholeDoc, setViewWholeDoc] = useState(false);
-  const [wholeDocWarm, setWholeDocWarm] = useState(false);
+  const [warmDocId, setWarmDocId] = useState<string | null>(null);
 
   // Right drawer tab, Split-View notebook mode, and interactive highlight/note state
   const [rightTab, setRightTab] = useState<'note' | 'highlights' | 'toc'>('note');
@@ -597,30 +597,10 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [bookshelfDrawerOpen, rightPanelWidth, setRightPanelWidth]);
 
-  // Reset warm state ONLY when switching documents, then pre-warm full-document HTML in idle time
-  // so toggling between 分章节专注精读 <-> 全文通览模式 keeps the DOM warm (<1ms, zero remount)!
-  useEffect(() => {
-    if (!activeDoc) return;
-    if (viewWholeDoc) {
-      setWholeDocWarm(true);
-      return;
-    }
-    setWholeDocWarm(false);
-    type IdleWin = Window & {
-      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
-      cancelIdleCallback?: (id: number) => void;
-    };
-    const w = window as IdleWin;
-    if (typeof w.requestIdleCallback === 'function') {
-      const idleId = w.requestIdleCallback(() => setWholeDocWarm(true), {
-        timeout: 300,
-      });
-      return () => w.cancelIdleCallback?.(idleId);
-    }
-    const timer = window.setTimeout(() => setWholeDocWarm(true), 120);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeDoc?.id]);
+  const activeDocFormat = activeDoc ? inferBookFormat(activeDoc) : 'md';
+  const isPdfWithMedia = activeDocFormat === 'pdf' && Boolean(activeDoc?.sourceMediaUri);
+  const pdfViewMode = isPdfWithMedia ? activeDoc?.preferredPdfMode ?? 'canvas' : 'reflow';
+  const showMarkdown = pdfViewMode === 'reflow' && !(effectiveEnable3D && shelfHallOpen);
 
   const activeSection =
     activeDoc?.sections.find((s) => s.id === selectedSectionId) ||
@@ -628,20 +608,23 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     null;
 
   const sectionMarkdown = useMemo(() => {
-    if (!activeDoc) return '';
+    if (!activeDoc || !showMarkdown) return '';
     if (!activeSection) return activeDoc.markdown;
     return `## ${activeSection.heading}\n\n${activeSection.content}`;
-  }, [activeDoc, activeSection]);
+  }, [activeDoc?.markdown, activeSection?.heading, activeSection?.content, showMarkdown]);
 
   const sectionRendered = useMemo(
     () => renderRichMarkdown(sectionMarkdown, { revealAllCloze: true }),
     [sectionMarkdown]
   );
 
-  const wholeDocRendered = useMemo(() => {
-    if (!activeDoc || (!wholeDocWarm && !viewWholeDoc)) return null;
-    return renderRichMarkdown(activeDoc.markdown, { revealAllCloze: true });
-  }, [activeDoc, wholeDocWarm, viewWholeDoc]);
+  // Parse the whole book only on demand. Keep small opened articles mounted for quick toggles.
+  const fullText = showMarkdown && (viewWholeDoc || warmDocId === activeDoc?.id)
+    ? activeDoc?.markdown : undefined;
+  const wholeDocRendered = useMemo(
+    () => fullText === undefined ? null : renderRichMarkdown(fullText, { revealAllCloze: true }),
+    [fullText]
+  );
 
   const activeToc = viewWholeDoc
     ? wholeDocRendered?.toc ?? sectionRendered.toc
@@ -1144,12 +1127,24 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     setLocalDocFolderMap(nextMap);
   };
 
-  const getEffectiveSectionHighlights = (sec: ReadingSection): PassageHighlight[] => {
-    if (!onUpdateHighlight && sec.id in localHighlightsBySec) {
+  const useLocalHighlights = !onUpdateHighlight;
+  const getEffectiveSectionHighlights = React.useCallback((sec: ReadingSection): PassageHighlight[] => {
+    if (useLocalHighlights && sec.id in localHighlightsBySec) {
       return localHighlightsBySec[sec.id];
     }
     return sec.highlights || [];
-  };
+  }, [useLocalHighlights, localHighlightsBySec]);
+
+  const allDocHighlightsWithSec = useMemo(() => {
+    if (!activeDoc || (!wholeDocRendered && !viewWholeDoc)) return [];
+    return activeDoc.sections.flatMap((sec) =>
+      getEffectiveSectionHighlights(sec).map((hl) => ({
+        ...hl,
+        sectionId: hl.sectionId || sec.id,
+        sectionHeading: sec.heading,
+      }))
+    );
+  }, [activeDoc?.sections, getEffectiveSectionHighlights, wholeDocRendered, viewWholeDoc]);
 
   const getEffectiveSectionNote = (sec: ReadingSection): string => {
     if (!onUpdateSectionNote && sec.id in localSectionNotes) {
@@ -1306,14 +1301,6 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   const sectionHighlights = activeSection
     ? getEffectiveSectionHighlights(activeSection)
     : [];
-
-  const allDocHighlightsWithSec = activeDoc.sections.flatMap((sec) =>
-    getEffectiveSectionHighlights(sec).map((hl) => ({
-      ...hl,
-      sectionId: hl.sectionId || sec.id,
-      sectionHeading: sec.heading,
-    }))
-  );
 
   const visibleAnnotationList = (
     viewWholeDoc
@@ -1707,13 +1694,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     visibleRootVolumeEntries.length === 0 &&
     visibleUnfiledDocs.length === 0;
 
-  const activeDocFormat = inferBookFormat(activeDoc);
   const activeDocFmtMeta = BOOK_FORMAT_META[activeDocFormat];
-  const isPdfWithMedia =
-    activeDocFormat === 'pdf' && Boolean(activeDoc.sourceMediaUri);
-  const pdfViewMode: 'canvas' | 'reflow' = isPdfWithMedia
-    ? activeDoc.preferredPdfMode || 'canvas'
-    : 'reflow';
 
   return (
     <div
@@ -1836,7 +1817,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
             variant="outline"
             data-testid="reader-toggle-whole-doc-btn"
             onClick={() => {
-              setWholeDocWarm(true);
+              setWarmDocId(activeDoc.markdown.length <= 64 * 1024 ? activeDoc.id : null);
               setViewWholeDoc((v) => !v);
             }}
           >

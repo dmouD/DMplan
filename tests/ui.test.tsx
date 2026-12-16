@@ -2977,6 +2977,32 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(container.querySelector('[data-testid="reader-whole-doc-pane"]')).toBe(wholePane);
   });
 
+  it('only mounts a large whole book on demand and releases it on return to section view', async () => {
+    vi.useFakeTimers();
+    const db = createSeedDatabase();
+    db.documents[0].markdown = '全文结尾'.repeat(20_000);
+    await act(async () => {
+      root.render(
+        <ReaderStudio
+          db={db}
+          onToggleSectionDone={() => {}}
+          onAddHighlightCard={() => {}}
+          onDeleteDocument={() => {}}
+          onOpenMarkdownImporter={() => {}}
+          onStartPassageSession={() => {}}
+        />
+      );
+    });
+    const pane = () => container.querySelector('[data-testid="reader-whole-doc-pane"]');
+    const toggle = container.querySelector<HTMLButtonElement>('[data-testid="reader-toggle-whole-doc-btn"]')!;
+    await act(async () => { vi.advanceTimersByTime(1000); });
+    expect(pane()).toBeNull();
+    await act(async () => { toggle.click(); });
+    expect(pane()?.textContent).toContain('全文结尾');
+    await act(async () => { toggle.click(); });
+    expect(pane()).toBeNull();
+  });
+
   it('renders ```svg diagrams, inline <svg>, data:image/svg+xml, and dmplan-media:// assets safely with editor insert & lightbox zoom', async () => {
     // 1. Phase 1: ```svg fenced block + inline <svg> + data:image/svg+xml + XSS sanitization
     const svgDataUrl = `data:image/svg+xml;utf8,${encodeURIComponent(
@@ -5045,6 +5071,19 @@ describe('DMplan End-to-End UI Integration', () => {
     await clickRevealAndRate('认识');
     expect(container.textContent).toContain('今日抗遗忘规划与短时回炉巩固全部完成');
 
+    // Undo graduation, then undo back through the original insertion, without stale repeats.
+    for (const [progress, pending] of [['2 / 3', 1], ['1 / 3', 1], ['1 / 3', 0]] as const) {
+      await act(async () => {
+        container.querySelector<HTMLButtonElement>('[data-testid="study-session-undo-btn"]')!.click();
+      });
+      expect(getProgressText()).toBe(progress);
+      const badge = container.querySelector('[data-testid="study-session-consolidating-badge"]');
+      expect(badge?.textContent ?? '').toBe(pending ? '待回炉 1' : '');
+    }
+    await clickRevealAndRate('认识');
+    await clickRevealAndRate('认识');
+    expect(container.textContent).toContain('今日抗遗忘规划与短时回炉巩固全部完成');
+
     // 4. Exit session and verify ReaderStudio right note drawer inherits the widened 680px width & supports vertical height resizing!
     const finishBtn = Array.from(container.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('完成并返回看板')
@@ -5074,6 +5113,185 @@ describe('DMplan End-to-End UI Integration', () => {
     });
     expect(readerRightDrawer.style.getPropertyValue('--reader-right-h')).toBe('820px');
     expect(window.localStorage.getItem('dmplan_reader_note_height_v1')).toBe('820');
+  });
+
+  describe('Study session rating undo', () => {
+    async function startSession(fronts: string[], cardType: StudyCard['cardType'] = 'basic') {
+      vi.useFakeTimers();
+      const now = new Date(2026, 11, 16, 10);
+      vi.setSystemTime(now);
+      const db = createEmptyDatabase();
+      db.decks.push(createSeedDatabase(now).decks[0]);
+      db.cards = fronts.map((front, i) => ({
+        id: `undo-${i}`, deckId: db.decks[0].id, cardType, front, back: '答案', tags: [],
+        createdAt: now.toISOString(), updatedAt: now.toISOString(),
+        fsrs: createInitialFSRSState(now),
+      }));
+      const key = 'dmplan_database_v1';
+      localStorage.setItem(key, JSON.stringify(db));
+      const click = async (text: string) => {
+        const button = Array.from(container.querySelectorAll('button')).find(
+          (b) => b.textContent?.includes(text) || b.title === text
+        );
+        expect(button, text).toBeTruthy();
+        await act(async () => { button!.click(); });
+      };
+      const rate = async (rating: '认识' | '忘记') => {
+        await click('显示答案与解析');
+        await click(rating);
+      };
+      const advance = async (ms: number) => act(async () => { vi.advanceTimersByTime(ms); });
+      const saved = async (): Promise<typeof db> => {
+        await advance(250);
+        return JSON.parse(localStorage.getItem(key)!);
+      };
+      await act(async () => { root.render(<App />); });
+      await click('开始学习与复习');
+      return { click, rate, advance, saved, db };
+    }
+
+    it('keeps later notes, highlights and stars after undo and reload', async () => {
+      const { click, rate, saved, db } = await startSession(['独立长文测试'], 'passage');
+      await rate('忘记');
+      await click('星标重点');
+      const prose = container.querySelector('.study-overlay .dmplan-prose p')!;
+      window.getSelection()!.selectAllChildren(prose);
+      await act(async () => {
+        prose.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      });
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>('[data-testid="hl-color-btn-amber"]')!.click();
+      });
+      const note = container.querySelector('[data-testid="session-passage-note-textarea"]')!;
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(note, '新笔记');
+        note.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await click('撤回');
+      expect(container.querySelector('[data-testid="study-session-consolidating-badge"]')).toBeNull();
+      const restored = await saved();
+      expect(restored.reviewLogs).toEqual([]);
+      expect(restored.cards[0]).toMatchObject({
+        starred: true, passageNote: '新笔记', highlights: [{ color: 'amber' }],
+        fsrs: db.cards[0].fsrs,
+      });
+      await act(async () => { root.render(<App key="reload" />); });
+      await click('开始学习与复习');
+      await click('显示答案与解析');
+      expect(container.querySelector('[data-testid="session-note-revealed-body"]')?.textContent).toContain('新笔记');
+      expect(container.querySelector('mark[data-hl-color="amber"]')).toBeTruthy();
+      expect(container.querySelector('[title="星标重点"] .fill-amber-500')).toBeTruthy();
+    });
+
+    it('skips mastered cards after undo, including when undo reaches their original rating', async () => {
+      const { click, rate, saved } = await startSession(['A', 'B', 'C', 'D', 'E', 'F']);
+      const front = () => container.querySelector('.study-overlay .dmplan-prose')?.textContent?.trim();
+      const progress = () => container.querySelector('[data-testid="study-session-progress-count"]')?.textContent;
+      await rate('认识');
+      await click('标熟'); // B
+      await click('撤回');
+      expect(front()).toBe('A');
+      expect(progress()).toBe('1 / 6');
+      await rate('忘记');
+      for (const expected of ['C', 'D', 'E']) {
+        expect(front()).toBe(expected);
+        await rate('认识');
+      }
+      expect(front()).toBe('A');
+      await click('标熟'); // A's repeat
+      expect(front()).toBe('F');
+      expect(progress()).toBe('5 / 6');
+      for (let i = 0; i < 4; i++) await click('撤回');
+      expect(front()).toBe('C');
+      expect(progress()).toBe('2 / 6');
+      expect(container.querySelector('[data-testid="study-session-consolidating-badge"]')).toBeNull();
+      const restored = await saved();
+      expect(restored.reviewLogs).toEqual([]);
+      expect(restored.cards.filter((c) => c.fsrs.mastered).map((c) => c.front)).toEqual(['A', 'B']);
+    });
+
+    it('retains fractional seconds through completion, undo and recording focus', async () => {
+      const { click, rate, advance, saved } = await startSession(['计时题']);
+      await advance(59_800);
+      await rate('认识');
+      await advance(400);
+      expect(container.querySelector('.study-overlay')?.textContent).toContain('01:00');
+      await click('撤回');
+      await rate('认识');
+      await advance(800);
+      expect(container.querySelector('.study-overlay')?.textContent).toContain('01:01');
+      await click('完成并返回看板');
+      expect((await saved()).focusSessions.map((s) => s.minutes)).toEqual([1]);
+    });
+  });
+
+  it.each([
+    ['ssp-mmc', '忘记', 2],
+    ['ssp-mmc', '模糊', 1],
+    ['fsrs', '忘记', 2],
+  ] as const)('resumes pending consolidation after exit (%s, %s)', async (algorithm, rating, rounds) => {
+    vi.useFakeTimers();
+    const now = new Date(2026, 11, 14, 10);
+    vi.setSystemTime(now);
+    const db = createEmptyDatabase();
+    db.settings.schedulerAlgorithm = algorithm;
+    db.decks.push(createSeedDatabase(now).decks[0]);
+    db.cards.push({
+      id: 'resume', deckId: db.decks[0].id, cardType: 'basic',
+      front: '回炉测试题', back: '答案', tags: [],
+      createdAt: now.toISOString(), updatedAt: now.toISOString(),
+      fsrs: createInitialFSRSState(now),
+    });
+    const storageKey = 'dmplan_database_v1';
+    localStorage.setItem(storageKey, JSON.stringify(db));
+    const saved = (): typeof db => JSON.parse(localStorage.getItem(storageKey)!);
+    const click = async (text: string, selector = 'button') => {
+      const button = Array.from(container.querySelectorAll<HTMLButtonElement>(selector))
+        .find((b) => b.textContent?.includes(text));
+      expect(button, text).toBeTruthy();
+      await act(async () => { button!.click(); });
+    };
+    const rate = async (label: string) => {
+      await click('显示答案与解析');
+      await click(label, '.rating-btn');
+    };
+    const exit = async () => {
+      await act(async () => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+        vi.advanceTimersByTime(250);
+      });
+      expect(container.querySelector('.study-overlay')).toBeNull();
+    };
+
+    await act(async () => { root.render(<App />); });
+    await click('开始学习与复习');
+    await rate(rating);
+    await exit();
+    const firstDue = saved().cards[0].fsrs.due;
+    if (algorithm === 'fsrs') {
+      // The smart-mode fallback to practice must not bypass the 5-minute step.
+      await click('开始学习与复习');
+      expect(container.textContent).not.toContain('回炉测试题');
+      await exit();
+      vi.setSystemTime(new Date(firstDue));
+    }
+
+    for (let left = rounds; left > 0; left--) {
+      await click('开始学习与复习');
+      expect(container.textContent).toContain('待回炉 1');
+      expect(container.textContent).toContain(`还需答出 ${left} 次`);
+      await rate('认识');
+      if (left === 1) expect(container.textContent).toContain('短时回炉巩固全部完成');
+      await exit();
+      if (left > 1) {
+        await act(async () => { root.render(<App key="restart" />); });
+        await click('仅复习到期卡');
+      }
+    }
+    if (algorithm === 'ssp-mmc') expect(saved().cards[0].fsrs.due).toBe(firstDue);
+    await click('仅复习到期卡');
+    await click('开始学习与复习');
+    expect(container.textContent).toContain('当前队列已全部清空');
   });
 
   it('persists dayRolloverHour in Settings and live-refreshes TodayHub & Sidebar due counts on window wake-up across rollover', async () => {
