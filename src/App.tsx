@@ -1,20 +1,11 @@
-import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { flushSync } from 'react-dom';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertCircle,
   BookOpen,
-  Download,
-  ExternalLink,
   Pause,
   Play,
   Plus,
-  RefreshCw,
-  RotateCcw,
-  ShieldCheck,
-  Sparkles,
   Timer,
   Upload,
-  X,
 } from 'lucide-react';
 import {
   AppSettings,
@@ -29,9 +20,6 @@ import {
   ReviewLogEntry,
   StudyCard,
   StudySessionMode,
-  UpdateCheckResult,
-  UpdateConfigOptions,
-  UpdateState,
 } from './types/models';
 import {
   createInitialFSRSState,
@@ -57,44 +45,22 @@ import {
 } from './core/importer';
 import { exportAllMediaBundle, importMediaBundle } from './core/mediaStorage';
 import {
-  cancelAppUpdateDownload,
-  checkAppUpdate,
-  configureAppUpdater,
-  DEFAULT_APP_VERSION,
-  downloadAndInstallAppUpdate,
   fetchPlatformInfo,
-  formatUpdateBytes,
-  formatUpdateRouteLabel,
-  getAppUpdateState,
   getDesktopAPI,
-  GITHUB_RELEASES_URL,
   loadDMplanDatabaseWithStatus,
-  openExternalLink,
-  relaunchAppToApplyUpdate,
-  saveDMplanDatabase,
-  subscribeAppUpdateState,
 } from './core/storage';
 import { createEmptyDatabase, createSeedDatabase } from './core/seedData';
+import { useDatabasePersistence } from './core/useDatabasePersistence';
 import { usePomodoro } from './core/usePomodoro';
+import { useThemeTransition } from './core/useThemeTransition';
 import { NavTab, Sidebar } from './components/Sidebar';
 import { TodayHub } from './components/TodayHub';
 import { StatsView } from './components/StatsView';
 import { PlannerFocusView } from './components/PlannerFocusView';
 import { CheckInCalendarView } from './components/CheckInCalendarView';
 import { AboutStarfieldView } from './components/AboutStarfieldView';
-import { SettingsDataView } from './components/SettingsDataView';
-import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
+import { AppUpdateIndicator, AppUpdaterProvider, SettingsWithUpdater } from './components/AppUpdater';
 import { Button } from '@/components/ui/button';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog';
-import { Progress } from '@/components/ui/progress';
 import { Separator } from '@/components/ui/separator';
 import { TooltipProvider } from '@/components/ui/tooltip';
 
@@ -104,7 +70,6 @@ const ReaderWorkspace = React.lazy(() => import('./components/ReaderWorkspace').
 const CardEditorStudio = React.lazy(() => import('./components/CardEditorStudio').then(m => ({ default: m.CardEditorStudio })));
 const StudySessionModal = React.lazy(() => import('./components/StudySessionModal').then(m => ({ default: m.StudySessionModal })));
 const TutorialView = React.lazy(() => import('./components/TutorialView').then(m => ({ default: m.TutorialView })));
-const RichContent = React.lazy(() => import('./components/RichContent').then(m => ({ default: m.RichContent })));
 
 function downloadTextFallback(filename: string, content: string) {
   const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
@@ -153,23 +118,8 @@ export const App: React.FC = () => {
   } | null>(null);
 
   const [toast, setToast] = useState<{ id: number; message: string } | null>(null);
-  const [theme, setTheme] = useState<'light' | 'dark'>('light');
-  const [updateDialogInfo, setUpdateDialogInfo] = useState<UpdateCheckResult | null>(null);
-  const [liveUpdateState, setLiveUpdateState] = useState<UpdateState | null>(null);
-  const [relaunchingUpdate, setRelaunchingUpdate] = useState<boolean>(false);
   const scrollBodyRef = useRef<HTMLElement | null>(null);
-  const themeSwitchCleanupRef = useRef<number | null>(null);
-  const autoCheckedUpdateRef = useRef<boolean>(false);
-  const lastUpdateResultRef = useRef<UpdateCheckResult | null>(null);
-  const updateDialogOpenRef = useRef<boolean>(false);
-  const notifiedReadyVersionRef = useRef<string>('');
-  const dbRef = useRef<DMplanDatabase | null>(null);
-  const skipAutoSaveDbRef = useRef<DMplanDatabase | null>(null);
-  const pendingSaveTimerRef = useRef<number | null>(null);
-  const hasPendingSaveRef = useRef(false);
   const toastTimerRef = useRef<number | null>(null);
-
-  updateDialogOpenRef.current = Boolean(updateDialogInfo);
 
   useEffect(() => {
     return () => {
@@ -251,56 +201,10 @@ export const App: React.FC = () => {
     [pomodoroLocked, showToast]
   );
 
-  const flushPendingSave = useCallback(async (): Promise<void> => {
-    if (!hasPendingSaveRef.current || !dbRef.current) return;
-    if (pendingSaveTimerRef.current !== null) {
-      window.clearTimeout(pendingSaveTimerRef.current);
-      pendingSaveTimerRef.current = null;
-    }
-    hasPendingSaveRef.current = false;
-    try {
-      await saveDMplanDatabase(dbRef.current);
-    } catch (err) {
-      console.error('[DMplan] Auto-save error:', err);
-      showToast('自动保存失败，请检查磁盘权限或空间');
-    }
-  }, [showToast]);
-
-  // Subscribe to real-time Go auto-updater progress & lifecycle events
-  useEffect(() => {
-    const unsubscribe = subscribeAppUpdateState((nextState) => {
-      setLiveUpdateState(nextState);
-      if (nextState.targetVersion) {
-        setUpdateDialogInfo((cur) =>
-          cur
-            ? {
-                ...cur,
-                canAutoUpdate: nextState.canAutoUpdate,
-                autoUpdateDisabledNote:
-                  nextState.disabledReason || cur.autoUpdateDisabledNote,
-                installedReady: nextState.installedReady,
-                route: nextState.route || cur.route,
-              }
-            : cur
-        );
-      }
-      if (
-        (nextState.installedReady || nextState.phase === 'ready') &&
-        nextState.targetVersion &&
-        notifiedReadyVersionRef.current !== nextState.targetVersion
-      ) {
-        notifiedReadyVersionRef.current = nextState.targetVersion;
-        if (!updateDialogOpenRef.current) {
-          showToast(
-            `DMplan v${nextState.targetVersion} 已在后台下载就绪，点击右上角重启或下次启动直接生效`
-          );
-        }
-      }
-    });
-    return () => {
-      unsubscribe();
-    };
-  }, [showToast]);
+  const { dbRef, skipAutoSaveDbRef, hasPendingSaveRef, flushPendingSave } =
+    useDatabasePersistence(db, showToast);
+  const { theme, setTheme, applyThemeSmoothly, toggleTheme } =
+    useThemeTransition({ db, setDb, dbRef, hasPendingSaveRef });
 
   // Reset scroll position on every view switch so the entrance animation starts at top
   useEffect(() => {
@@ -312,321 +216,28 @@ export const App: React.FC = () => {
   useEffect(() => {
     let mounted = true;
     Promise.all([loadDMplanDatabaseWithStatus(), fetchPlatformInfo()]).then(
-      async ([{ db: loadedDb, warning }, pInfo]) => {
+      ([{ db: loadedDb, warning }, pInfo]) => {
         if (!mounted) return;
         skipAutoSaveDbRef.current = loadedDb;
         setTheme(loadedDb.settings.theme);
-        document.documentElement.setAttribute('data-theme', loadedDb.settings.theme);
         setDb(loadedDb);
         setPlatformInfo(pInfo);
         if (warning) {
           showToast(warning);
-        }
-
-        // Sync saved mirror fallback & custom accelerator prefix to Go updater before checking
-        try {
-          await configureAppUpdater({
-            mirrorFallbackEnabled: loadedDb.settings.updateMirrorFallback !== false,
-            customMirrorPrefix: loadedDb.settings.updateMirrorPrefix || '',
-          });
-        } catch {
-          // Ignore invalid stored custom prefix on startup; user can edit it in Settings
-        }
-
-        getAppUpdateState()
-          .then((st) => {
-            if (mounted && st) setLiveUpdateState(st);
-          })
-          .catch(() => {});
-
-        if (!autoCheckedUpdateRef.current && loadedDb.settings.autoCheckUpdates !== false) {
-          autoCheckedUpdateRef.current = true;
-          checkAppUpdate(pInfo.appVersion || DEFAULT_APP_VERSION)
-            .then(async (res) => {
-              if (!mounted) return;
-              lastUpdateResultRef.current = res;
-              if (
-                res.hasUpdate &&
-                res.latestVersion &&
-                res.latestVersion !== loadedDb.settings.skippedUpdateVersion
-              ) {
-                const wantsSilent =
-                  loadedDb.settings.autoDownloadUpdates !== false &&
-                  Boolean(res.canAutoUpdate);
-                if (wantsSilent) {
-                  if (res.installedReady) {
-                    setLiveUpdateState((prev) => ({
-                      phase: 'ready',
-                      currentVersion: res.currentVersion,
-                      targetVersion: res.latestVersion,
-                      releaseName: res.releaseName,
-                      releaseNotes: res.releaseNotes,
-                      releaseUrl: res.releaseUrl,
-                      canAutoUpdate: true,
-                      downloadedBytes: prev?.downloadedBytes || 0,
-                      totalBytes: prev?.totalBytes || 0,
-                      percent: 100,
-                      route: res.route || prev?.route,
-                      silent: true,
-                      installedReady: true,
-                    }));
-                    return;
-                  }
-                  try {
-                    const st = await downloadAndInstallAppUpdate({ silent: true });
-                    if (mounted && st) {
-                      setLiveUpdateState(st);
-                    }
-                  } catch {
-                    if (mounted) {
-                      setUpdateDialogInfo(res);
-                    }
-                  }
-                } else {
-                  setUpdateDialogInfo(res);
-                }
-              }
-            })
-            .catch(() => {
-              // Silent in offline / restricted network environments
-            });
         }
       }
     );
     return () => {
       mounted = false;
     };
-  }, [showToast]);
+  }, [setTheme, showToast, skipAutoSaveDbRef]);
 
-  const handleApplyUpdaterConfig = useCallback(
-    async (opts: UpdateConfigOptions): Promise<UpdateConfigOptions> => {
-      return await configureAppUpdater(opts);
-    },
-    []
-  );
-
-  const handleManualCheckUpdate = useCallback(async (): Promise<UpdateCheckResult> => {
-    const res = await checkAppUpdate(platformInfo?.appVersion || DEFAULT_APP_VERSION);
-    lastUpdateResultRef.current = res;
-    if (res.hasUpdate) {
-      setUpdateDialogInfo(res);
-    }
-    return res;
-  }, [platformInfo?.appVersion]);
-
-  const handleOpenUpdateDialogFromState = useCallback(() => {
-    const cached = lastUpdateResultRef.current;
-    if (cached && cached.hasUpdate) {
-      setUpdateDialogInfo({
-        ...cached,
-        installedReady: Boolean(liveUpdateState?.installedReady || cached.installedReady),
-        route: liveUpdateState?.route || cached.route,
-      });
-      return;
-    }
-    if (liveUpdateState?.targetVersion) {
-      setUpdateDialogInfo({
-        currentVersion: liveUpdateState.currentVersion || platformInfo?.appVersion || DEFAULT_APP_VERSION,
-        latestVersion: liveUpdateState.targetVersion,
-        hasUpdate: true,
-        releaseName: liveUpdateState.releaseName || `DMplan v${liveUpdateState.targetVersion}`,
-        releaseNotes: liveUpdateState.releaseNotes || '',
-        releaseUrl: liveUpdateState.releaseUrl || GITHUB_RELEASES_URL,
-        canAutoUpdate: liveUpdateState.canAutoUpdate,
-        autoUpdateDisabledNote: liveUpdateState.disabledReason,
-        installedReady: liveUpdateState.installedReady,
-        route: liveUpdateState.route,
-      });
-    }
-  }, [liveUpdateState, platformInfo?.appVersion]);
-
-  const handleStartUpdateDownload = useCallback(
-    async (silent = false) => {
-      try {
-        const st = await downloadAndInstallAppUpdate({ silent });
-        if (st) {
-          setLiveUpdateState(st);
-        }
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : '启动自动更新下载失败';
-        showToast(msg);
-      }
-    },
-    [showToast]
-  );
-
-  const handleCancelUpdateDownload = useCallback(async () => {
-    try {
-      const st = await cancelAppUpdateDownload();
-      if (st) {
-        setLiveUpdateState(st);
-      }
-      showToast('已取消更新下载');
-    } catch {
-      showToast('取消下载失败');
-    }
-  }, [showToast]);
-
-  const handleRelaunchToApplyUpdate = useCallback(async () => {
-    if (relaunchingUpdate) return;
-    setRelaunchingUpdate(true);
-    try {
-      await flushPendingSave();
-      await relaunchAppToApplyUpdate();
-    } catch (err) {
-      setRelaunchingUpdate(false);
-      const msg = err instanceof Error ? err.message : '重启应用失败，请手动关闭并重新打开 DMplan';
-      showToast(msg);
-    }
-  }, [flushPendingSave, relaunchingUpdate, showToast]);
-
-  const applyThemeSmoothly = useCallback((nextTheme: 'light' | 'dark') => {
-    const root = document.documentElement;
-    if (root.getAttribute('data-theme') === nextTheme && theme === nextTheme) {
-      return;
-    }
-
-    if (themeSwitchCleanupRef.current !== null) {
-      window.clearTimeout(themeSwitchCleanupRef.current);
-      themeSwitchCleanupRef.current = null;
-    }
-
-    const clearSwitchingClass = () => {
-      if (themeSwitchCleanupRef.current !== null) {
-        window.clearTimeout(themeSwitchCleanupRef.current);
-        themeSwitchCleanupRef.current = null;
-      }
-      root.classList.remove('theme-switching');
-    };
-
-    const commitDomTheme = () => {
-      root.setAttribute('data-theme', nextTheme);
-      flushSync(() => {
-        setTheme(nextTheme);
-      });
-    };
-
-    type ViewTransitionDoc = Document & {
-      startViewTransition?: (cb: () => void) => {
-        ready: Promise<void>;
-        finished: Promise<void>;
-      };
-    };
-    const vtDoc = document as ViewTransitionDoc;
-    const prefersReducedMotion =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-
-    root.classList.add('theme-switching');
-    themeSwitchCleanupRef.current = window.setTimeout(clearSwitchingClass, 320);
-
-    if (typeof vtDoc.startViewTransition === 'function' && !prefersReducedMotion) {
-      try {
-        const vt = vtDoc.startViewTransition(commitDomTheme);
-        vt.ready.then(clearSwitchingClass, clearSwitchingClass);
-        vt.finished.catch(() => {});
-      } catch {
-        commitDomTheme();
-        clearSwitchingClass();
-      }
-    } else {
-      root.setAttribute('data-theme', nextTheme);
-      setTheme(nextTheme);
-      if (typeof window.requestAnimationFrame === 'function') {
-        window.requestAnimationFrame(() => {
-          window.requestAnimationFrame(clearSwitchingClass);
-        });
-      } else {
-        clearSwitchingClass();
-      }
-    }
-
-    // Immediately keep dbRef in sync so pagehide/beforeunload never loses the theme change,
-    // while deferring full React state reconciliation so the GPU cross-fade stays 120fps.
-    if (dbRef.current) {
-      dbRef.current = {
-        ...dbRef.current,
-        settings: { ...dbRef.current.settings, theme: nextTheme },
-      };
-      hasPendingSaveRef.current = true;
-    }
-
-    startTransition(() => {
-      setDb((prev) =>
-        prev
-          ? {
-              ...prev,
-              settings: {
-                ...prev.settings,
-                theme: nextTheme,
-              },
-            }
-          : prev
-      );
-    });
-  }, [theme]);
-
-  // Sync theme & typography attributes + debounced auto-save database
   useEffect(() => {
-    dbRef.current = db;
     if (!db) return;
     const root = document.documentElement;
-    if (root.getAttribute('data-theme') !== db.settings.theme) {
-      root.setAttribute('data-theme', db.settings.theme);
-    }
-    if (theme !== db.settings.theme) {
-      setTheme(db.settings.theme);
-    }
     root.setAttribute('data-font-scale', db.settings.fontScale);
     root.setAttribute('data-reader-width', db.settings.readerWidth);
-
-    if (skipAutoSaveDbRef.current === db) {
-      skipAutoSaveDbRef.current = null;
-      return;
-    }
-
-    hasPendingSaveRef.current = true;
-    if (pendingSaveTimerRef.current !== null) {
-      window.clearTimeout(pendingSaveTimerRef.current);
-    }
-    pendingSaveTimerRef.current = window.setTimeout(() => {
-      pendingSaveTimerRef.current = null;
-      if (!hasPendingSaveRef.current) return;
-      hasPendingSaveRef.current = false;
-      saveDMplanDatabase(db).catch((err) => {
-        console.error('[DMplan] Auto-save error:', err);
-        showToast('自动保存失败，请检查磁盘权限或空间');
-      });
-    }, 180);
-
-    return () => {
-      if (pendingSaveTimerRef.current !== null) {
-        window.clearTimeout(pendingSaveTimerRef.current);
-        pendingSaveTimerRef.current = null;
-      }
-    };
-  }, [db, showToast]);
-
-  // Flush pending debounced save on hide/unload/unmount so mutations <180ms are never lost
-  useEffect(() => {
-    const onVisibilityChange = () => {
-      if (document.visibilityState === 'hidden') {
-        flushPendingSave();
-      }
-    };
-    const onPageHide = () => flushPendingSave();
-    const onBeforeUnload = () => flushPendingSave();
-
-    document.addEventListener('visibilitychange', onVisibilityChange);
-    window.addEventListener('pagehide', onPageHide);
-    window.addEventListener('beforeunload', onBeforeUnload);
-    return () => {
-      document.removeEventListener('visibilitychange', onVisibilityChange);
-      window.removeEventListener('pagehide', onPageHide);
-      window.removeEventListener('beforeunload', onBeforeUnload);
-      flushPendingSave();
-    };
-  }, [flushPendingSave]);
+  }, [db?.settings.fontScale, db?.settings.readerWidth]);
 
   const handleOpenImporter = useCallback(() => {
     setEditingCard(null);
@@ -927,8 +538,7 @@ export const App: React.FC = () => {
     );
   }
 
-  return (
-    <TooltipProvider delayDuration={300}>
+  const workspace = (
     <div className="flex h-screen overflow-hidden bg-background">
       <Sidebar
         db={db}
@@ -946,9 +556,7 @@ export const App: React.FC = () => {
           }
           setSelectedDeckId(deckId);
         }}
-        onToggleTheme={() =>
-          applyThemeSmoothly(theme === 'dark' ? 'light' : 'dark')
-        }
+        onToggleTheme={toggleTheme}
       />
 
       <div className="flex h-screen min-w-0 flex-1 flex-col overflow-hidden">
@@ -963,39 +571,7 @@ export const App: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
-            {!pomodoroLocked &&
-              liveUpdateState &&
-              (liveUpdateState.phase === 'downloading' ||
-                liveUpdateState.phase === 'installing') && (
-                <button
-                  type="button"
-                  data-testid="topbar-update-pill"
-                  onClick={handleOpenUpdateDialogFromState}
-                  title="查看更新下载进度"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-3 py-1.5 text-xs font-semibold text-brand-ink transition-colors hover:bg-primary/15"
-                >
-                  <RefreshCw className="size-3.5 animate-spin text-primary" />
-                  <span className="tabular-nums">
-                    {liveUpdateState.phase === 'installing'
-                      ? `校验安装 v${liveUpdateState.targetVersion}...`
-                      : `后台更新 v${liveUpdateState.targetVersion} (${liveUpdateState.percent}%)`}
-                  </span>
-                </button>
-              )}
-            {!pomodoroLocked &&
-              liveUpdateState &&
-              (liveUpdateState.installedReady || liveUpdateState.phase === 'ready') && (
-                <button
-                  type="button"
-                  data-testid="topbar-update-ready-pill"
-                  onClick={handleOpenUpdateDialogFromState}
-                  title="新版本已完成签名校验并就绪，点击查看或立即重启生效"
-                  className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-semibold text-emerald-700 transition-colors hover:bg-emerald-500/20 dark:text-emerald-300"
-                >
-                  <Sparkles className="size-3.5" />
-                  <span>v{liveUpdateState.targetVersion} 已就绪 · 点击重启</span>
-                </button>
-              )}
+            {!pomodoroLocked && <AppUpdateIndicator />}
             {pomodoro.isActiveSession && activeTab !== 'planner' && !pomodoroLocked && (
               <div
                 data-testid="topbar-pomodoro-pill"
@@ -1508,17 +1084,11 @@ export const App: React.FC = () => {
           )}
 
           {activeTab === 'settings' && (
-            <SettingsDataView
+            <SettingsWithUpdater
               db={db}
               theme={theme}
               platformInfo={platformInfo}
-              liveUpdateState={liveUpdateState}
               onOpenTutorial={() => setActiveTab('tutorial')}
-              onManualCheckUpdate={handleManualCheckUpdate}
-              onApplyUpdaterConfig={handleApplyUpdaterConfig}
-              onOpenUpdateDialog={handleOpenUpdateDialogFromState}
-              onCancelUpdateDownload={handleCancelUpdateDownload}
-              onRelaunchToApplyUpdate={handleRelaunchToApplyUpdate}
               onNotifyError={showToast}
               onUpdateSettings={(patch: Partial<AppSettings>) => {
                 if (patch.theme && Object.keys(patch).length === 1) {
@@ -1907,282 +1477,22 @@ export const App: React.FC = () => {
           <span>{toast.message}</span>
         </div>
       )}
-
-      {/* Automatic & Manual GitHub Release Update Notification Dialog */}
-      {(() => {
-        const dialogCanAutoUpdate = Boolean(
-          updateDialogInfo?.canAutoUpdate ?? liveUpdateState?.canAutoUpdate
-        );
-        const dialogPhase =
-          liveUpdateState &&
-          updateDialogInfo &&
-          (!liveUpdateState.targetVersion ||
-            liveUpdateState.targetVersion === updateDialogInfo.latestVersion)
-            ? liveUpdateState.phase
-            : updateDialogInfo?.installedReady
-            ? 'ready'
-            : 'available';
-        const isDownloading = dialogPhase === 'downloading' || dialogPhase === 'installing';
-        const isReady =
-          dialogPhase === 'ready' ||
-          Boolean(
-            updateDialogInfo?.installedReady ||
-              (liveUpdateState?.installedReady &&
-                liveUpdateState?.targetVersion === updateDialogInfo?.latestVersion)
-          );
-        const isError = dialogPhase === 'error' && Boolean(liveUpdateState?.errorMessage);
-        const activeRoute = liveUpdateState?.route || updateDialogInfo?.route;
-        const disabledNote =
-          updateDialogInfo?.autoUpdateDisabledNote || liveUpdateState?.disabledReason;
-
-        return (
-          <Dialog
-            open={Boolean(updateDialogInfo)}
-            onOpenChange={(open) => {
-              if (!open) setUpdateDialogInfo(null);
-            }}
-          >
-            <DialogContent className="sm:max-w-[580px]">
-              <DialogHeader>
-                <div className="flex flex-wrap items-center gap-2">
-                  <Badge variant="soft" className="gap-1">
-                    <Sparkles className="size-3.5" />
-                    <span>
-                      {dialogCanAutoUpdate ? '应用内自动更新' : 'GitHub Release 更新提醒'}
-                    </span>
-                  </Badge>
-                  {updateDialogInfo && (
-                    <Badge variant="outline" className="font-mono text-xs tabular-nums">
-                      v{updateDialogInfo.currentVersion} → v{updateDialogInfo.latestVersion}
-                    </Badge>
-                  )}
-                  {activeRoute && (
-                    <Badge variant="secondary" className="text-[11px]">
-                      {formatUpdateRouteLabel(activeRoute)}
-                    </Badge>
-                  )}
-                </div>
-                <DialogTitle className="pt-1 text-lg font-extrabold">
-                  发现新版本 {updateDialogInfo?.releaseName || `v${updateDialogInfo?.latestVersion}`}
-                </DialogTitle>
-                <DialogDescription>
-                  {dialogCanAutoUpdate
-                    ? '支持应用内一键下载、Ed25519 签名校验与自动替换更新，本地学习数据将完整保留。'
-                    : 'DMplan 在 GitHub 发布了新的正式版安装包，前往下载安装即可获得最新功能与性能优化（本地学习数据将完整保留）。'}
-                </DialogDescription>
-              </DialogHeader>
-
-              {updateDialogInfo?.releaseNotes && (
-                <div
-                  data-testid="update-release-notes"
-                  className="max-h-72 overflow-y-auto rounded-xl border bg-subtle px-4 py-3.5 text-foreground/95"
-                  onClick={(e) => {
-                    const anchor = (e.target as HTMLElement).closest('a[href]') as HTMLAnchorElement | null;
-                    if (!anchor) return;
-                    const href = anchor.getAttribute('href') || '';
-                    if (/^https?:\/\//i.test(href)) {
-                      e.preventDefault();
-                      openExternalLink(href);
-                    }
-                  }}
-                >
-                  <React.Suspense fallback={null}>
-                    <RichContent
-                      markdown={updateDialogInfo.releaseNotes}
-                      revealAllCloze={true}
-                      className="dmplan-release-notes"
-                    />
-                  </React.Suspense>
-                </div>
-              )}
-
-              {isDownloading && liveUpdateState && (
-                <div
-                  data-testid="update-dialog-progress"
-                  className="flex flex-col gap-2 rounded-xl border border-primary/30 bg-primary/5 px-4 py-3"
-                >
-                  <div className="flex items-center justify-between gap-2 text-xs font-semibold">
-                    <span className="flex items-center gap-1.5 text-primary">
-                      <RefreshCw className="size-3.5 animate-spin" />
-                      <span>
-                        {dialogPhase === 'installing'
-                          ? '正在校验 Ed25519 签名并替换安装文件...'
-                          : `正在下载更新包 (${liveUpdateState.percent}%)`}
-                      </span>
-                    </span>
-                    {liveUpdateState.totalBytes > 0 && (
-                      <span className="font-mono text-muted-foreground tabular-nums">
-                        {formatUpdateBytes(liveUpdateState.downloadedBytes)} /{' '}
-                        {formatUpdateBytes(liveUpdateState.totalBytes)}
-                      </span>
-                    )}
-                  </div>
-                  <Progress value={liveUpdateState.percent} className="h-2" />
-                </div>
-              )}
-
-              {isReady && (
-                <div
-                  data-testid="update-ready-banner"
-                  className="flex items-start gap-2.5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 text-xs leading-relaxed text-emerald-800 dark:text-emerald-200"
-                >
-                  <ShieldCheck className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  <div>
-                    <div className="font-semibold">
-                      v{updateDialogInfo?.latestVersion} 已通过 Ed25519 签名校验并安装就绪！
-                    </div>
-                    <div className="mt-0.5 opacity-90">
-                      你可以立即重启应用体验新版本，或选择「下次启动生效」继续当前学习。
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {isError && liveUpdateState?.errorMessage && (
-                <Alert variant="destructive" data-testid="update-error-alert">
-                  <AlertCircle className="size-4" />
-                  <AlertDescription>{liveUpdateState.errorMessage}</AlertDescription>
-                </Alert>
-              )}
-
-              {!dialogCanAutoUpdate && disabledNote && (
-                <p
-                  data-testid="update-disabled-note"
-                  className="rounded-lg border bg-subtle px-3 py-2 text-xs text-muted-foreground"
-                >
-                  {disabledNote}
-                </p>
-              )}
-
-              <DialogFooter className="mt-1 flex-wrap gap-2 sm:justify-between">
-                <div className="flex items-center gap-1.5">
-                  {!isDownloading && !isReady && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        if (updateDialogInfo?.latestVersion) {
-                          setDb((prev) =>
-                            prev
-                              ? {
-                                  ...prev,
-                                  settings: {
-                                    ...prev.settings,
-                                    skippedUpdateVersion: updateDialogInfo.latestVersion,
-                                  },
-                                }
-                              : prev
-                          );
-                        }
-                        setUpdateDialogInfo(null);
-                      }}
-                    >
-                      忽略此版本
-                    </Button>
-                  )}
-                  {dialogCanAutoUpdate && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => {
-                        const targetUrl = updateDialogInfo?.releaseUrl || GITHUB_RELEASES_URL;
-                        openExternalLink(targetUrl);
-                      }}
-                    >
-                      <ExternalLink className="size-3.5" />
-                      <span>手动下载</span>
-                    </Button>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2">
-                  {isDownloading ? (
-                    <>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => setUpdateDialogInfo(null)}
-                      >
-                        转入后台下载
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="destructive-soft"
-                        data-testid="update-cancel-btn"
-                        onClick={() => void handleCancelUpdateDownload()}
-                      >
-                        <X className="size-4" />
-                        <span>取消下载</span>
-                      </Button>
-                    </>
-                  ) : isReady ? (
-                    <>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => setUpdateDialogInfo(null)}
-                      >
-                        下次启动生效
-                      </Button>
-                      <Button
-                        type="button"
-                        data-testid="update-relaunch-btn"
-                        disabled={relaunchingUpdate}
-                        onClick={() => void handleRelaunchToApplyUpdate()}
-                      >
-                        <RotateCcw className={relaunchingUpdate ? 'size-4 animate-spin' : 'size-4'} />
-                        <span>{relaunchingUpdate ? '正在重启...' : '立即重启并应用'}</span>
-                      </Button>
-                    </>
-                  ) : dialogCanAutoUpdate ? (
-                    <>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => setUpdateDialogInfo(null)}
-                      >
-                        稍后提醒
-                      </Button>
-                      <Button
-                        type="button"
-                        data-testid="update-download-now-btn"
-                        onClick={() => void handleStartUpdateDownload(false)}
-                      >
-                        <Download className="size-4" />
-                        <span>{isError ? '重试下载更新' : '立即下载并更新'}</span>
-                      </Button>
-                    </>
-                  ) : (
-                    <>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => setUpdateDialogInfo(null)}
-                      >
-                        稍后提醒
-                      </Button>
-                      <Button
-                        type="button"
-                        onClick={() => {
-                          const targetUrl = updateDialogInfo?.releaseUrl || GITHUB_RELEASES_URL;
-                          setUpdateDialogInfo(null);
-                          openExternalLink(targetUrl);
-                        }}
-                      >
-                        <ExternalLink className="size-4" />
-                        <span>前往 GitHub 下载更新</span>
-                      </Button>
-                    </>
-                  )}
-                </div>
-              </DialogFooter>
-            </DialogContent>
-          </Dialog>
-        );
-      })()}
     </div>
+  );
+
+  return (
+    <TooltipProvider delayDuration={300}>
+      <AppUpdaterProvider
+        settings={db.settings}
+        appVersion={platformInfo?.appVersion}
+        showToast={showToast}
+        flushPendingSave={flushPendingSave}
+        onSkipVersion={(skippedUpdateVersion) => {
+          setDb((prev) => prev && { ...prev, settings: { ...prev.settings, skippedUpdateVersion } });
+        }}
+      >
+        {workspace}
+      </AppUpdaterProvider>
     </TooltipProvider>
   );
 };
