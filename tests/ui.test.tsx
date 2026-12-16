@@ -36,6 +36,14 @@ describe('DMplan End-to-End UI Integration', () => {
   let container: HTMLDivElement;
   let root: ReactDOM.Root;
 
+  // A navigation click can commit Suspense's fallback before Vite resolves the workspace.
+  async function openWorkspace(tab: 'reader' | 'decks') {
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>(`[data-nav-id="${tab}"]`)!.click();
+    });
+    await act(async () => { await vi.dynamicImportSettled(); });
+  }
+
   beforeEach(() => {
     window.localStorage.clear();
     delete window.dmplanAPI;
@@ -141,6 +149,7 @@ describe('DMplan End-to-End UI Integration', () => {
     await act(async () => {
       readerNav!.click();
     });
+    await act(async () => { await vi.dynamicImportSettled(); });
     expect(container.textContent).toContain('渐进式精读');
     expect(container.textContent).toContain('贝尔曼方程');
 
@@ -813,6 +822,7 @@ describe('DMplan End-to-End UI Integration', () => {
       await act(async () => {
         navBtn!.click();
       });
+      await act(async () => { await vi.dynamicImportSettled(); });
     };
 
     // 1. Go to 知识牌组 and click 编辑卡片 on the first card
@@ -3226,9 +3236,7 @@ describe('DMplan End-to-End UI Integration', () => {
     });
 
     // Navigate to 知识牌组 (1,400 cards in 全部牌组汇总)
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-nav-id="decks"]')!.click();
-    });
+    await openWorkspace('decks');
 
     // Only the initial progressive window (48 rows) is mounted, NOT 1,400 DOM rows!
     const initialRows = container.querySelectorAll('.deck-card-row');
@@ -3362,9 +3370,7 @@ describe('DMplan End-to-End UI Integration', () => {
     });
 
     // 1. Enter 精读工作台
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
-    });
+    await openWorkspace('reader');
 
     // Simulate selecting "当前状态价值与后继状态期望价值" inside reader-section-pane
     const sectionPane = container.querySelector<HTMLElement>('[data-testid="reader-section-pane"]')!;
@@ -3623,9 +3629,7 @@ describe('DMplan End-to-End UI Integration', () => {
     });
 
     // 1. Default enable3DBookshelf is OFF -> clicking 精读工作台 enters upgraded Classic Bookshelf + Reader
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
-    });
+    await openWorkspace('reader');
 
     expect(container.querySelector('[data-testid="bookshelf-3d-gallery"]')).toBeNull();
     expect(container.querySelector('[data-testid="reader-continue-reading-card"]')).toBeTruthy();
@@ -3750,9 +3754,7 @@ describe('DMplan End-to-End UI Integration', () => {
     });
     expect(shelfSwitch.getAttribute('data-state')).toBe('checked');
 
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
-    });
+    await openWorkspace('reader');
 
     // Full-stage 3D Spine Gallery is now active (Level 1: 'shelf')!
     const gallery = container.querySelector<HTMLElement>('[data-testid="bookshelf-3d-gallery"]')!;
@@ -4011,9 +4013,7 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(sidebar.getAttribute('data-collapsed')).toBe('false');
 
     // 2. Navigate to 3D Bookshelf -> verify "+ 新建文件夹" creates a top-bar Category Folder (NOT a fake 3D book!)
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
-    });
+    await openWorkspace('reader');
     await flushEffects();
 
     const gallery = container.querySelector<HTMLElement>('[data-testid="bookshelf-3d-gallery"]')!;
@@ -4298,9 +4298,7 @@ describe('DMplan End-to-End UI Integration', () => {
     await flushEffects();
 
     // 1. Navigate to 3D Bookshelf and import a SECOND book ("C++ Primer Plus 第6版"), which sets App's readerDocId to C++ Primer Plus!
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
-    });
+    await openWorkspace('reader');
     await flushEffects();
 
     await act(async () => {
@@ -4577,9 +4575,7 @@ describe('DMplan End-to-End UI Integration', () => {
     await flushEffects();
 
     // 1. Enter Reading Studio -> starts on 3D Bookshelf showing `六级 (3)` and `考研 (2)`
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
-    });
+    await openWorkspace('reader');
     await flushEffects();
 
     expect(
@@ -5092,9 +5088,7 @@ describe('DMplan End-to-End UI Integration', () => {
       finishBtn.click();
       await new Promise((r) => setTimeout(r, 230));
     });
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
-    });
+    await openWorkspace('reader');
     await flushEffects();
 
     const readerRightDrawer = container.querySelector<HTMLElement>(
@@ -5477,9 +5471,7 @@ describe('DMplan End-to-End UI Integration', () => {
     expect(container.textContent).toContain('批量导入');
 
     // 2. Switch to ReaderStudio, select a phrase, and open "写想法"
-    await act(async () => {
-      container.querySelector<HTMLButtonElement>('[data-nav-id="reader"]')!.click();
-    });
+    await openWorkspace('reader');
 
     const sectionPane = container.querySelector<HTMLElement>(
       '[data-testid="reader-section-pane"]'
