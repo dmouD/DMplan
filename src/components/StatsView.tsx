@@ -60,8 +60,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
     count: number;
     minutes: number;
   } | null>(null);
-  const [hoveredEmpirical, setHoveredEmpirical] =
-    useState<EmpiricalCurvePoint | null>(null);
+  const [hoveredBucket, setHoveredBucket] = useState<EmpiricalCurvePoint['dayBucket'] | null>(null);
 
   const useSspMmc = (db.settings.schedulerAlgorithm || 'ssp-mmc') === 'ssp-mmc';
   const liveNow = useStudyClock(db.settings.dayRolloverHour);
@@ -94,6 +93,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
     () => computeEmpiricalForgettingPoints(db.reviewLogs),
     [db.reviewLogs]
   );
+  const hoveredEmpirical = empiricalPoints.find((ep) => ep.dayBucket === hoveredBucket);
 
   const curves = useMemo(
     () => (useSspMmc ? buildDhpCurves(30) : buildForgettingCurveSeries(30)),
@@ -334,7 +334,7 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
                 const clamped = Math.max(50, Math.min(100, ep.empiricalRetention));
                 const cx = toX(Math.min(30, ep.meanElapsedDays));
                 const cy = toY(clamped);
-                const isHovered = hoveredEmpirical?.dayBucket === ep.dayBucket;
+                const isHovered = hoveredEmpirical === ep;
                 return (
                   <g
                     key={ep.dayBucket}
@@ -369,13 +369,11 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
                       fill="transparent"
                       data-testid={`empirical-recall-hit-${ep.dayBucket}`}
                       className="cursor-pointer"
-                      onMouseEnter={() => setHoveredEmpirical(ep)}
+                      onMouseEnter={() => setHoveredBucket(ep.dayBucket)}
                       onMouseLeave={() =>
-                        setHoveredEmpirical((cur) =>
-                          cur?.dayBucket === ep.dayBucket ? null : cur
-                        )
+                        setHoveredBucket((cur) => cur === ep.dayBucket ? null : cur)
                       }
-                      onClick={() => setHoveredEmpirical(ep)}
+                      onClick={() => setHoveredBucket(ep.dayBucket)}
                     />
                   </g>
                 );
@@ -386,37 +384,45 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
               <div
                 data-testid="empirical-recall-detail-card"
                 className={cn(
-                  'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs transition-colors',
+                  'grid grid-cols-1 items-center rounded-lg border px-3 py-2 text-xs transition-colors',
                   hoveredEmpirical
                     ? 'border-primary/40 bg-primary/[0.08] text-foreground'
                     : 'border-border/70 bg-subtle/60 text-muted-foreground'
                 )}
               >
-                {hoveredEmpirical ? (
-                  <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                {/* Share a grid cell so the tallest wrapped reading sets the height.
+                    Shrinking this row at the scroll limit moves the dot out from under the cursor. */}
+                <span
+                  className="col-start-1 row-start-1 aria-[hidden=true]:invisible"
+                  aria-hidden={Boolean(hoveredEmpirical)}
+                >
+                  已点亮 {empiricalPoints.length} / 4 个跨天间隔实测散点（鼠标移入绿点查看回忆率与样本数
+                  {empiricalPoints.length < 4
+                    ? '；12 天、24 天等长周期卡片到期复习后将自动点亮后续散点'
+                    : ''}
+                  ）
+                </span>
+                {empiricalPoints.map((ep) => (
+                  <div
+                    key={ep.dayBucket}
+                    className="col-start-1 row-start-1 flex flex-wrap items-center gap-2 tabular-nums aria-[hidden=true]:invisible"
+                    aria-hidden={hoveredEmpirical !== ep}
+                  >
                     <span className="size-2 shrink-0 rounded-full bg-chart-1" />
                     <span className="font-semibold text-brand-ink">
-                      实际间隔约 {hoveredEmpirical.meanElapsedDays} 天
+                      实际间隔约 {ep.meanElapsedDays} 天
                     </span>
                     <span>·</span>
                     <span>
                       实测回忆率{' '}
                       <strong className="text-foreground">
-                        {hoveredEmpirical.empiricalRetention}%
+                        {ep.empiricalRetention}%
                       </strong>
                     </span>
                     <span>·</span>
-                    <span>跨天复习样本 {hoveredEmpirical.sampleCount} 次</span>
+                    <span>跨天复习样本 {ep.sampleCount} 次</span>
                   </div>
-                ) : (
-                  <span>
-                    已点亮 {empiricalPoints.length} / 4 个跨天间隔实测散点（鼠标移入绿点查看回忆率与样本数
-                    {empiricalPoints.length < 4
-                      ? '；12 天、24 天等长周期卡片到期复习后将自动点亮后续散点'
-                      : ''}
-                    ）
-                  </span>
-                )}
+                ))}
               </div>
             )}
 

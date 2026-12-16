@@ -4933,16 +4933,37 @@ describe('DMplan End-to-End UI Integration', () => {
     const hitDay1 = container.querySelector<SVGCircleElement>(
       '[data-testid="empirical-recall-hit-1"]'
     )!;
-    expect(hitDay1).toBeTruthy();
-    await act(async () => {
-      hitDay1.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
-    });
+    const hitDay5 = container.querySelector<SVGCircleElement>(
+      '[data-testid="empirical-recall-hit-5"]'
+    )!;
     const detailCard = container.querySelector<HTMLElement>(
       '[data-testid="empirical-recall-detail-card"]'
     )!;
-    expect(detailCard.textContent).toContain('实际间隔约 1.5 天');
-    expect(detailCard.textContent).toContain('50%');
-    expect(detailCard.textContent).toContain('跨天复习样本 2 次');
+    // jsdom has no layout engine. Check the prompt and both readings keep their
+    // grid cells mounted while only the selected text is exposed.
+    const layers = Array.from(detailCard.children);
+    expect(layers).toHaveLength(3);
+    const visibleReading = () => {
+      const visible = layers.filter((layer) => layer.getAttribute('aria-hidden') !== 'true');
+      expect(visible).toHaveLength(1);
+      return visible[0].textContent;
+    };
+    expect(visibleReading()).toContain('已点亮 2 / 4');
+    await act(async () => {
+      hitDay1.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    expect(visibleReading()).toContain('实际间隔约 1.5 天');
+    expect(visibleReading()).toContain('50%');
+    expect(visibleReading()).toContain('跨天复习样本 2 次');
+    await act(async () => {
+      hitDay1.dispatchEvent(new MouseEvent('mouseout', { bubbles: true, relatedTarget: hitDay5 }));
+    });
+    expect(visibleReading()).toContain('实际间隔约 5.2 天');
+    await act(async () => {
+      hitDay5.dispatchEvent(new MouseEvent('mouseout', { bubbles: true }));
+    });
+    expect(visibleReading()).toContain('已点亮 2 / 4');
+    layers.forEach((layer, i) => expect(detailCard.children[i]).toBe(layer));
 
     // 3. Start StudySessionModal -> verify progress starts at `0 / 3`, stays unchanged on `模糊`/`忘记`, and supports widening & lengthening the Note panel!
     await act(async () => {
