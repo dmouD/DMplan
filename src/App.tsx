@@ -114,6 +114,7 @@ export const App: React.FC = () => {
   const [activeSession, setActiveSession] = useState<{
     queue: StudyCard[];
     mode: StudySessionMode;
+    deckId: string | null;
     deckTitle: string;
   } | null>(null);
 
@@ -299,6 +300,7 @@ export const App: React.FC = () => {
       setActiveSession({
         queue,
         mode: effectiveMode,
+        deckId,
         deckTitle: deckName,
       });
     },
@@ -1191,6 +1193,7 @@ export const App: React.FC = () => {
           db={db}
           initialQueue={activeSession.queue}
           mode={activeSession.mode}
+          sessionDeckId={activeSession.deckId}
           deckTitle={activeSession.deckTitle}
           pomodoro={pomodoro}
           onRateCard={handleRateCard}

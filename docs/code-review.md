@@ -30,6 +30,7 @@ git ls-files --others --exclude-standard
 | --- | --- | --- |
 | 点评分按钮 | [StudySessionModal](../src/components/StudySessionModal.tsx) 的 `handleRate` → [App](../src/App.tsx) 的 `handleRateCard` → [SSP-MMC](../src/core/sspMmc.ts) 或 [FSRS](../src/core/fsrs.ts) | 评分值与键盘数字是否混淆？谁改了到期时间 `due`？谁追加了评分日志？ |
 | 退出再进入 | [App](../src/App.tsx) 的 `handleStartSession` → [analytics](../src/core/analytics.ts) 的 `buildStudyQueue` → [sspMmc](../src/core/sspMmc.ts) 的 `getTodayReviewProgress` | 用同一批日志恢复后，次数、位置和可复习时间是否与退出前一致？队列空了还会执行什么？ |
+| 累计复习进度 | [学习页](../src/components/StudySessionModal.tsx) 的 `progressDeckId` → [StudyDeckProgress](../src/components/StudyDeckProgress.tsx) | 选父牌组后，子牌组切换是否改变统计范围？暂停卡、标熟卡、未到期卡是否仍在分母里？同卡跨天评分或回炉是否重复累计？ |
 | 撤回评分 | [StudySessionModal](../src/components/StudySessionModal.tsx) 的 `handleUndo` → [App](../src/App.tsx) 的 `handleUndoRating` | 是否只撤回目标日志、调度字段和插入的那次回炉？后来写的笔记、星标和标熟状态还在吗？ |
 | Markdown 与旧批注 | [importer](../src/core/importer.ts) → [markdown](../src/core/markdown.ts) → [RichContent](../src/components/RichContent.tsx) → [domHighlighter](../src/core/domHighlighter.ts) | 先对照导入原文、可见正文和批注摘录 `quote`。哪一步开始不一致？ |
 | 更新进度与提醒 | [useAppUpdater](../src/core/useAppUpdater.ts) 的 `onProgress` → [顶栏](../src/components/AppUpdater.tsx)和[弹窗](../src/components/AppUpdateDialog.tsx) | 卸载时是否退订？同一版本会重复提醒吗？旧响应能否覆盖就绪事件？切换目标版本后还能重启旧版吗？ |
@@ -59,6 +60,8 @@ pnpm run dev
 {{c1::取数::指令}}  ~~删去~~  $x^2$
 ```
 
+**累计复习进度。** 准备 100 张卡，其中 30 张已有评分。再次复习其中 5 张，仍应显示已复习 30 张、剩余 70 张（70%）。再首次复习 5 张新卡，预期剩余 65 张（65%）。撤回最后一次新卡评分时应回到剩余 66 张。重新评分后退出再进入，核对显示仍为 65 张。通过「开始本组」进入时检查父子牌组汇总，再从「开始学习与复习」进入，观察左侧随卡片所属牌组切换。
+
 **复核根组件拆分。** 在测试库里快速切换两次主题，刷新后检查颜色与图标。打开牌组并移动一张卡，再到精读页写一条笔记，切换标签后回来核对。设置系统减少动态效果后再切换主题。订阅、下载乱序和保存失败用下一节的模拟桌面接口测试复现，无需实际下载更新或破坏磁盘权限。
 
 **长文与内存。** 用相同的测试文档分别打开章节、全文，再切回章节。重复 5 次。在浏览器开发者工具的「性能」与「内存」面板，比较每轮切换耗时、回收后的堆大小及残留的全文节点。保持文档、设备、构建模式一致，首次打开和再次打开分开记录。入口脚本体积不能代表运行时内存占用。
@@ -70,7 +73,7 @@ pnpm run dev
 ```powershell
 pnpm exec vitest run tests/core.test.ts -t "resumes"
 pnpm exec vitest run tests/markdown.test.ts tests/studyPerformance.test.ts
-pnpm exec vitest run tests/reviewRecovery.test.tsx
+pnpm exec vitest run tests/reviewRecovery.test.tsx tests/studyDeckProgress.test.tsx
 pnpm exec vitest run tests/appUpdater.test.tsx tests/updateRelaunch.test.tsx tests/themeTransition.test.tsx
 pnpm exec vitest run tests/ui.test.tsx -t "resumes pending consolidation|keeps later notes|skips mastered cards|retains fractional seconds"
 ```

@@ -205,6 +205,7 @@ studyplan_app/
 │       ├── SettingsDataView.tsx        # 外观/调度/更新配置、数据目录打开、备份导出导入与清理
 │       ├── Sidebar.tsx                 # 左侧导航栏（NavTab）、滑动指示器、牌组快捷过滤与主题切换
 │       ├── StatsView.tsx               # 核心 KPI、24 周热力图、DHP/FSRS 曲线对比与 14 天负荷预测
+│       ├── StudyDeckProgress.tsx       # 当前牌组和全库的累计复习张数、剩余张数与剩余比例
 │       ├── StudySessionModal.tsx       # 全屏沉浸式复习与宽屏精读弹窗（共享随章笔记/划线与防剧透折叠）
 │       ├── TaskPriority.tsx            # 任务优先级元数据、排序、彩色徽章/左侧色条与分段选择器（共享组件）
 │       ├── TodayHub.tsx                # 今日学习总览、学习模式选择、完成度圆环与今日任务
@@ -216,6 +217,7 @@ studyplan_app/
 │   ├── core.test.ts                    # 核心领域算法与存储适配器 Vitest 单测
 │   ├── markdown.test.ts                # 题干导入、排版、挖空及缓存边界
 │   ├── reviewRecovery.test.tsx         # 强训首评、换日、FSRS 等待与跨组回炉顺序
+│   ├── studyDeckProgress.test.tsx      # 累计复习、父子牌组、暂停卡、跨天与回炉去重
 │   ├── studyPerformance.test.ts        # 策略表、日志重放、配额与队列等价性
 │   ├── ui.test.tsx                     # 前端工作台完整交互流程 Vitest + jsdom 集成测试
 │   └── e2e/                            # Node 端到端交付产物与仓库规范校验套件
@@ -425,6 +427,8 @@ DMplanDatabase (schemaVersion = 1)
 - **主题切换。** [useThemeTransition](../src/core/useThemeTransition.ts) 只在 `startViewTransition` 的快照回调里用 `flushSync` 同步主题与图标。减少动画、接口缺失或启动过渡失败时走普通更新。连续点击时丢弃旧动画的回调。
 - **后台更新。** [AppUpdaterProvider](../src/components/AppUpdater.tsx) 持有 [useAppUpdater](../src/core/useAppUpdater.ts) 的状态。进度事件只触发顶栏、[更新弹窗](../src/components/AppUpdateDialog.tsx)和已打开的设置页刷新。卸载时取消订阅。弹窗状态由 React 管理，通知去重和异步响应顺序单独记录，避免不同版本共用下载和重启操作。
 
+**两种学习进度。** 顶栏按本轮队列计算通关张数。题卡上方的累计进度按牌组中的全部卡片计算，包含未到期、超出今日限额和暂停的卡片。进度条显示已复习比例，旁边的百分比显示剩余比例。进入学习时对历史评分中的卡片 ID 去重，本轮评分、标熟和撤回直接读取实时卡片状态。移动卡片后按当前牌组统计，删除的卡片不再参与计算。
+
 ### 6.2 业务视图与组件矩阵（`src/components/*.tsx`）
 
 | 组件文件 | 职责边界 |
@@ -432,6 +436,7 @@ DMplanDatabase (schemaVersion = 1)
 | [`Sidebar.tsx`](../src/components/Sidebar.tsx) | 定义 `NavTab`（10 视图），渲染左侧导航栏、DOM 测量滑动高亮指示器、左上角品牌关于入口、可展开多级牌组快捷树与待复习徽标、底部连续打卡入口与主题切换开关 |
 | [`TodayHub.tsx`](../src/components/TodayHub.tsx) | 今日学习中心：KPI 动态数字、学习模式选择器（`smart`/`review-only`/`passage`/`cram`）、完成度 SVG 圆环、各牌组快速开始卡片与按优先级排序着色的今日任务清单 |
 | [`DecksView.tsx`](../src/components/DecksView.tsx) | 牌组树管理器、多维度搜索/题型/状态筛选、卡片详情预览、新建/子牌组配置对话框（每日新卡/复习上限与目标保持率）、标熟/暂停/标星切换及 `.md`/`.tsv` 导出 |
+| [StudyDeckProgress.tsx](../src/components/StudyDeckProgress.tsx) | 学习页和完成页显示当前范围及全部牌组的累计进度。选父牌组时包含全部子牌组，全库学习时随当前卡切换牌组。首次评分或标熟计一张，跨天复习和回炉不重复计数。暂停卡保留原进度。 |
 | [`StudySessionModal.tsx`](../src/components/StudySessionModal.tsx) | 全屏沉浸式复习弹窗：自动区分常规闪卡居中布局（`860px`）与 `passage` 双栏学术阅读+粘性 TOC 布局（`1180px`/`1340px`）；支持交互式挖空、图片遮罩点击/全显、选择题即时判分、划词抽卡、`忘记`/`模糊` 当日重现队列插入、`Ctrl+Z` 撤销、快捷键（`Space`/`1-4`）及独立计时组件。撤回记录用链表保存卡片快照、评分和队列插入位置，避免每次评分都保留整份队列 |
 | [`ReaderStudio.tsx`](../src/components/ReaderStudio.tsx) | 三栏式 README / 长文渐进精读工作台：左侧支持书架文件夹分组收纳、流畅折叠动画、文件夹/书名双向搜索及一键按学科归档；中间按需切换章节与全文；右侧实时目录（TOC）与文本划词一键生成挖空闪卡 |
 | [`CardEditorStudio.tsx`](../src/components/CardEditorStudio.tsx) | 制卡与导入工作室（滑动指示器三子页）：`create`（支持 5 种题型编辑器、SVG 矢量图模板、题干/解析配图按钮与剪贴板截图粘贴/拖拽入库、图片遮罩绘制与右侧实时预览）、`import`（Markdown/TSV 粘贴或含伴随图片的本地多文件导入预览）、`agent`（挂载 `AgentOrganizePanel`） |

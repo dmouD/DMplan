@@ -49,6 +49,7 @@ import {
 import { renderRichMarkdown } from '../core/markdown';
 import { PomodoroController } from '../core/usePomodoro';
 import { RichContent } from './RichContent';
+import { StudyDeckProgress } from './StudyDeckProgress';
 import {
   ActiveHighlightPopover,
   SelectionFloatingToolbar,
@@ -132,6 +133,7 @@ interface StudySessionModalProps {
   db: DMplanDatabase;
   initialQueue: StudyCard[];
   mode: StudySessionMode;
+  sessionDeckId?: string | null;
   deckTitle: string;
   pomodoro?: PomodoroController;
   onRateCard: (
@@ -206,6 +208,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   db,
   initialQueue,
   mode,
+  sessionDeckId = null,
   deckTitle,
   pomodoro,
   onRateCard,
@@ -281,6 +284,13 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
 
   // Each card starts once and can have at most one future repeat in the queue.
   const totalUniqueCards = initialQueue.length;
+  // Keep the historical baseline across the answer and completion screens.
+  // This session's ratings and undo are reflected in the live card states.
+  const [ratedBeforeSession] = useState(() => {
+    const ids = new Set<string>();
+    for (const log of db.reviewLogs) ids.add(log.cardId);
+    return ids;
+  });
   const [graduatedCount, setGraduatedCount] = useState(0);
   const [pendingConsolidationCount, setPendingCount] = useState(() =>
     queue.reduce((count, item) => count + Number(item.consolidationsLeft > 0), 0)
@@ -663,6 +673,18 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     setActivePopoverHl({ highlightId, rect });
   }, []);
 
+  // A selected parent keeps its own scope while its children alternate.
+  // In a mixed session, retain the last card's deck on the completion screen.
+  const progressDeckId = sessionDeckId ?? currentCard?.deckId ?? queue[cursor - 1]?.card.deckId ?? null;
+  const deckProgress = (
+    <StudyDeckProgress
+      cards={db.cards}
+      decks={db.decks}
+      deckId={progressDeckId}
+      ratedBeforeSession={ratedBeforeSession}
+    />
+  );
+
   // Empty or Completed Session Screen
   if (!currentCard) {
     const accuracy =
@@ -711,7 +733,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
               SSP-MMC 随机最短路径算法已结合你的真实回忆反馈，为每张卡片锁定最低记忆总成本的下次遗忘临界点。
             </p>
 
-            <div className="stagger-children mb-7 grid grid-cols-3 gap-3">
+            <div className="stagger-children mb-4 grid grid-cols-3 gap-3">
               <div className="rounded-xl border bg-subtle px-2 py-4">
                 <div className="text-2xl font-bold tabular-nums text-primary">
                   {completedCount}
@@ -730,6 +752,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
               </div>
             </div>
 
+            <div className="mb-6">{deckProgress}</div>
             <Button
               type="button"
               size="xl"
@@ -748,6 +771,13 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     100,
     Math.round((graduatedCount / Math.max(1, totalUniqueCards)) * 100)
   );
+  const stageWidth = !isLongPassage
+    ? 'max-w-[860px]'
+    : rightPanelWidth > 460
+    ? 'max-w-[min(96vw,1860px)]'
+    : db.settings.readerWidth === 'wide'
+    ? 'max-w-[1620px]'
+    : 'max-w-[1500px]';
 
   const cardPersistence = computeMemoryPersistence(currentCard.fsrs);
   const cardHalflife = getCardHalflife(currentCard.fsrs);
@@ -1022,14 +1052,16 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
           <Progress
             value={progressPct}
             data-testid="study-session-progress-bar"
+            aria-label="本轮通关进度"
+            aria-valuenow={progressPct}
             title={`已通关进度 ${progressPct}%（${graduatedCount} / ${totalUniqueCards}）`}
             className="hidden h-1.5 w-28 bg-muted sm:block md:w-44"
           />
-          <span
-            data-testid="study-session-progress-count"
-            className="text-[13px] font-semibold whitespace-nowrap text-muted-foreground tabular-nums"
-          >
-            {graduatedCount} / {totalUniqueCards}
+          <span className="text-[13px] font-semibold whitespace-nowrap text-muted-foreground tabular-nums">
+            <span className="mr-1.5 hidden font-normal lg:inline">本轮通关</span>
+            <span data-testid="study-session-progress-count">
+              {graduatedCount} / {totalUniqueCards}
+            </span>
           </span>
           {pendingConsolidationCount > 0 && (
             <Badge
@@ -1162,6 +1194,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         className="flex-1 overflow-y-auto px-3 py-5 sm:px-6 sm:py-6"
         ref={stageRef}
       >
+        <div className={cn('mx-auto mb-4 w-full', stageWidth)}>{deckProgress}</div>
         {isLongPassage ? (
           <div
             ref={splitRowRef}
@@ -1169,11 +1202,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             data-testid="session-passage-split-row"
             className={cn(
               'mx-auto flex w-full flex-col items-stretch gap-4 lg:flex-row lg:items-start lg:gap-0',
-              rightPanelWidth > 460
-                ? 'max-w-[min(96vw,1860px)]'
-                : db.settings.readerWidth === 'wide'
-                ? 'max-w-[1620px]'
-                : 'max-w-[1500px]'
+              stageWidth
             )}
           >
             {/* Left Column: Long-Form Article Stream (scrolls freely down <main>) */}
@@ -1564,7 +1593,8 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
           <Card
             key={`card-${index}-${currentCard.id}`}
             className={cn(
-              'study-card-enter mx-auto w-full max-w-[860px] gap-0 px-5 py-7 shadow-card sm:px-10 sm:py-9',
+              'study-card-enter mx-auto w-full gap-0 px-5 py-7 shadow-card sm:px-10 sm:py-9',
+              stageWidth,
               navDirection === 'back' && 'is-back'
             )}
           >
