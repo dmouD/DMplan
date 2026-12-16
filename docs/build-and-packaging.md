@@ -37,15 +37,15 @@
 
 | 产物文件路径（位于 `build/` 下） | 目标系统与架构 | 说明 |
 | :--- | :--- | :--- |
-| `build/windows-amd64/DMplan.exe` | Windows 10 / 11 (`x64`) | **Windows 单文件桌面程序**（PE32+ GUI，纯 Go 零 CGO，内嵌 `dist/` 与图标资源，本次 1.1.6 构建约 18.34 MiB） |
-| `build/linux-amd64/dmplan` | Linux (`amd64`) | **纯 Go（`CGO_ENABLED=0`）ELF64 可执行文件**（仅通过 `purego` 动态引用标准 glibc `dlopen` 符号，无需编译期 GTK/WebKit 链接，本次 1.1.6 构建约 17.80 MiB） |
+| `build/windows-amd64/DMplan.exe` | Windows 10 / 11 (`x64`) | **Windows 单文件桌面程序**（PE32+ GUI，纯 Go 零 CGO，内嵌 `dist/` 与图标资源，1.1.6 复测版约 18.35 MiB） |
+| `build/linux-amd64/dmplan` | Linux (`amd64`) | **纯 Go（`CGO_ENABLED=0`）ELF64 可执行文件**（仅通过 `purego` 动态引用标准 glibc `dlopen` 符号，无需编译期 GTK/WebKit 链接，1.1.6 复测版约 17.81 MiB） |
 | `build/linux-amd64/dmplan_1.1.6_amd64.deb` | Ubuntu 20.04 / 22.04 / 24.04 & Debian (`amd64`) | **Debian 标准安装包**（声明 `libgtk-3-0` 与 WebKitGTK 依赖，含 `0755` 权限二进制、`.desktop`、`md5sums` 与 Hicolor 图标） |
 | `build/linux-amd64/dmplan-1.1.6-linux-amd64.tar.gz` | Linux (`amd64`) | **Linux 便携压缩包**（包含 `0755` 权限 `dmplan` 二进制与 `.desktop` 启动器文件） |
 | `build/smoke-artifacts/smoke-report.json` | Windows 冒烟校验报告 | 执行 `--smoke-test` 后生成的隔离自检报告 |
 
 > **防止覆盖旧包。** [stage-release.mjs](../scripts/stage-release.mjs) 会清空并重建整个 `dist-release/`。`pnpm run dist:all` 和 `pnpm run dist:stage` 都会触发清理。需要保留的包请先备份到该目录以外，或在独立源码副本构建。只做[人工审查](./code-review.md)时无需运行这两条命令。
 
-本次本地 1.1.6 在独立副本构建，完成后另存至 `dist-release/1.1.6/`，其中含 `windows/`、`linux/` 和 `SHA256SUMS`。这个版本子目录不会由脚本自动创建，下次清理也会受影响。
+本地 1.1.6 在独立副本构建。审查修复后的归档位于 `dist-release/1.1.6-reviewed/`，含 `windows/`、`linux/` 和 `SHA256SUMS`。较早的 `dist-release/1.1.6/` 仅供对照。两个目录使用相同的版本号和文件名，核对时请使用各自目录中的校验和。版本子目录由构建者另存，下次清理也会受影响。
 
 脚本默认输出的文件如下。Windows 安装版需要能找到 NSIS 的 `makensis`，否则脚本会跳过安装版。
 
