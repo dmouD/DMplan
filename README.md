@@ -1,6 +1,6 @@
 # DMplan — 跨平台抗遗忘学习与长文精读复习软件（Windows & Ubuntu）
 
-**DMplan** 是一款离线优先（Offline-First）、基于 **MyGo (`0.10.0`)** 纯 Go 宿主与系统原生 WebView（Windows **WebView2** / Ubuntu **WebKitGTK**）构建的现代化学习规划、闪卡记忆与长文渐进精读工作台（纯 Go `CGO_ENABLED=0`，单可执行文件体积约 13–14 MB）：
+**DMplan** 是一款离线优先（Offline-First）、基于 **MyGo (`0.10.0`)** 纯 Go 宿主与系统原生 WebView（Windows **WebView2** / Ubuntu **WebKitGTK**）构建的现代化学习规划、闪卡记忆与长文渐进精读工作台（纯 Go `CGO_ENABLED=0`）。
 
 - **清爽现代双主题视觉设计**：基于 **shadcn/ui (`new-york`) + Tailwind CSS v4** 构建薄荷青绿主色调与高留白卡片排版，支持**清爽白昼模式**与**夜间护眼深色模式**丝滑过渡切换，配备人体工学四档直觉反馈底栏（`认识 / 模糊 / 忘记 / 熟知`）、答案解析分隔线、一键标熟与 `Ctrl+Z` 评分撤回。
 - **点击「开始学习」后双版式自适应（闪卡模式 + 宽屏学术精读版式）**：
@@ -9,7 +9,7 @@
 - **双引擎科学抗遗忘调度内核（SSP-MMC + DHP 动态规划 / FSRS v5 自由切换）**：
   - **DHP 记忆动力学模型**（Difficulty - Halflife - P(recall)）：基于半衰期指数遗忘方程 $p(\Delta t, h) = 2^{-\Delta t / h}$ 与 18 级难度分层，动态追踪每张卡片的**记忆半衰期 $h$** 与 **0%–100% 记忆持久度（Memory Persistence）**。
   - **SSP-MMC 贝尔曼最优控制调度**（Stochastic-Shortest-Path Minimize-Memorization-Cost）：通过贝尔曼值迭代求解状态 $(d, h)$ 到长效记忆终点（$h_{\text{target}} = 360\text{ 天}$）的**最小总记忆时间成本**，个性化锁定每张卡片的**最佳遗忘临界点 $r^*(d, h)$**，并结合历史复习日志自动校准**个人记忆体质系数 $\eta$** 与**智能削峰负载均衡**。
-  - **「首评定长期、重现固当日」短时巩固闭环**：当天首次遇到卡片时，点击「认识」直接进入跨天最优周期；点击「模糊」或「忘记」自动排入当日队列后部进行 1～2 轮短时回炉巩固，且当日重现点击「认识」仅确认短时闭环，绝不虚增长期跨天间隔。
+  - **退出后继续回炉。** 默认算法下，首次点「忘记」需再答对两次，点「模糊」需再答对一次。同一学习日重新开始时，已经答过的卡计入间隔。回炉时点「认识」保留原来的跨天安排。FSRS 有分钟级学习步，重进时要看原定到期时间。强训不占用 SSP-MMC 的正常首评。撤回评分时保留新写的笔记、批注、星标和标熟状态。详见[回炉规则和复测结果](./docs/reviews/1.1.6.md)。
 - **五大核心卡片题型与全离线公式渲染**：内置本地打包 KaTeX 字体与渲染管线，无需联网即可渲染行内/独立 LaTeX 数学公式、代码块、GitHub 风格提示框（`[!NOTE]` / `[!TIP]` / `[!IMPORTANT]`），支持**问答题、填空挖空题、多选辨析题、图片拖拽框选遮罩题、长文精读题**。
 - **交互式 3D 藏书阁、多格式电子书与四色划线吸顶笔记**：支持离线导入 `.md` / `.mdx` / `.pdf`（最高 **500 MB** 流式分片秒开、内置离线 CJK 字库、支持单页 / 双页并排对开 + 奇偶错位 / 连续纵向滚动多页阅读与毛玻璃居中集中阅读模式）/ `.epub` 电子书，提供与经典效率书架两级目录 1:1 双向同步的**三级交互式 3D 藏书阁**（文件夹分类、滚轮/鼠标拖拽滑书、拟真翻页与右键封面配色编辑）；精读工作台与长文学习屏同步支持**四色荧光划线批注**、右侧可拖拽宽幅**吸顶 Markdown 笔记栏**（`Alt+N` 双栏对开）与结构化 `.md` 读书笔记一键导出，纯阅读藏书与复习牌组配额完全解耦。
 - **AI Agent 快速制卡与多格式导入导出**：内置 **[`dmplan-card-maker`](./docs/skills/dmplan-card-maker/SKILL.md)** 制卡技能与「Agent 快速整理」面板，支持一键拉起 4 款网页 AI 与 8 款主流本地 Coding Agent 自动携带制卡提示词，离线复制/导出 `SKILL.md`；同时支持 `README.md` / Markdown 章节拆解、CSV / TSV 批量导入导出以及 `.dmplan.json` 全量跨平台备份迁移。
@@ -20,8 +20,9 @@
 
 ## 一、 文档导航与快速运行指南
 
-详细架构说明、构建打包与 AI 制卡规范请查阅 `docs/` 目录：
+开发、审查和打包说明见 `docs/` 目录。
 
+- **[人工代码审查指南](./docs/code-review.md)** 和 **[1.1.6 审查记录](./docs/reviews/1.1.6.md)**
 - **[项目文档索引 (`docs/README.md`)](./docs/README.md)**
 - **[仓库架构与模块职责指南 (`docs/architecture.md`)](./docs/architecture.md)**
 - **[安装包构建与跨平台打包指南 (`docs/build-and-packaging.md`)](./docs/build-and-packaging.md)**
@@ -34,6 +35,8 @@
 
 ### 2. Windows 平台（纯 Go + WebView2）
 
+> `dist:all` 和 `dist:stage` 会清空并重建 `dist-release/`，包括其中的版本子目录。保留旧包时请先备份到该目录之外。只做代码审查可以直接运行[测试和浏览器预览](./docs/code-review.md)。
+
 ```powershell
 pnpm install
 pnpm run dev:desktop   # 启动 MyGo 开发桌面窗口（前端热更新 + Go IPC）
@@ -42,8 +45,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 ```
 
 - **发版归档目录（`dist-release/`）**：
-  - Windows（`dist-release/windows/`）：`dmplan-setup-1.1.5-amd64.exe`（NSIS 安装向导版）、`dmplan-portable-1.1.5-amd64.exe`（单文件便携版）、`dmplan-1.1.5-windows-amd64.tar.gz` 与 `update-windows-amd64.json`（Ed25519 签名自动更新归档、清单及可选 `.delta` 增量包）。
-  - Ubuntu / Linux（`dist-release/linux/`）：`dmplan_1.1.5_amd64.deb`、`dmplan-1.1.5-linux-amd64.tar.gz`、`update-linux-amd64.json` 与 `install.sh`。
+  - Windows（`dist-release/windows/`）：`dmplan-setup-1.1.6-amd64.exe`（NSIS 安装向导版）、`dmplan-portable-1.1.6-amd64.exe`（单文件便携版）、`dmplan-1.1.6-windows-amd64.tar.gz` 与 `update-windows-amd64.json`（Ed25519 签名自动更新归档、清单及可选 `.delta` 增量包）。
+  - Ubuntu / Linux（`dist-release/linux/`）：`dmplan_1.1.6_amd64.deb`、`dmplan-1.1.6-linux-amd64.tar.gz`、`update-linux-amd64.json` 与 `install.sh`。
 - **MyGo 编译输出目录**：`build/windows-amd64/DMplan.exe`、`build/linux-amd64/`。
 - **Windows 本地数据目录**：`%APPDATA%\DMplan\dmplan-store.json`（自动维护 `.bak` 滚动备份、`.tmp` 原子写入与每日 UTC 快照至 `backups/dmplan-YYYY-MM-DD.json`）。
 
@@ -51,7 +54,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 
 - **安装已生成的 `.deb` 软件包**（支持在 Windows 或 Linux 上执行 `pnpm run build:linux` 生成）：
   ```bash
-  sudo apt install ./build/linux-amd64/dmplan_1.1.5_amd64.deb
+  sudo apt install ./build/linux-amd64/dmplan_1.1.6_amd64.deb
   # 安装后可直接在系统应用启动器点击 DMplan 图标，或在终端执行：
   dmplan
   ```
@@ -72,7 +75,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 | :--- | :--- | :--- |
 | `Space` / `Enter` | 沉浸学习复习中 | 揭晓当前卡片答案、解析与遮罩 |
 | `1` / `2` / `3` / `4` | 揭晓答案后 | 默认 SSP-MMC 模式下依次对应左起 **认识 (1) / 模糊 (2) / 忘记 (3) / 熟知 (4)** |
-| `Ctrl + Z` | 沉浸学习复习中 | 撤回上一张卡片的评分并回退状态 |
+| `Z` / `Backspace` / `Ctrl + Z` | 学习窗口，焦点在输入框外 | 撤回上一笔评分，可连续撤回 |
 | `Esc` | 沉浸学习复习 / 关于页 | 保存专注时长退出学习屏，或关闭全屏星空关于页返回上一视图 |
 | `Ctrl + N` | 主工作台 | 快速打开五题型富文本制卡器（番茄钟强制专注锁开启时自动屏蔽） |
 | `Ctrl + I` | 主工作台 | 快速打开 `README.md` / Markdown / TSV 批量导入器（强制专注锁开启时自动屏蔽） |
@@ -114,6 +117,6 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 ├── packaging/linux/
 │   └── dmplan.desktop            # Linux 桌面启动器模板（LF 换行）
 ├── scripts/                      # Windows (.ps1) / Linux (.py / .sh) / Node (.mjs) 构建、重签名与归档脚本
-├── docs/                         # 架构指南 (architecture.md)、打包指南 (build-and-packaging.md) 与内置制卡 Skill
-└── tests/                        # Go 单测配套的前端算法 (core.test.ts)、UI 集成 (ui.test.tsx) 与 E2E 校验套件
+├── docs/                         # 架构、人工审查 (code-review.md)、打包指南与制卡 Skill
+└── tests/                        # 调度、Markdown、性能等价性、UI 集成与 E2E 校验套件
 ```
