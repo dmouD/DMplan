@@ -54,7 +54,7 @@
 +------------------------------------------------------------------------------+
 | 前端工作台 (React 19 + Vite, 运行于 WebView / 浏览器 / jsdom)                |
 |                                                                              |
-|  [24 个视图/组件 src/components/*.tsx] <---> [src/App.tsx 中央 db 状态 & 路由]  |
+|  [业务视图与组件 src/components/*.tsx] <---> [src/App.tsx 中央 db 状态 & 路由]  |
 |             |                                     |           ^              |
 |             v                                     | 180ms防抖 | 初始化/事件   |
 |  [src/core/ 领域引擎]                              v           |              |
@@ -176,16 +176,22 @@ studyplan_app/
 │   │   ├── seedData.ts                 # createEmptyDatabase() 与含 SVG 遮罩图的演示牌组 createSeedDatabase()
 │   │   ├── sspMmc.ts                   # DHP 记忆动力学 + SSP-MMC 贝尔曼最优控制 + 当日巩固 + 个人体质因子 + 削峰
 │   │   ├── storage.ts                  # MyGo / localStorage 双模存储、版本迁移、安全只读降级、更新器封装
-│   │   └── usePomodoro.ts              # 根级常驻番茄钟 Hook（跨页面计时与强制专注锁）
+│   │   ├── useAppUpdater.ts            # 更新检查、订阅与释放、下载和重启
+│   │   ├── useDatabasePersistence.ts   # 防抖保存、离开窗口时写入、重启前等待
+│   │   ├── usePomodoro.ts              # 根级常驻番茄钟 Hook（跨页面计时与强制专注锁）
+│   │   └── useThemeTransition.ts       # 主题切换、过渡快照与旧回调清理
 │   └── components/
 │       ├── ui/                         # 19 个 shadcn/ui（new-york）基础组件
 │       ├── AboutStarfieldView.tsx      # 60fps Canvas 深空银河关于页（旋转天穹、光谱恒星、星座连线、流星）
 │       ├── AgentOrganizePanel.tsx      # 网页 AI 与本地 Coding Agent 深链启动器（?raw 嵌入制卡 Skill）
 │       ├── AnimatedNumber.tsx          # 数值平滑递增动效组件
+│       ├── AppUpdater.tsx              # 更新状态与顶栏、设置页的连接
+│       ├── AppUpdateDialog.tsx         # 发行说明、下载进度、忽略版本与重启
 │       ├── BookImportModal.tsx         # 书架专属多格式书籍导入弹窗与拖拽上传（.md/.mdx/.pdf/.epub）
 │       ├── Bookshelf3DGallery.tsx      # 交互式 3D 立式书脊长廊与双页扉页导读展开组件
 │       ├── CardEditorStudio.tsx        # 5 题型制卡工作台、图片遮罩绘制、批量导入与 AI 整理宿主
 │       ├── CheckInCalendarView.tsx     # 坚持打卡月历与每日详情检查器
+│       ├── DeckWorkspace.tsx           # 牌组操作、移动卡片、导出和编辑选择
 │       ├── DecksView.tsx               # 多级牌组树、分批渐进挂载卡片浏览、标熟/暂停/导出管理
 │       ├── PassageHighlightOverlay.tsx # 划词上方悬浮 4 色荧光笔/想法气泡条与点击染色区编辑气泡
 │       ├── PassageNoteEditor.tsx       # 随章/全书离线 Markdown 笔记编辑器（公式栏、SVG、Ctrl+V 贴图与同屏预览）
@@ -193,6 +199,7 @@ studyplan_app/
 │       ├── PdfCanvasReader.tsx         # 离线高清原版 PDF 页面画布与可选文字层阅读器
 │       ├── PlannerDatePicker.tsx       # 视口自适应悬浮完整月历选择器（含快捷日期与当日计划状态点）
 │       ├── PlannerFocusView.tsx        # 当日学习任务清单、番茄钟严格锁全屏遮罩与假期顺延
+│       ├── ReaderWorkspace.tsx         # 书架整理、摘录制卡、批注与笔记写入
 │       ├── ReaderStudio.tsx            # 渐进精读工作台（书架收纳、4 色荧光染色、对开分屏笔记本与 .md 笔记导出）
 │       ├── RichContent.tsx             # 封装 renderRichMarkdown、非侵入式高亮染色与 Lightbox 放大预览
 │       ├── SettingsDataView.tsx        # 外观/调度/更新配置、数据目录打开、备份导出导入与清理
@@ -203,6 +210,9 @@ studyplan_app/
 │       ├── TodayHub.tsx                # 今日学习总览、学习模式选择、完成度圆环与今日任务
 │       └── TutorialView.tsx            # 6 步交互式图形新手教程
 ├── tests/
+│   ├── appUpdater.test.tsx            # 订阅清理、通知去重、版本与异步进度
+│   ├── themeTransition.test.tsx       # 主题快照、动画降级、快速切换与清理
+│   ├── updateRelaunch.test.tsx        # 重启等待、保存失败与退出窗口
 │   ├── core.test.ts                    # 核心领域算法与存储适配器 Vitest 单测
 │   ├── markdown.test.ts                # 题干导入、排版、挖空及缓存边界
 │   ├── reviewRecovery.test.tsx         # 强训首评、换日、FSRS 等待与跨组回炉顺序
@@ -368,7 +378,7 @@ DMplanDatabase (schemaVersion = 1)
 
 ## 5. 前端核心领域引擎（`src/core/`）
 
-`src/core/` 下全部模块均为**纯 TypeScript 实现**（除 `storage.ts` 封装宿主适配、`usePomodoro.ts` 为 React Hook 外），不依赖任何桌面原生 API，可在浏览器与 `jsdom` 测试环境直接运行：
+`src/core/` 包含 TypeScript 领域逻辑和 React Hook。桌面功能由 [storage.ts](../src/core/storage.ts) 适配，可在浏览器或 `jsdom` 中使用替身验证。
 
 | 模块 | 核心导出与算法/职责说明 |
 | :--- | :--- |
@@ -379,6 +389,9 @@ DMplanDatabase (schemaVersion = 1)
 | [`src/core/importer.ts`](../src/core/importer.ts) | **结构化导入与导出**：<br>- `parseMarkdownToStudyPack`：按 `#..###` 标题拆分为 `ReadingDocument` 与 `ReadingSection[]`，自动三路抽卡——含 `{{...}}` 段落生成 `cloze` 卡、不含显式挖空且长度 `>= 45` 字符的章节生成 `passage` 精读卡（附自检要点）、`- **术语**：解释` 结构提取概念 `cloze` 卡；<br>- `parseDelimitedCards`：兼容 CSV/TSV（支持引号转义、`<br/>` 换行还原与表头跳过）；<br>- `exportDeckToMarkdown` / `exportDeckToTSV` 与备份校验 `validateImportedDatabase`。 |
 | [`src/core/analytics.ts`](../src/core/analytics.ts) | **树形统计、队列编排与看板计算**：<br>- `buildDeckTree`（含 `createsCycle` 环检测防死循环）与 `getDescendantDeckIds`；<br>- `computeDeckStats`（聚合同级与子牌组今日额度与平均保持率）；<br>- `buildStudyQueue` 支持 5 种模式（`smart` 按 3:1 交错到期复习与当日新卡、`review-only`、`new-only`、`passage`、`cram`）；<br>- `computeStreakSummary`、`computeHeatmapGrid`（24 周）、`computeReviewForecast`（14 天）、`computeMaturityBreakdown`、`buildForgettingCurveSeries`。 |
 | [`src/core/seedData.ts`](../src/core/seedData.ts) | `createEmptyDatabase()` 返回纯净空白初始库（默认首次启动状态）；`createSeedDatabase()` 生成含 4 个牌组、11 张覆盖全部 5 题型的示例卡片（含内联 SVG 马尔可夫决策过程图像遮罩卡）与 21 天复习历史的可选演示库。 |
+| [useAppUpdater.ts](../src/core/useAppUpdater.ts) | 启动检查、订阅、同版本提醒去重和更新命令。旧响应不能覆盖实时进度。 |
+| [useDatabasePersistence.ts](../src/core/useDatabasePersistence.ts) | 追踪待保存修改与正在进行的写入。更新重启等待写入成功，失败时保留待重试的数据。 |
+| [useThemeTransition.ts](../src/core/useThemeTransition.ts) | 维护主题切换意图并清理动画回调，加载或恢复备份时直接同步主题。 |
 | [`src/core/usePomodoro.ts`](../src/core/usePomodoro.ts) | **根级常驻番茄钟 Hook**：提升至 `App.tsx` 根节点执行，确保切换标签页或进入 `StudySessionModal` 全屏复习时倒计时不中断、不重置；提供 `strictLock` 强制专注锁及 `StrictMode` 安全的单次完成事件回调。 |
 
 ### 5.1 从评分到恢复回炉
@@ -405,13 +418,12 @@ DMplanDatabase (schemaVersion = 1)
 
 ### 6.1 根应用壳与状态编排（[`src/App.tsx`](../src/App.tsx)）
 
-`App.tsx` 是整个前端工作台的协调中心：
+[App](../src/App.tsx) 持有工作区数据库、页面选择、全局快捷键和学习会话。严格专注时拦截跨页导航。评分和撤回路径见上文的学习会话说明。
 
-- **中央状态与防抖持久化**：唯一可变状态 `db` 存放在 React state 中，同时镜像至 `dbRef.current`。任何状态变更触发 `180ms` 防抖自动保存（`saveDMplanDatabase`）；并在 `visibilitychange`（切后台/隐藏）、`pagehide`、`beforeunload` 与卸载时调用 `flushPendingSave()` 立即刷盘，防止最后一次操作丢失。首次加载后通过 `skipAutoSaveDbRef` 跳过冗余回写。
-- **平滑主题与排版切换**：`applyThemeSmoothly` 结合 `flushSync`、`View Transitions API`（`document.startViewTransition`）与 `html.theme-switching` 类，实现明暗主题 165ms 无撕裂过渡，并同步 `<html data-theme>`、`data-font-scale` 与 `data-reader-width`。
-- **10 视图导航与全局快捷键**：通过 `NavTab` 切换 10 个视图（`today`, `decks`, `reader`, `editor`, `stats`, `planner`, `tutorial`, `calendar`, `about`, `settings`）；当 `pomodoro.isStrictlyLocked` 为真时拦截跨页导航。非复习/非锁定状态下监听全局快捷键 `Ctrl/Cmd+N`（跳转新建卡片）与 `Ctrl/Cmd+I`（跳转批量导入）。
-- **按需加载。** 牌组、学习、精读、制卡、教程和更新说明中的富文本通过 `React.lazy` 与 `Suspense` 按需加载。KaTeX 样式由 [RichContent](../src/components/RichContent.tsx) 引入。
-- **学习会话与更新闭环**：将 `scheduleSspMmc` / `scheduleFSRS` 的评分结果、当天首次巩固标记及 `Ctrl+Z` 撤销逻辑注入 `StudySessionModal`；订阅 `subscribeAppUpdateState` 管理启动静默检查、顶栏后台下载胶囊与发行说明（`RichContent` Markdown 渲染）更新弹窗。
+- **按需加载。** [DeckWorkspace](../src/components/DeckWorkspace.tsx) 负责牌组操作，[ReaderWorkspace](../src/components/ReaderWorkspace.tsx) 负责书架、划线和笔记写入。两者随对应页面加载。学习、制卡、教程和更新说明富文本也通过 `React.lazy` 与 `Suspense` 加载。
+- **自动保存。** [useDatabasePersistence](../src/core/useDatabasePersistence.ts) 跳过首次读取，编辑后防抖 180 ms。隐藏窗口时主动保存，退出时立即将最新修改交给宿主。应用内重启会等正在写入的数据保存成功。发生错误时保留待保存标记，允许再次尝试。
+- **主题切换。** [useThemeTransition](../src/core/useThemeTransition.ts) 只在 `startViewTransition` 的快照回调里用 `flushSync` 同步主题与图标。减少动画、接口缺失或启动过渡失败时走普通更新。连续点击时丢弃旧动画的回调。
+- **后台更新。** [AppUpdaterProvider](../src/components/AppUpdater.tsx) 持有 [useAppUpdater](../src/core/useAppUpdater.ts) 的状态。进度事件只触发顶栏、[更新弹窗](../src/components/AppUpdateDialog.tsx)和已打开的设置页刷新。卸载时取消订阅。弹窗状态由 React 管理，通知去重和异步响应顺序单独记录，避免不同版本共用下载和重启操作。
 
 ### 6.2 业务视图与组件矩阵（`src/components/*.tsx`）
 

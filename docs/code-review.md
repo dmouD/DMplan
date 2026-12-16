@@ -16,6 +16,7 @@ $base = git merge-base main HEAD
 git diff --stat $base
 git diff --check $base
 git diff $base -- src/core/sspMmc.ts src/core/analytics.ts src/components/StudySessionModal.tsx src/App.tsx
+git diff $base -- src/core/useAppUpdater.ts src/core/useDatabasePersistence.ts src/core/useThemeTransition.ts
 git ls-files --others --exclude-standard
 ```
 
@@ -31,6 +32,9 @@ git ls-files --others --exclude-standard
 | 退出再进入 | [App](../src/App.tsx) 的 `handleStartSession` → [analytics](../src/core/analytics.ts) 的 `buildStudyQueue` → [sspMmc](../src/core/sspMmc.ts) 的 `getTodayReviewProgress` | 用同一批日志恢复后，次数、位置和可复习时间是否与退出前一致？队列空了还会执行什么？ |
 | 撤回评分 | [StudySessionModal](../src/components/StudySessionModal.tsx) 的 `handleUndo` → [App](../src/App.tsx) 的 `handleUndoRating` | 是否只撤回目标日志、调度字段和插入的那次回炉？后来写的笔记、星标和标熟状态还在吗？ |
 | Markdown 与旧批注 | [importer](../src/core/importer.ts) → [markdown](../src/core/markdown.ts) → [RichContent](../src/components/RichContent.tsx) → [domHighlighter](../src/core/domHighlighter.ts) | 先对照导入原文、可见正文和批注摘录 `quote`。哪一步开始不一致？ |
+| 更新进度与提醒 | [useAppUpdater](../src/core/useAppUpdater.ts) 的 `onProgress` → [顶栏](../src/components/AppUpdater.tsx)和[弹窗](../src/components/AppUpdateDialog.tsx) | 卸载时是否退订？同一版本会重复提醒吗？旧响应能否覆盖就绪事件？切换目标版本后还能重启旧版吗？ |
+| 重启前保存 | [useAppUpdater](../src/core/useAppUpdater.ts) 的 `relaunch` → [useDatabasePersistence](../src/core/useDatabasePersistence.ts) 的 `flushPendingSave` | 保存已经发出时会不会提前重启？写入失败后能否保留修改并再次保存？ |
+| 明暗主题 | [useThemeTransition](../src/core/useThemeTransition.ts) 的 `applyThemeSmoothly` → 快照回调、超时与清理 | `flushSync` 是否只在过渡回调中运行？连续切换时最后一次选择、图标、页面和保存结果是否一致？ |
 | 加载与内存 | [App](../src/App.tsx) 的 `React.lazy` → [ReaderStudio](../src/components/ReaderStudio.tsx) 的 `fullText` → [markdown](../src/core/markdown.ts) 的缓存 | 初始页加载了什么？切回章节后，大文档的全文节点是否释放？重复操作后保留的对象是否持续增长？ |
 
 **手算一遍回炉顺序。** 在默认 SSP-MMC 下，按出题顺序将六张新卡记作 A 至 F。A 点「忘记」，B、C 点「认识」，退出再进入智能学习。若没有其他卡穿插，此时待答顺序为 D、A、E、F。D 点「认识」，接着给首次回炉的 A 点「认识」。A 还剩一次，排到队尾。此时再退出重进，预期是 E、F、A。若 A 最初点的是「模糊」，答完 B、C 后还需隔两张，顺序应为 D、E、A、F。
@@ -55,6 +59,8 @@ pnpm run dev
 {{c1::取数::指令}}  ~~删去~~  $x^2$
 ```
 
+**复核根组件拆分。** 在测试库里快速切换两次主题，刷新后检查颜色与图标。打开牌组并移动一张卡，再到精读页写一条笔记，切换标签后回来核对。设置系统减少动态效果后再切换主题。订阅、下载乱序和保存失败用下一节的模拟桌面接口测试复现，无需实际下载更新或破坏磁盘权限。
+
 **长文与内存。** 用相同的测试文档分别打开章节、全文，再切回章节。重复 5 次。在浏览器开发者工具的「性能」与「内存」面板，比较每轮切换耗时、回收后的堆大小及残留的全文节点。保持文档、设备、构建模式一致，首次打开和再次打开分开记录。入口脚本体积不能代表运行时内存占用。
 
 ## 4. 用测试复核判断
@@ -65,6 +71,7 @@ pnpm run dev
 pnpm exec vitest run tests/core.test.ts -t "resumes"
 pnpm exec vitest run tests/markdown.test.ts tests/studyPerformance.test.ts
 pnpm exec vitest run tests/reviewRecovery.test.tsx
+pnpm exec vitest run tests/appUpdater.test.tsx tests/updateRelaunch.test.tsx tests/themeTransition.test.tsx
 pnpm exec vitest run tests/ui.test.tsx -t "resumes pending consolidation|keeps later notes|skips mastered cards|retains fractional seconds"
 ```
 
