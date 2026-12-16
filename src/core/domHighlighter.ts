@@ -158,10 +158,7 @@ function scoreContextSimilarity(a: string, b: string, fromEnd: boolean): number 
   return matches / len;
 }
 
-function locateHighlightSpan(
-  fullText: string,
-  hl: PassageHighlight
-): { start: number; end: number } | null {
+function locateHighlightSpan(fullText: string, hl: PassageHighlight) {
   const rawQuote = hl.quote.trim();
   if (!rawQuote) return null;
 
@@ -196,12 +193,9 @@ function locateHighlightSpan(
   }
 
   if (candidates.length === 0) return null;
-  if (candidates.length === 1 || (!hl.prefix && !hl.suffix)) {
-    return candidates[0];
-  }
-
   let best = candidates[0];
   let bestScore = -1;
+  let tied = false;
   for (const cand of candidates) {
     let score = 0;
     if (hl.prefix) {
@@ -215,9 +209,65 @@ function locateHighlightSpan(
     if (score > bestScore) {
       bestScore = score;
       best = cand;
+      tied = false;
+    } else if (score === bestScore) {
+      tied = true;
     }
   }
-  return best;
+  return { ...best, score: bestScore, tied };
+}
+
+/**
+ * Recreate the old visible text from the same Markdown to distinguish "67"
+ * from "6~7". Keep the old DOM inert and only accept the delimiter changes
+ * introduced by the new tokenizer.
+ */
+function legacyHighlightIndex(root: HTMLElement, fullText: string, legacyHtml: string) {
+  const body = root.ownerDocument.implementation.createHTMLDocument('').body;
+  body.innerHTML = legacyHtml;
+  const text = buildVirtualStream(body).fullText;
+  if (text === fullText) return null;
+
+  // One-based offsets leave zero for old ** markers with no visible counterpart.
+  const offsets = new Uint32Array(text.length);
+  let current = 0;
+  for (let old = 0; old < text.length;) {
+    if (text[old] === fullText[current]) {
+      offsets[old++] = ++current;
+    } else if (text.startsWith('**', old)) {
+      old += 2;
+    } else if (fullText[current] === '~') {
+      current++;
+    } else {
+      return null;
+    }
+  }
+  return current === fullText.length ? { text, offsets } : null;
+}
+
+function resolveHighlight(
+  fullText: string,
+  hl: PassageHighlight,
+  getLegacyIndex: (fullText: string) => ReturnType<typeof legacyHighlightIndex>
+) {
+  const exact = locateHighlightSpan(fullText, hl);
+  const maxScore = Number(Boolean(hl.prefix)) + Number(Boolean(hl.suffix));
+  if (exact && exact.score === maxScore) return exact;
+  const numericRange = /\p{Nd}[%％‰℃℉°]?[+＋−－-]?\p{Nd}/u.test(hl.quote) && fullText.includes('~');
+  if (!hl.quote.includes('**') && !numericRange) return exact;
+
+  const legacy = getLegacyIndex(fullText);
+  if (!legacy) return exact;
+  const match = locateHighlightSpan(legacy.text, hl);
+  if (!match || match.tied || (exact && exact.score >= match.score)) return exact;
+  // Never redirect a bare number or a current exact match on weak context.
+  if ((exact || /^\p{Nd}+$/u.test(hl.quote.trim())) && match.score < 1) return exact;
+
+  let { start, end } = match;
+  while (start < end && !legacy.offsets[start]) start++;
+  while (start < end && !legacy.offsets[end - 1]) end--;
+  if (start === end) return exact;
+  return { start: legacy.offsets[start] - 1, end: legacy.offsets[end - 1] };
 }
 
 function createMarkElement(id: string, color: HighlightColor, hasNote: boolean): HTMLElement {
@@ -234,17 +284,29 @@ function createMarkElement(id: string, color: HighlightColor, hasNote: boolean):
 export function applyPassageHighlights(
   root: HTMLElement,
   highlights: PassageHighlight[],
-  hideHighlights = false
+  hideHighlights = false,
+  getLegacyHtml?: () => string
 ): void {
   unwrapExistingHighlights(root);
   if (hideHighlights || !highlights || highlights.length === 0) return;
 
+  // Lazily build at most one projection per paint. No extra retained book or
+  // lookup table after painting, and normal current selections skip it entirely.
+  let legacy: ReturnType<typeof legacyHighlightIndex> | undefined;
+  const getLegacyIndex = (fullText: string) => {
+    if (legacy === undefined) {
+      legacy = getLegacyHtml
+        ? legacyHighlightIndex(root, fullText, getLegacyHtml())
+        : null;
+    }
+    return legacy;
+  };
   for (const hl of highlights) {
     if (!hl.quote || !hl.quote.trim()) continue;
     const { segments, fullText } = buildVirtualStream(root);
     if (!fullText) break;
 
-    const span = locateHighlightSpan(fullText, hl);
+    const span = resolveHighlight(fullText, hl, getLegacyIndex);
     if (!span) continue;
 
     const color: HighlightColor = hl.color || 'emerald';

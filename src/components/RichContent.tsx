@@ -7,6 +7,7 @@ import React, {
   useState,
 } from 'react';
 import { createPortal } from 'react-dom';
+import 'katex/dist/katex.min.css';
 import { RotateCcw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { PassageHighlight } from '../types/models';
 import { renderRichMarkdown, TocItem } from '../core/markdown';
@@ -45,7 +46,7 @@ function clampZoom(z: number): number {
   return Math.min(MAX_LIGHTBOX_ZOOM, Math.max(MIN_LIGHTBOX_ZOOM, Number(z.toFixed(3))));
 }
 
-export const RichContent: React.FC<RichContentProps> = ({
+export const RichContent = React.memo(function RichContent({
   markdown,
   renderedHtml,
   revealAllCloze = false,
@@ -56,7 +57,7 @@ export const RichContent: React.FC<RichContentProps> = ({
   hideHighlights = false,
   onClickHighlight,
   proseRef,
-}) => {
+}: RichContentProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [lightbox, setLightbox] = useState<LightboxTarget | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -100,7 +101,7 @@ export const RichContent: React.FC<RichContentProps> = ({
     };
   }, [lightbox, resetLightboxTransform]);
 
-  const setCombinedRef = (el: HTMLDivElement | null) => {
+  const setCombinedRef = useCallback((el: HTMLDivElement | null) => {
     containerRef.current = el;
     if (!proseRef) return;
     if (typeof proseRef === 'function') {
@@ -108,7 +109,7 @@ export const RichContent: React.FC<RichContentProps> = ({
     } else {
       (proseRef as React.MutableRefObject<HTMLDivElement | null>).current = el;
     }
-  };
+  }, [proseRef]);
 
   const html = useMemo(() => {
     if (renderedHtml !== undefined) return renderedHtml;
@@ -117,6 +118,9 @@ export const RichContent: React.FC<RichContentProps> = ({
       revealedClozeKeys,
     }).html;
   }, [markdown, renderedHtml, revealAllCloze, revealedClozeKeys]);
+  // Reusing the prop object prevents React from replacing the DOM (and highlights)
+  // when only lightbox state, the timer, or a parent callback changed.
+  const innerHtml = useMemo(() => ({ __html: html }), [html]);
 
   // Non-invasively paint or unwrap persistent multi-color passage highlights onto rendered DOM
   useLayoutEffect(() => {
@@ -128,11 +132,18 @@ export const RichContent: React.FC<RichContentProps> = ({
       }
       return;
     }
-    applyPassageHighlights(root, highlights, hideHighlights);
-  }, [html, highlights, hideHighlights]);
+    applyPassageHighlights(root, highlights, hideHighlights, () =>
+      renderRichMarkdown(markdown, {
+        revealAllCloze,
+        revealedClozeKeys,
+        legacyDelimiters: true,
+      }).html
+    );
+  }, [html, markdown, highlights, hideHighlights, revealAllCloze, revealedClozeKeys]);
 
   // Hydrate any <img data-dmplan-media="..."> elements whose blob/data URL isn't populated yet
   useEffect(() => {
+    if (!html.includes('data-dmplan-media')) return;
     const root = containerRef.current;
     if (!root) return;
     let disposed = false;
@@ -302,7 +313,7 @@ export const RichContent: React.FC<RichContentProps> = ({
         ref={setCombinedRef}
         className={`dmplan-prose ${className}`}
         onClick={handleClick}
-        dangerouslySetInnerHTML={{ __html: html }}
+        dangerouslySetInnerHTML={innerHtml}
       />
 
       {lightbox &&
@@ -433,4 +444,4 @@ export const RichContent: React.FC<RichContentProps> = ({
         )}
     </>
   );
-};
+});
