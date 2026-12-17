@@ -189,6 +189,7 @@ interface StudySessionModalProps {
     note?: string;
     prefix?: string;
     suffix?: string;
+    mathAnchor?: PassageHighlight['mathAnchor'];
     makeCloze?: boolean;
   }) => void;
   onUpdatePassageHighlight?: (params: {
@@ -1711,6 +1712,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
                   note,
                   prefix: selectionAnchor.prefix,
                   suffix: selectionAnchor.suffix,
+                  mathAnchor: selectionAnchor.mathAnchor,
                   makeCloze,
                 });
               } else {
@@ -1721,6 +1723,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
                   color,
                   prefix: selectionAnchor.prefix,
                   suffix: selectionAnchor.suffix,
+                  mathAnchor: selectionAnchor.mathAnchor,
                 };
                 setLocalFallbackHighlights((prev) => ({
                   ...prev,

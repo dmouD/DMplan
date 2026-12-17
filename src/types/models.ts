@@ -46,6 +46,8 @@ export interface PassageHighlight {
   color: HighlightColor;
   prefix?: string;          // Preceding plain-text context for exact DOM disambiguation
   suffix?: string;          // Following plain-text context for exact DOM disambiguation
+  // Stable across reveal/hide and independent of the text before the formula.
+  mathAnchor?: { key: string; occurrence: number; offset: number };
   sectionId?: string;       // Section association when created in whole-doc mode
   createdCardId?: string;
   createdAt?: string;

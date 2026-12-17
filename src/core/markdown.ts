@@ -36,6 +36,16 @@ export interface RenderedMarkdownResult {
   clozes: ClozeTokenInfo[];
 }
 
+// Identify the original TeX, including its cloze tokens, without putting
+// the hidden answer into the rendered page. Equal formulas share a key.
+function formulaKey(tex: string, display: boolean): string {
+  let hash = 2166136261;
+  for (let i = 0; i < tex.length; i++) {
+    hash = Math.imul(hash ^ tex.charCodeAt(i), 16777619);
+  }
+  return `${display ? 'd' : 'i'}-${tex.length}-${(hash >>> 0).toString(36)}`;
+}
+
 class StudyMarkdownTokenizer extends Tokenizer {
   override emStrong(src: string, maskedSrc: string, prevChar = '') {
     if (src.startsWith('**') && src[2] !== '*') {
@@ -425,13 +435,14 @@ export function renderRichMarkdown(
         strict: false,
         trust: false,
       });
+      const mathAttrs = ` data-dmplan-math="${formulaKey(tex.trim(), displayMode)}"`;
       const interactiveAttrs = firstMaskedKey
         ? ` data-cloze-key="${firstMaskedKey}" style="cursor:pointer" title="点击揭晓公式填空"`
         : '';
       mathVault.push(
         displayMode
-          ? `<div class="dmplan-math-block${firstMaskedKey ? ' has-masked-cloze' : ''}"${interactiveAttrs}>${rendered}</div>`
-          : `<span class="dmplan-math-inline${firstMaskedKey ? ' has-masked-cloze' : ''}"${interactiveAttrs}>${rendered}</span>`
+          ? `<div class="dmplan-math-block${firstMaskedKey ? ' has-masked-cloze' : ''}"${mathAttrs}${interactiveAttrs}>${rendered}</div>`
+          : `<span class="dmplan-math-inline${firstMaskedKey ? ' has-masked-cloze' : ''}"${mathAttrs}${interactiveAttrs}>${rendered}</span>`
       );
     } catch {
       mathVault.push(`<code>${escapeHtml(processedTex)}</code>`);
@@ -567,6 +578,7 @@ export function renderRichMarkdown(
       'g',
     ],
     ADD_ATTR: [
+      'data-dmplan-math',
       'data-cloze-key',
       'data-cloze-group',
       'aria-hidden',

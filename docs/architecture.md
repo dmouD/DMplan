@@ -169,7 +169,7 @@ studyplan_app/
 │   │   ├── analytics.ts                # 牌组树（含环检测）、单遍聚合统计、学习队列、连续打卡、24 周热力图、预测
 │   │   ├── deckReviewProgress.ts       # 全库及多级牌组的累计复习张数
 │   │   ├── bookParsers.ts              # MDX / EPUB / PDF 多格式离线解析、封面提取与布纹书脊主题配色引擎
-│   │   ├── domHighlighter.ts           # 非侵入式 DOM 文本节点/内联公式 4 色荧光染色、上下文锚点定位与滚动闪烁
+│   │   ├── domHighlighter.ts           # 正文、行内公式和块级公式的选区定位、批注高亮与滚动闪烁
 │   │   ├── fsrs.ts                     # FSRS v4.5/v5 调度引擎、遗忘曲线、假期顺延与日期键工具
 │   │   ├── importer.ts                 # Markdown 拆节抽卡、长文笔记导出、CSV/TSV 导入导出与备份校验
 │   │   ├── markdown.ts                 # 离线富文本渲染管道（代码/公式/SVG 保护、KaTeX、挖空、Callout、TOC、DOMPurify、LRU 缓存）
@@ -427,6 +427,7 @@ DMplanDatabase (schemaVersion = 1)
 
 - **调度计算。** SSP-MMC 建表先按难度、半衰期和候选保持率预计算状态转移，再进行贝尔曼迭代。网格使用二分查找。全局队列以牌组 ID 查找对应的根牌组，一次分配候选卡，按到期优先级排序并轮流取新卡。
 - **富文本。** `StudyMarkdownTokenizer` 在渲染时兼容中文标点旁的加粗和 `6~7`、`40%~60%`、`-6~-3` 等范围。导入的 Markdown 原文保持不变。学习页复用已解析的正面 HTML，隐藏的普通挖空答案在揭晓时才解析行内格式。
+- **公式批注。** [Markdown 渲染器](../src/core/markdown.ts) 从挖空替换前的 TeX 和显示方式生成公式标识。选区和高亮共用 KaTeX 可见字符的顺序，排除隐藏的 MathML 和「注」徽标。公式内的摘录附带可选的 `mathAnchor`，记录标识、同式出现序号和公式内偏移。恢复时只在对应公式内核对原文，答案遮挡时暂不显示。旧记录缺少定位信息时，按原文及上下文匹配。遇到已遮挡的公式和上下文不符的同名词时，用独立文档校对完整公式，避免将批注移到正文。原始笔记保持不变。
 - **旧划线。** [domHighlighter.ts](../src/core/domHighlighter.ts) 优先匹配当前可见正文。疑似受旧排版影响的摘录才会按需重建旧版文本，结合前后文定位。每轮绘制最多建立一次临时映射，原始摘录不变。上下文不足以区分多个位置时不猜测。
 - **渲染缓存。** LRU 最多 36 条。按键与结果 HTML 的 JavaScript 字符串长度合计，单条上限 524,288，总上限 2,097,152，单位为 UTF-16 码元。超大条目跳过缓存。该限额不包括 DOM、图片或整进程内存。
 - **精读。** 有章节的文档在章节模式下按需加载正文。首次打开全文后，Markdown 长度不超过 65,536 个 UTF-16 码元的文档切回章节时可保留全文节点，大文档则卸载全文节点。PDF 原版视图和 3D 书架显示时跳过对应的 Markdown 正文解析。
@@ -498,6 +499,6 @@ DMplanDatabase (schemaVersion = 1)
 | 测试层 | 文件与覆盖范围 | 执行命令 |
 | :--- | :--- | :--- |
 | **1. TypeScript 静态类型检查** | 全量 `src/` 与 `tests/` 严格类型校验 | `pnpm run typecheck` |
-| **2. 前端 Vitest 单元与 UI 集成测试** | [`tests/core.test.ts`](../tests/core.test.ts)（FSRS、Markdown/KaTeX/Cloze、导入导出、分析、SSP-MMC、存储/IPC 与边界测试）<br>[`tests/markdown.test.ts`](../tests/markdown.test.ts)（中文排版、导入与缓存）<br>[`tests/studyPerformance.test.ts`](../tests/studyPerformance.test.ts)（策略表、日志和队列结果等价性）<br>[`tests/reviewRecovery.test.tsx`](../tests/reviewRecovery.test.tsx)（加练、换日、FSRS 等待与多卡重叠）<br>[学习模式](../tests/studyModes.test.ts)、[累计统计](../tests/deckReviewProgress.test.ts)、[今日学习界面](../tests/studyDeckProgress.test.tsx)<br>[`tests/ui.test.tsx`](../tests/ui.test.tsx)（`jsdom` 工作台、回炉、撤回与长文交互） | `pnpm test` |
+| **2. 前端 Vitest 单元与 UI 集成测试** | [`tests/core.test.ts`](../tests/core.test.ts)（FSRS、Markdown/KaTeX/Cloze、导入导出、分析、SSP-MMC、存储/IPC 与边界测试）<br>[`tests/markdown.test.ts`](../tests/markdown.test.ts)（中文排版、导入与缓存）<br>[`tests/formulaHighlights.test.ts`](../tests/formulaHighlights.test.ts)（公式选区、重复符号和挖空恢复）<br>[`tests/studyPerformance.test.ts`](../tests/studyPerformance.test.ts)（策略表、日志和队列结果等价性）<br>[`tests/reviewRecovery.test.tsx`](../tests/reviewRecovery.test.tsx)（加练、换日、FSRS 等待与多卡重叠）<br>[学习模式](../tests/studyModes.test.ts)、[累计统计](../tests/deckReviewProgress.test.ts)、[今日学习界面](../tests/studyDeckProgress.test.tsx)<br>[`tests/ui.test.tsx`](../tests/ui.test.tsx)（`jsdom` 工作台、回炉、撤回与长文交互） | `pnpm test` |
 | **3. Go 后端与宿主单元测试** | [`main_test.go`](../main_test.go)（导航协议拦截）<br>[`internal/store/store_test.go`](../internal/store/store_test.go)（原子写入、`.bak` 恢复、Windows 锁回退、日快照）<br>[`internal/app/service_test.go`](../internal/app/service_test.go)（17 个 IPC 方法、本地媒体去重与相对图片自动入库、对话框、GitHub API、外链白名单）<br>[`internal/app/updater_test.go`](../internal/app/updater_test.go)（镜像前缀、HTML 拒绝、看门狗、下载/取消/重启状态机） | Windows PowerShell:<br>`$env:CGO_ENABLED="0"; go test -count=1 ./...`<br>Linux Bash:<br>`CGO_ENABLED=0 go test -count=1 ./...` |
 | **4. Node E2E 交付物与规范套件** | [`tests/e2e/run-e2e.mjs`](../tests/e2e/run-e2e.mjs) + [`self-test.mjs`](../tests/e2e/self-test.mjs) + [`lib/helpers.mjs`](../tests/e2e/lib/helpers.mjs) + `tiers/tier1..4.mjs`（校验仓库规范、二进制格式、CSP、22 个核心 keyframes、KaTeX 字体与文档链接/路径/指令一致性） | 自检夹具：`node tests/e2e/run-e2e.mjs --self-test`<br>列出用例：`node tests/e2e/run-e2e.mjs --list`<br>完整交付验证：`node tests/e2e/run-e2e.mjs --tier all` |

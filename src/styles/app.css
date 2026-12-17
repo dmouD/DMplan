@@ -1130,6 +1130,19 @@ html.theme-switching *::after {
   transition: transform 0.15s ease;
 }
 
+/* Keep KaTeX's glyph widths and fraction baselines unchanged. */
+.katex .dmplan-hl {
+  margin: 0;
+  padding: 0;
+  font: inherit;
+}
+.katex .dmplan-hl-note-dot {
+  position: absolute;
+  z-index: 1;
+  margin: 0;
+  translate: -25% -85%;
+}
+
 .dmplan-hl-note-dot:hover {
   transform: scale(1.14);
 }

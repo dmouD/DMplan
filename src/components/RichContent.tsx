@@ -132,12 +132,14 @@ export const RichContent = React.memo(function RichContent({
       }
       return;
     }
-    applyPassageHighlights(root, highlights, hideHighlights, () =>
-      renderRichMarkdown(markdown, {
+    applyPassageHighlights(
+      root, highlights, hideHighlights,
+      () => renderRichMarkdown(markdown, {
         revealAllCloze,
         revealedClozeKeys,
         legacyDelimiters: true,
-      }).html
+      }).html,
+      () => renderRichMarkdown(markdown, { revealAllCloze: true }).html
     );
   }, [html, markdown, highlights, hideHighlights, revealAllCloze, revealedClozeKeys]);
 

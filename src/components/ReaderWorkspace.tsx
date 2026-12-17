@@ -61,6 +61,7 @@ export const ReaderWorkspace = memo(function ReaderWorkspace({
         color = 'emerald',
         prefix,
         suffix,
+        mathAnchor,
         makeCloze,
       }) => {
         const now = new Date();
@@ -153,6 +154,7 @@ export const ReaderWorkspace = memo(function ReaderWorkspace({
                                 color: color as HighlightColor,
                                 prefix,
                                 suffix,
+                                mathAnchor,
                                 sectionId,
                                 createdCardId: createdCard?.id,
                                 createdAt: nowIso,

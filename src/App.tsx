@@ -1231,6 +1231,7 @@ export const App: React.FC = () => {
             note,
             prefix,
             suffix,
+            mathAnchor,
             makeCloze,
           }) => {
             const now = new Date();
@@ -1262,6 +1263,7 @@ export const App: React.FC = () => {
               color,
               prefix,
               suffix,
+              mathAnchor,
               createdCardId: createdCard?.id,
               createdAt: nowIso,
               updatedAt: nowIso,

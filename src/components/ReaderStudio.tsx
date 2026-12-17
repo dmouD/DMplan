@@ -104,6 +104,7 @@ interface ReaderStudioProps {
     color?: HighlightColor;
     prefix?: string;
     suffix?: string;
+    mathAnchor?: PassageHighlight['mathAnchor'];
     makeCloze: boolean;
   }) => void;
   onUpdateHighlight?: (params: {
@@ -1345,6 +1346,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
       color,
       prefix: selectionAnchor.prefix,
       suffix: selectionAnchor.suffix,
+      mathAnchor: selectionAnchor.mathAnchor,
       makeCloze,
     });
 
@@ -1360,6 +1362,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
           color,
           prefix: selectionAnchor.prefix,
           suffix: selectionAnchor.suffix,
+          mathAnchor: selectionAnchor.mathAnchor,
           sectionId: targetSecId,
           createdAt: new Date().toISOString(),
         };
@@ -3307,6 +3310,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
             quote: hl.quote,
             note: hl.note || '',
             color: hl.color,
+            prefix: hl.prefix,
+            suffix: hl.suffix,
+            mathAnchor: hl.mathAnchor,
             makeCloze: true,
           });
         }}

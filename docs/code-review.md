@@ -61,6 +61,14 @@ pnpm run dev
 {{c1::取数::指令}}  ~~删去~~  $x^2$
 ```
 
+**公式内写想法。** 在长文精读卡里粘贴下列示例。揭晓答案，选中分子里的绿色 `IC` 并点「写想法」。保存后仅分子中的两个字母应高亮，正文里的 `IC` 和右侧 `CPI` 保持原样，分数线与各项位置不变。点「注」核对内容，再退出重进。遮住答案时正文不应出现这个标记，再次揭晓后批注应回到分子。旧版批注与重复公式用[公式批注测试](../tests/formulaHighlights.test.ts)复核。
+
+```markdown
+设程序包含指令条数为 $\mathrm{IC}$，计算 CPU 执行时间。
+
+$$\mathrm{CPU}\text{ 执行时间} = {{c1::\frac{\mathrm{IC}\times\mathrm{CPI}}{f}::核心公式}}$$
+```
+
 **累计复习进度。** 准备 100 张卡，其中 30 张已有评分。打开「今日学习」，看圆环下面的全库进度，展开「我的牌组队列」中的「子牌组进度」。复习 5 张旧卡，退出后仍应显示已复习 30 张、剩余 70 张（70%）。首次复习另外 5 张再返回，应剩 65 张（65%）。试一次撤回首次评分并退出，预期剩 66 张。答题和完成页都不应出现累计进度栏。
 
 **五个入口。** 让今日额度用完，保留至少一张未到期长文和一张星标卡。逐个选择模式并点开始。
@@ -83,7 +91,7 @@ pnpm run dev
 
 ```powershell
 pnpm exec vitest run tests/core.test.ts -t "resumes"
-pnpm exec vitest run tests/markdown.test.ts tests/studyPerformance.test.ts
+pnpm exec vitest run tests/markdown.test.ts tests/formulaHighlights.test.ts tests/studyPerformance.test.ts
 pnpm exec vitest run tests/reviewRecovery.test.tsx tests/studyDeckProgress.test.tsx
 pnpm exec vitest run tests/studyModes.test.ts tests/deckReviewProgress.test.ts
 pnpm exec vitest run tests/appUpdater.test.tsx tests/updateRelaunch.test.tsx tests/themeTransition.test.tsx
