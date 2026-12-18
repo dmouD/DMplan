@@ -1,12 +1,12 @@
 import katex from 'katex';
-import { marked } from 'marked';
+import { marked, Tokenizer } from 'marked';
 import DOMPurify from 'dompurify';
 import {
   getCachedMediaUrl,
   isValidMediaId,
   sanitizeSvgDataUrl,
   sanitizeSvgMarkup,
-   subscribeMediaHydration,
+  subscribeMediaHydration,
 } from './mediaStorage';
 
 export interface TocItem {
@@ -26,12 +26,63 @@ export interface RenderMarkdownOptions {
   revealAllCloze?: boolean;
   revealedClozeKeys?: Set<string>;
   activeClozeGroup?: number | null;
+  /** Reconstruct the text that a pre-1.1.6 selection was made against. */
+  legacyDelimiters?: boolean;
 }
 
 export interface RenderedMarkdownResult {
   html: string;
   toc: TocItem[];
   clozes: ClozeTokenInfo[];
+}
+
+// Identify the original TeX, including its cloze tokens, without putting
+// the hidden answer into the rendered page. Equal formulas share a key.
+function formulaKey(tex: string, display: boolean): string {
+  let hash = 2166136261;
+  for (let i = 0; i < tex.length; i++) {
+    hash = Math.imul(hash ^ tex.charCodeAt(i), 16777619);
+  }
+  return `${display ? 'd' : 'i'}-${tex.length}-${(hash >>> 0).toString(36)}`;
+}
+
+class StudyMarkdownTokenizer extends Tokenizer {
+  override emStrong(src: string, maskedSrc: string, prevChar = '') {
+    if (src.startsWith('**') && src[2] !== '*') {
+      // Chinese prose needs no spaces around **“词语”** or **系统（NOS）**.
+      // Only adjust Marked's delimiter checks, never the content or escaped markers.
+      if (/\p{Script=Han}/u.test(prevChar)) prevChar = '';
+      const start = maskedSrc.length - src.length;
+      const end = maskedSrc.indexOf('**', start + 2);
+      if (
+        end > start + 2 &&
+        /[\p{L}\p{Nd}]/u.test(maskedSrc[end + 2] ?? '') &&
+        /[\p{P}\p{S}]/u.test(maskedSrc[end - 1])
+      ) {
+        // End the span before the next word, including mixed text such as **“方法”**A.
+        const raw = src.slice(0, end + 2 - start);
+        const token = super.emStrong(raw, maskedSrc.slice(start, end + 2), prevChar);
+        if (token) return token;
+      }
+    }
+    return super.emStrong(src, maskedSrc, prevChar);
+  }
+
+  override inlineText(src: string) {
+    const token = super.inlineText(src);
+    // Consume a numeric range separator with the preceding text, before GFM
+    // can pair ranges such as 40%~60% and -6~-3 as strikethrough.
+    if (
+      token &&
+      src[token.raw.length] === '~' &&
+      /\p{Nd}[%％‰℃℉°]?$/u.test(token.raw) &&
+      /^[+＋−－-]?\p{Nd}/u.test(src.slice(token.raw.length + 1, token.raw.length + 4))
+    ) {
+      token.raw += '~';
+      token.text += '~';
+    }
+    return token;
+  }
 }
 
 function slugifyHeading(raw: string, index: number): string {
@@ -171,13 +222,22 @@ export function extractClozeItems(source: string): ClozeTokenInfo[] {
 }
 
 const MAX_MARKDOWN_CACHE_ENTRIES = 36;
+// Keep a single large book (or its expanded KaTeX markup) from evicting the card cache.
+const MAX_MARKDOWN_CACHE_CHARS = 2 * 1024 * 1024;
+const MAX_MARKDOWN_ENTRY_CHARS = MAX_MARKDOWN_CACHE_CHARS / 4;
 const markdownRenderCache = new Map<string, RenderedMarkdownResult>();
+let cachedChars = 0;
+
+function evictMarkdown(key: string, value: RenderedMarkdownResult) {
+  markdownRenderCache.delete(key);
+  cachedChars -= key.length + value.html.length;
+}
 
 // Automatically clear cached HTML containing unhydrated media placeholders when media finishes loading
 subscribeMediaHydration(() => {
   for (const [k, v] of markdownRenderCache.entries()) {
     if (v.html.includes('data-dmplan-media=')) {
-      markdownRenderCache.delete(k);
+      evictMarkdown(k, v);
     }
   }
 });
@@ -186,6 +246,9 @@ function getMarkdownCacheKey(
   rawSource: string,
   options: RenderMarkdownOptions
 ): string | null {
+  if (options.legacyDelimiters || rawSource.length > MAX_MARKDOWN_ENTRY_CHARS) return null;
+  // Revealing an ordinary card doesn't change its front.
+  if (!rawSource.includes('{{')) return rawSource;
   if (options.activeClozeGroup != null) return null;
   if (options.revealedClozeKeys && options.revealedClozeKeys.size > 0) return null;
   return `${options.revealAllCloze ? '1' : '0'}\u0000${rawSource}`;
@@ -372,13 +435,14 @@ export function renderRichMarkdown(
         strict: false,
         trust: false,
       });
+      const mathAttrs = ` data-dmplan-math="${formulaKey(tex.trim(), displayMode)}"`;
       const interactiveAttrs = firstMaskedKey
         ? ` data-cloze-key="${firstMaskedKey}" style="cursor:pointer" title="点击揭晓公式填空"`
         : '';
       mathVault.push(
         displayMode
-          ? `<div class="dmplan-math-block${firstMaskedKey ? ' has-masked-cloze' : ''}"${interactiveAttrs}>${rendered}</div>`
-          : `<span class="dmplan-math-inline${firstMaskedKey ? ' has-masked-cloze' : ''}"${interactiveAttrs}>${rendered}</span>`
+          ? `<div class="dmplan-math-block${firstMaskedKey ? ' has-masked-cloze' : ''}"${mathAttrs}${interactiveAttrs}>${rendered}</div>`
+          : `<span class="dmplan-math-inline${firstMaskedKey ? ' has-masked-cloze' : ''}"${mathAttrs}${interactiveAttrs}>${rendered}</span>`
       );
     } catch {
       mathVault.push(`<code>${escapeHtml(processedTex)}</code>`);
@@ -397,6 +461,8 @@ export function renderRichMarkdown(
     (_m, prefix: string, tex: string) => `${prefix}${storeMath(tex, false)}`
   );
 
+  const tokenizer = options.legacyDelimiters ? new Tokenizer() : new StudyMarkdownTokenizer();
+
   // 4. Parse Cloze deletions {{c1::answer::hint}} or {{answer}} outside math blocks
   working = replaceClozeTokens(working, ({ groupIndex, answer, hint }) => {
     const key = `c${groupIndex}-${clozeSeq}`;
@@ -409,11 +475,9 @@ export function renderRichMarkdown(
     const isFocusedGroup =
       options.activeClozeGroup == null || options.activeClozeGroup === groupIndex;
 
-    // Render basic inline markdown (bold/italic) inside cloze answer
-    const ansInline = marked.parseInline(answer) as string;
-
     const idx = clozeVault.length;
     if (isRevealed) {
+      const ansInline = marked.parseInline(answer, { async: false, tokenizer });
       clozeVault.push(
         `<span class="dmplan-cloze is-revealed" data-cloze-key="${key}" data-cloze-group="${groupIndex}">${ansInline}</span>`
       );
@@ -441,7 +505,7 @@ export function renderRichMarkdown(
         caution: '关键红线 · CAUTION',
       };
       const innerMd = bodyLines.replace(/^>[ \t]?/gm, '');
-      const innerHtml = marked.parse(innerMd, { async: false }) as string;
+      const innerHtml = marked.parse(innerMd, { async: false, tokenizer });
       return `\n<div class="dmplan-callout dmplan-callout-${kind}"><div class="dmplan-callout-title">${
         labels[kind] || kindRaw
       }</div><div class="dmplan-callout-body">${innerHtml}</div></div>\n`;
@@ -472,6 +536,7 @@ export function renderRichMarkdown(
     async: false,
     gfm: true,
     breaks: true,
+    tokenizer,
     renderer,
   }) as string;
 
@@ -513,6 +578,7 @@ export function renderRichMarkdown(
       'g',
     ],
     ADD_ATTR: [
+      'data-dmplan-math',
       'data-cloze-key',
       'data-cloze-group',
       'aria-hidden',
@@ -537,14 +603,16 @@ export function renderRichMarkdown(
   }
 
   const result: RenderedMarkdownResult = { html: cleanHtml, toc, clozes };
-  if (cacheKey !== null) {
-    if (markdownRenderCache.size >= MAX_MARKDOWN_CACHE_ENTRIES) {
-      const oldestKey = markdownRenderCache.keys().next().value;
-      if (oldestKey !== undefined) {
-        markdownRenderCache.delete(oldestKey);
-      }
+  if (cacheKey !== null && cacheKey.length + cleanHtml.length <= MAX_MARKDOWN_ENTRY_CHARS) {
+    const chars = cacheKey.length + cleanHtml.length;
+    while (markdownRenderCache.size >= MAX_MARKDOWN_CACHE_ENTRIES ||
+           cachedChars + chars > MAX_MARKDOWN_CACHE_CHARS) {
+      const oldest = markdownRenderCache.entries().next().value;
+      if (!oldest) break;
+      evictMarkdown(...oldest);
     }
     markdownRenderCache.set(cacheKey, result);
+    cachedChars += chars;
   }
   return result;
 }

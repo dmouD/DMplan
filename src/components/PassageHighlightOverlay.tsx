@@ -247,7 +247,7 @@ export const SelectionFloatingToolbar: React.FC<SelectionFloatingToolbarProps> =
   const toolbarRef = useRef<HTMLDivElement | null>(null);
 
   const selectionResetKey = selection
-    ? `${selection.quote}::${selection.prefix}::${selection.suffix}`
+    ? `${selection.quote}::${selection.prefix}::${selection.suffix}::${JSON.stringify(selection.mathAnchor)}`
     : null;
 
   useEffect(() => {

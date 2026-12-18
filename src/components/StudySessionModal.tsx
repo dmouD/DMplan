@@ -28,7 +28,8 @@ import {
   StudyCard,
   StudySessionMode,
 } from '../types/models';
-import { previewAllRatings } from '../core/fsrs';
+import { computeDeckStats, getDescendantDeckIds } from '../core/analytics';
+import { getStudyDayStart, isCardDue, isIntradayLearningStep, previewAllRatings, RATING_META } from '../core/fsrs';
 import { resolveLinkedSectionForCard } from '../core/importer';
 import {
   extractSelectionAnchorFromRoot,
@@ -37,10 +38,12 @@ import {
 } from '../core/domHighlighter';
 import {
   computeMemoryPersistence,
+  consolidationSpacing,
   estimatePersonalMemoryFactor,
   getCardHalflife,
-  getTodayFirstReviewedCardIds,
+  getTodayReviewProgress,
   lookupSspOptimalSchedule,
+  nextConsolidationsLeft,
   previewSspMmcButtons,
   toDhpDifficulty,
 } from '../core/sspMmc';
@@ -88,29 +91,84 @@ const topbarClass =
 interface SessionQueueItem {
   card: StudyCard;
   consolidationsLeft: number;
-  seenInThisSession: boolean;
+  studyDay: number;
+  repeat: boolean;
+  practice: boolean;
+}
+
+function ratingContext(item: SessionQueueItem, studyDay: number) {
+  const sameDay = item.studyDay === studyDay;
+  return {
+    isRepeat: item.practice || (sameDay && item.repeat),
+    remaining: item.practice || sameDay ? item.consolidationsLeft : 0,
+  };
 }
 
 interface UndoSnapshot {
   cardSnapshot: StudyCard;
   queueIndex: number;
-  queueSnapshot: SessionQueueItem[];
-  graduatedIdsSnapshot: string[];
+  insertedIndex: number | null;
+  previous: UndoSnapshot | null;
   logId: string;
   rating: Rating;
+}
+
+// Mastering is independent of ratings. Keep the slots for undo, but never
+// show them again or count them towards the gap before a repeat.
+function activeQueueIndex(
+  queue: SessionQueueItem[],
+  masteredIds: ReadonlySet<string>,
+  start: number,
+  gap = 0,
+  end = queue.length
+): number {
+  if (gap === Infinity) return end;
+  for (let i = start; i < end; i++) {
+    if (masteredIds.has(queue[i].card.id)) continue;
+    if (gap === 0) return i;
+    gap--;
+  }
+  return end;
+}
+
+function emptySessionMessage(db: DMplanDatabase, deckId: string | null, mode: StudySessionMode): [string, string] {
+  const now = new Date();
+  const scope = getDescendantDeckIds(db.decks, deckId);
+  let nextStep = Infinity;
+  for (const { deckId: owner, fsrs, cardType } of db.cards) {
+    if (!scope.has(owner) || fsrs.mastered || fsrs.suspended || !isIntradayLearningStep(fsrs)) continue;
+    if (mode === 'passage' && cardType !== 'passage') continue;
+    const due = Date.parse(fsrs.due);
+    if (due > now.getTime()) nextStep = Math.min(nextStep, due);
+  }
+  if (Number.isFinite(nextStep)) {
+    const time = new Date(nextStep).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    return ['本轮暂无可学习的卡片', `有卡片等待回炉，请在 ${time} 或之后重新进入。`];
+  }
+  if (mode === 'passage') return ['暂无可精读的长文', '可从长文精读工作台导入内容。'];
+  if (mode === 'cram' || mode === 'starred') return ['暂无可练习的卡片', '已标熟和暂停的卡片不会加入练习。'];
+  if (!db.cards.length) return ['暂无学习卡片', '请先创建卡片或导入笔记。'];
+  if (mode === 'review-only' && computeDeckStats(db, deckId, now).newAvailableCount > 0) {
+    return ['今日到期复习已完成', '还有计划内的新卡，可以返回「今日学习」选择智能规划。'];
+  }
+  return ['已完成今日的复习和学习', '今天的计划已完成。想继续练习，可以返回「今日学习」选择「加练」。'];
 }
 
 interface StudySessionModalProps {
   db: DMplanDatabase;
   initialQueue: StudyCard[];
   mode: StudySessionMode;
+  sessionDeckId?: string | null;
+  practiceIds?: ReadonlySet<string>;
   deckTitle: string;
   pomodoro?: PomodoroController;
   onRateCard: (
     card: StudyCard,
     rating: Rating,
     durationMs: number,
-    isSameDayRepeat: boolean
+    isSameDayRepeat: boolean,
+    ratedAt: Date,
+    isPractice: boolean
   ) => {
     updatedCard: StudyCard;
     logId: string;
@@ -131,6 +189,7 @@ interface StudySessionModalProps {
     note?: string;
     prefix?: string;
     suffix?: string;
+    mathAnchor?: PassageHighlight['mathAnchor'];
     makeCloze?: boolean;
   }) => void;
   onUpdatePassageHighlight?: (params: {
@@ -151,10 +210,34 @@ interface StudySessionModalProps {
   onClose: () => void;
 }
 
+function formatTimer(sec: number) {
+  const m = String(Math.floor(sec / 60)).padStart(2, '0');
+  const s = String(sec % 60).padStart(2, '0');
+  return `${m}:${s}`;
+}
+
+// The card and completion screens share one start time, even across repeated undo.
+function SessionTimer({ startedAt }: { startedAt: number }) {
+  const [seconds, setSeconds] = useState(() => Math.floor((performance.now() - startedAt) / 1000));
+  useEffect(() => {
+    let id: number;
+    const tick = () => {
+      const elapsedMs = performance.now() - startedAt;
+      setSeconds(Math.floor(elapsedMs / 1000));
+      id = window.setTimeout(tick, Math.ceil(1000 - elapsedMs % 1000));
+    };
+    tick();
+    return () => window.clearTimeout(id);
+  }, [startedAt]);
+  return formatTimer(seconds);
+}
+
 export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   db,
   initialQueue,
   mode,
+  sessionDeckId = null,
+  practiceIds,
   deckTitle,
   pomodoro,
   onRateCard,
@@ -170,25 +253,32 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   onRecordFocusMinutes,
   onClose,
 }) => {
-  const preReviewedIdsAtStart = useMemo(
-    () =>
-      getTodayFirstReviewedCardIds(
-        db.reviewLogs,
-        new Date(),
-        db.settings.dayRolloverHour
-      ),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    []
+  const [queue, setQueue] = useState<SessionQueueItem[]>(() => {
+    const now = new Date();
+    const rollover = db.settings.dayRolloverHour;
+    const studyDay = getStudyDayStart(now, rollover).getTime();
+    const { consolidationsLeft, firstReviews } = getTodayReviewProgress(
+      mode === 'cram' ? [] : db.reviewLogs, now, rollover
+    );
+    const scheduled = new Set(firstReviews.map((log) => log.cardId));
+    return initialQueue.map((card) => {
+      const practice = mode === 'cram' || !!practiceIds?.has(card.id);
+      if (practice) return { card, practice, consolidationsLeft: 0, studyDay, repeat: false };
+      const remaining = consolidationsLeft.get(card.id) ?? 0;
+      // Legacy logs can contain a repeat without a scheduled first review.
+      const legacyRepeat = remaining > 0 && card.fsrs.state !== 'new' &&
+        !isCardDue(card.fsrs, now, rollover);
+      return { card, practice, consolidationsLeft: remaining, studyDay, repeat: scheduled.has(card.id) || legacyRepeat };
+    });
+  });
+  // An empty queue is a snapshot. A clock refresh after an FSRS step
+  // unlocks must not reinterpret a waiting screen as a completed plan.
+  const [emptyMessage] = useState(() =>
+    initialQueue.length ? null : emptySessionMessage(db, sessionDeckId, mode)
   );
-
-  const [queue, setQueue] = useState<SessionQueueItem[]>(() =>
-    initialQueue.map((card) => ({
-      card,
-      consolidationsLeft: 0,
-      seenInThisSession: preReviewedIdsAtStart.has(card.id) || mode === 'cram',
-    }))
-  );
-  const [index, setIndex] = useState(0);
+  const [cursor, setCursor] = useState(0);
+  const [masteredIds, setMasteredIds] = useState(() => new Set<string>());
+  const index = activeQueueIndex(queue, masteredIds, cursor);
   const [revealed, setRevealed] = useState(false);
   const [revealedClozeKeys, setRevealedClozeKeys] = useState<Set<string>>(new Set());
   const [revealedMaskIds, setRevealedMaskIds] = useState<Set<string>>(new Set());
@@ -229,18 +319,18 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   const hasOpenOverlayRef = useRef(false);
   hasOpenOverlayRef.current = Boolean(selectionAnchor || activePopoverHl);
 
-  const totalUniqueCards = useMemo(() => {
-    const ids = new Set(initialQueue.map((c) => c.id));
-    return ids.size || initialQueue.length;
-  }, [initialQueue]);
-  const [graduatedCardIds, setGraduatedCardIds] = useState<Set<string>>(() => new Set());
+  // Each card starts once and can have at most one future repeat in the queue.
+  const totalUniqueCards = initialQueue.length;
+  const [graduatedCount, setGraduatedCount] = useState(0);
+  const [pendingConsolidationCount, setPendingCount] = useState(() =>
+    queue.reduce((count, item) => count + Number(item.consolidationsLeft > 0), 0)
+  );
 
   const [cardStartedAt, setCardStartedAt] = useState<number>(() => Date.now());
-  const [sessionSeconds, setSessionSeconds] = useState(0);
-  const sessionSecondsRef = useRef(0);
+  const [sessionStartedAt] = useState(() => performance.now());
   const [completedCount, setCompletedCount] = useState(0);
   const [goodOrEasyCount, setGoodOrEasyCount] = useState(0);
-  const [undoStack, setUndoStack] = useState<UndoSnapshot[]>([]);
+  const [lastRating, setLastRating] = useState<UndoSnapshot | null>(null);
   const [navDirection, setNavDirection] = useState<'forward' | 'back'>('forward');
   const [isClosing, setIsClosing] = useState(false);
   const closingRef = useRef(false);
@@ -261,15 +351,15 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
       if (closingRef.current) return;
       closingRef.current = true;
       if (recordFocus) {
-        const elapsed = sessionSecondsRef.current;
-        if (elapsed >= 60) {
-          onRecordFocusMinutes(Math.round(elapsed / 60));
+        const elapsedMs = performance.now() - sessionStartedAt;
+        if (elapsedMs >= 60_000) {
+          onRecordFocusMinutes(Math.round(elapsedMs / 60_000));
         }
       }
       setIsClosing(true);
       closeTimerRef.current = window.setTimeout(onClose, 190);
     },
-    [onClose, onRecordFocusMinutes]
+    [onClose, onRecordFocusMinutes, sessionStartedAt]
   );
 
   // Each new card starts at the top of the stage
@@ -317,22 +407,11 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     return currentCard.passageNote || '';
   }, [currentCard, linkedSectionInfo, onUpdatePassageNote, localFallbackNotes]);
   const useSspMmc = (db.settings.schedulerAlgorithm || 'ssp-mmc') === 'ssp-mmc';
+  const isPractice = currentItem?.practice ?? false;
   const personalFactor = useMemo(
-    () => estimatePersonalMemoryFactor(db.reviewLogs),
-    [db.reviewLogs]
+    () => useSspMmc && !isPractice ? estimatePersonalMemoryFactor(db.reviewLogs) : 1,
+    [db.reviewLogs, useSspMmc, isPractice]
   );
-
-  // Live session timer
-  useEffect(() => {
-    const id = window.setInterval(() => {
-      setSessionSeconds((s) => {
-        const next = s + 1;
-        sessionSecondsRef.current = next;
-        return next;
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, []);
 
   const resetCardView = useCallback(() => {
     setRevealed(false);
@@ -360,26 +439,36 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     return false;
   }, [currentCard, forceReaderLayout]);
 
+  const front = currentCard?.front ?? '';
   const parsedFront = useMemo(
     () =>
-      currentCard
-        ? renderRichMarkdown(currentCard.front, {
-            revealAllCloze: revealed,
-            revealedClozeKeys,
-          })
-        : { html: '', toc: [], clozes: [] },
-    [currentCard, revealed, revealedClozeKeys]
+      renderRichMarkdown(front, { revealAllCloze: revealed, revealedClozeKeys }),
+    [front, revealed, revealedClozeKeys]
   );
 
   const deck = currentCard
     ? db.decks.find((d) => d.id === currentCard.deckId)
     : undefined;
   const desiredRetention = deck?.desiredRetention ?? 0.9;
-  const isSameDayRepeat = Boolean(currentItem?.seenInThisSession);
+  const studyDay = getStudyDayStart(new Date(), db.settings.dayRolloverHour).getTime();
+  const { isRepeat: isSameDayRepeat, remaining } = currentItem
+    ? ratingContext(currentItem, studyDay)
+    : { isRepeat: false, remaining: 0 };
 
   // Button previews: Left-to-Right (认识 · 模糊 · 忘记 · 熟知) vs FSRS
   const dockButtons = useMemo(() => {
     if (!currentCard) return [];
+    if (isPractice) {
+      const ratings: Rating[] = useSspMmc ? [3, 2, 1, 4] : [1, 2, 3, 4];
+      return ratings.map((rating, i) => ({
+        ...RATING_META[rating],
+        rating,
+        keyHint: String(i + 1),
+        colorClass: `rate-${rating}`,
+        intervalText: nextConsolidationsLeft(remaining, rating) ? '本轮回炉' : '本轮通过',
+        persistenceAfter: null,
+      }));
+    }
     const rolloverHour = db.settings.dayRolloverHour;
     if (useSspMmc) {
       return previewSspMmcButtons({
@@ -410,6 +499,8 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     useSspMmc,
     desiredRetention,
     personalFactor,
+    isPractice,
+    remaining,
     isSameDayRepeat,
     db.settings.dayRolloverHour,
   ]);
@@ -421,75 +512,67 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   const handleRate = useCallback(
     (rating: Rating) => {
       if (!currentCard || !currentItem) return;
-      const durationMs = Math.max(800, Date.now() - cardStartedAt);
+      // A card may stay open across rollover, even after its answer was revealed.
+      // Use the same clock reading for the decision, the schedule and the log.
+      const ratedAt = new Date();
+      const ratedDay = getStudyDayStart(ratedAt, db.settings.dayRolloverHour).getTime();
+      const context = ratingContext(currentItem, ratedDay);
+      const durationMs = Math.max(800, ratedAt.getTime() - cardStartedAt);
       const { updatedCard, logId, sameDayConsolidations } = onRateCard(
         currentCard,
         rating,
         durationMs,
-        isSameDayRepeat
+        context.isRepeat,
+        ratedAt,
+        currentItem.practice
       );
-
-      setUndoStack((prev) => [
-        ...prev,
-        {
-          cardSnapshot: currentCard,
-          queueIndex: index,
-          queueSnapshot: queue,
-          graduatedIdsSnapshot: Array.from(graduatedCardIds),
-          logId,
-          rating,
-        },
-      ]);
 
       setCompletedCount((c) => c + 1);
       if (rating >= 3) setGoodOrEasyCount((c) => c + 1);
 
-      // Compute deterministic short-term consolidation requirement:
-      // - 忘记 (rating 1) / 模糊 (rating 2): NEVER graduates on this click; always enters/stays in consolidation!
-      // - 认识 (rating 3) / 熟知 (rating 4): decrements remaining consolidations (or passes directly on first encounter).
-      let neededAfterThisStep = 0;
-      if (!isSameDayRepeat) {
-        if (rating === 1) {
-          neededAfterThisStep = Math.max(2, sameDayConsolidations);
-        } else if (rating === 2) {
-          neededAfterThisStep = Math.max(1, sameDayConsolidations);
-        } else {
-          neededAfterThisStep = Math.max(0, sameDayConsolidations);
-        }
-      } else {
-        if (rating === 3 || rating === 4) {
-          neededAfterThisStep = Math.max(0, currentItem.consolidationsLeft - 1);
-        } else if (rating === 2) {
-          neededAfterThisStep = Math.max(1, currentItem.consolidationsLeft);
-        } else {
-          neededAfterThisStep = 2;
-        }
-      }
+      const neededAfterThisStep = Math.max(
+        nextConsolidationsLeft(context.remaining, rating),
+        context.isRepeat ? 0 : sameDayConsolidations
+      );
 
-      if (neededAfterThisStep <= 0) {
-        setGraduatedCardIds((prev) => {
-          if (prev.has(currentCard.id)) return prev;
-          const next = new Set(prev);
-          next.add(currentCard.id);
-          return next;
-        });
+      // Mixed sessions have a scheduled prefix. Even a final repeat must
+      // finish before the first optional card, including after an undo.
+      const end = !currentItem.practice && practiceIds?.size
+        ? queue.length - practiceIds.size
+        : queue.length;
+      const insertAt = neededAfterThisStep > 0
+        ? activeQueueIndex(queue, masteredIds, index + 1, consolidationSpacing(rating), end)
+        : null;
+      // Undo runs in reverse order, so only the insertion made by this rating needs removing.
+      setLastRating((previous) => ({
+        previous,
+        cardSnapshot: currentCard,
+        queueIndex: index,
+        insertedIndex: insertAt,
+        logId,
+        rating,
+      }));
+      if (insertAt === null) {
+        setGraduatedCount((count) => count + 1);
+        if (currentItem.consolidationsLeft > 0) setPendingCount((count) => count - 1);
       } else {
+        if (currentItem.consolidationsLeft === 0) setPendingCount((count) => count + 1);
         const nextQueueItem: SessionQueueItem = {
           card: updatedCard,
           consolidationsLeft: neededAfterThisStep,
-          seenInThisSession: true,
+          studyDay: ratedDay,
+          repeat: true,
+          practice: currentItem.practice,
         };
-        const spacing = rating === 1 ? 3 : rating === 2 ? 4 : queue.length;
         setQueue((prev) => {
-          const insertPos = Math.min(prev.length, index + 1 + spacing);
           const clone = [...prev];
-          clone.splice(insertPos, 0, nextQueueItem);
+          clone.splice(insertAt, 0, nextQueueItem);
           return clone;
         });
       }
 
       setNavDirection('forward');
-      setIndex((i) => i + 1);
+      setCursor(index + 1);
       resetCardView();
     },
     [
@@ -497,29 +580,43 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
       currentItem,
       cardStartedAt,
       onRateCard,
-      isSameDayRepeat,
+      db.settings.dayRolloverHour,
+      practiceIds,
       index,
       queue,
-      graduatedCardIds,
+      masteredIds,
       resetCardView,
     ]
   );
 
   const handleUndo = useCallback(() => {
-    if (undoStack.length === 0) return;
-    const last = undoStack[undoStack.length - 1];
+    const last = lastRating;
+    if (!last) return;
     onUndoLastRating(last.cardSnapshot, last.logId);
-    setUndoStack((prev) => prev.slice(0, -1));
-    setQueue(last.queueSnapshot);
-    setGraduatedCardIds(new Set(last.graduatedIdsSnapshot));
+    setLastRating(last.previous);
+    const { insertedIndex } = last;
+    if (insertedIndex !== null) {
+      setQueue((prev) => {
+        const restored = prev.slice();
+        restored.splice(insertedIndex, 1);
+        return restored;
+      });
+    }
+    // Reverse just this rating's changes. Any subsequent manual mastery stays in effect.
+    if (!masteredIds.has(last.cardSnapshot.id)) {
+      if (insertedIndex === null) setGraduatedCount((count) => count - 1);
+      const wasPending = queue[last.queueIndex].consolidationsLeft > 0;
+      const pendingChange = Number(wasPending) - Number(insertedIndex !== null);
+      if (pendingChange) setPendingCount((count) => count + pendingChange);
+    }
     setNavDirection('back');
-    setIndex(last.queueIndex);
+    setCursor(last.queueIndex);
     setCompletedCount((c) => Math.max(0, c - 1));
     if (last.rating >= 3) {
       setGoodOrEasyCount((c) => Math.max(0, c - 1));
     }
     resetCardView();
-  }, [undoStack, onUndoLastRating, resetCardView]);
+  }, [lastRating, onUndoLastRating, resetCardView, queue, masteredIds]);
 
   // Keyboard shortcuts: Space/Enter to reveal, 1..4 mapped to dock buttons left-to-right!
   useEffect(() => {
@@ -551,7 +648,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         !e.altKey &&
         (e.key.toLowerCase() === 'z' || e.key === 'Backspace');
       if (isCtrlUndo || isSingleKeyUndo) {
-        if (undoStack.length > 0) {
+        if (lastRating) {
           e.preventDefault();
           handleUndo();
         }
@@ -578,7 +675,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [
-    undoStack.length,
+    lastRating,
     currentCard,
     revealed,
     dockButtons,
@@ -612,31 +709,38 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     }
   };
 
-  const formatTimer = (sec: number) => {
-    const m = String(Math.floor(sec / 60)).padStart(2, '0');
-    const s = String(sec % 60).padStart(2, '0');
-    return `${m}:${s}`;
-  };
+  const toggleClozeKey = useCallback((key: string) => {
+    setRevealedClozeKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  }, []);
 
-  const pendingConsolidationCount = useMemo(() => {
-    const ids = new Set<string>();
-    for (let i = index; i < queue.length; i++) {
-      const item = queue[i];
-      if (
-        item &&
-        item.consolidationsLeft > 0 &&
-        !graduatedCardIds.has(item.card.id)
-      ) {
-        ids.add(item.card.id);
-      }
-    }
-    return ids.size;
-  }, [queue, index, graduatedCardIds]);
+  const openHighlight = useCallback((highlightId: string, rect: DOMRect) => {
+    if (selectionDraftLockedRef.current) return;
+    setSelectionAnchor(null);
+    setActivePopoverHl({ highlightId, rect });
+  }, []);
 
   // Empty or Completed Session Screen
   if (!currentCard) {
-    const accuracy =
-      completedCount > 0 ? Math.round((goodOrEasyCount / completedCount) * 100) : 100;
+    const accuracy = completedCount > 0 ? Math.round((goodOrEasyCount / completedCount) * 100) : 0;
+    const completedTitles: Record<StudySessionMode, string> = {
+      smart: '今日抗遗忘规划与短时回炉巩固全部完成！',
+      'review-only': '本轮到期复习与短时回炉巩固全部完成！',
+      'new-only': '本轮新卡学习已完成',
+      passage: '本轮长文精读已完成',
+      starred: '本轮星标与难点强训已完成',
+      cram: '本轮加练已完成',
+    };
+    const [title, description] = emptyMessage ?? [
+      completedTitles[mode],
+      mode === 'cram' || practiceIds?.size
+        ? '加练评分已记录，不改变正式复习计划。'
+        : '本轮学习已结束，复习安排已更新。',
+    ];
     return (
       <div className={cn(overlayClass, isClosing && 'is-closing')}>
         <header className={topbarClass}>
@@ -645,7 +749,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             <span>返回主页</span>
           </Button>
           <span className="truncate text-sm font-bold">{deckTitle}</span>
-          {undoStack.length > 0 ? (
+          {lastRating ? (
             <Button
               type="button"
               variant="ghost"
@@ -673,33 +777,30 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
               <CheckCircle2 className="size-[34px]" />
             </div>
             <h2 className="mb-2 text-2xl font-extrabold tracking-tight">
-              {initialQueue.length === 0
-                ? '当前队列已全部清空！'
-                : '今日抗遗忘规划与短时回炉巩固全部完成！'}
+              {title}
             </h2>
-            <p className="mb-6 text-sm leading-relaxed text-muted-foreground">
-              SSP-MMC 随机最短路径算法已结合你的真实回忆反馈，为每张卡片锁定最低记忆总成本的下次遗忘临界点。
-            </p>
+            <p className="mb-6 text-sm leading-relaxed text-muted-foreground">{description}</p>
 
-            <div className="stagger-children mb-7 grid grid-cols-3 gap-3">
-              <div className="rounded-xl border bg-subtle px-2 py-4">
-                <div className="text-2xl font-bold tabular-nums text-primary">
-                  {completedCount}
+            {completedCount > 0 && (
+              <div className="stagger-children mb-4 grid grid-cols-3 gap-3">
+                <div className="rounded-xl border bg-subtle px-2 py-4">
+                  <div className="text-2xl font-bold tabular-nums text-primary">
+                    {completedCount}
+                  </div>
+                  <div className="mt-1 text-xs text-muted-foreground">本轮完成交互</div>
                 </div>
-                <div className="mt-1 text-xs text-muted-foreground">本轮完成交互</div>
-              </div>
-              <div className="rounded-xl border bg-subtle px-2 py-4">
-                <div className="text-2xl font-bold tabular-nums">{accuracy}%</div>
-                <div className="mt-1 text-xs text-muted-foreground">认识提取率</div>
-              </div>
-              <div className="rounded-xl border bg-subtle px-2 py-4">
-                <div className="text-2xl font-bold tabular-nums">
-                  {formatTimer(sessionSeconds)}
+                <div className="rounded-xl border bg-subtle px-2 py-4">
+                  <div className="text-2xl font-bold tabular-nums">{accuracy}%</div>
+                  <div className="mt-1 text-xs text-muted-foreground">认识提取率</div>
                 </div>
-                <div className="mt-1 text-xs text-muted-foreground">专注学习时长</div>
+                <div className="rounded-xl border bg-subtle px-2 py-4">
+                  <div className="text-2xl font-bold tabular-nums">
+                    <SessionTimer startedAt={sessionStartedAt} />
+                  </div>
+                  <div className="mt-1 text-xs text-muted-foreground">专注学习时长</div>
+                </div>
               </div>
-            </div>
-
+            )}
             <Button
               type="button"
               size="xl"
@@ -714,11 +815,17 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     );
   }
 
-  const graduatedCount = Math.min(totalUniqueCards, graduatedCardIds.size);
   const progressPct = Math.min(
     100,
     Math.round((graduatedCount / Math.max(1, totalUniqueCards)) * 100)
   );
+  const stageWidth = !isLongPassage
+    ? 'max-w-[860px]'
+    : rightPanelWidth > 460
+    ? 'max-w-[min(96vw,1860px)]'
+    : db.settings.readerWidth === 'wide'
+    ? 'max-w-[1620px]'
+    : 'max-w-[1500px]';
 
   const cardPersistence = computeMemoryPersistence(currentCard.fsrs);
   const cardHalflife = getCardHalflife(currentCard.fsrs);
@@ -727,15 +834,6 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     cardHalflife > 0
       ? lookupSspOptimalSchedule(cardHalflife, dLevel, (desiredRetention - 0.9) * 0.6)
       : null;
-
-  const toggleClozeKey = (key: string) => {
-    setRevealedClozeKeys((prev) => {
-      const next = new Set(prev);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
-  };
 
   const toggleMaskId = (maskId: string) => {
     setRevealedMaskIds((prev) => {
@@ -763,10 +861,10 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         <div className="mb-3.5 flex items-center gap-2 rounded-lg border border-hard/20 bg-hard-soft px-3 py-2 text-[12.5px] font-semibold text-hard">
           <Repeat className="size-3.5 shrink-0" />
           <span>
-            当日短时回炉巩固
-            {currentItem?.consolidationsLeft
-              ? `（还需答出 ${currentItem.consolidationsLeft} 次「认识」完成今日闭环，不虚增跨天间隔）`
-              : '（主动加练模式，不打乱长期遗忘曲线规划）'}
+            {currentItem?.practice
+              ? '加练 · 不改变正式复习计划'
+              : '当日短时回炉巩固'}
+            {remaining > 0 && `（还需答出 ${remaining} 次「认识」）`}
           </span>
         </div>
       )}
@@ -813,20 +911,13 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
       {/* Main Rich Content */}
       <RichContent
         markdown={currentCard.front}
+        renderedHtml={parsedFront.html}
         revealAllCloze={revealed}
         revealedClozeKeys={revealedClozeKeys}
         onToggleClozeKey={toggleClozeKey}
         highlights={isLongPassage ? sharedHighlights : undefined}
         hideHighlights={hideHighlights}
-        onClickHighlight={
-          isLongPassage
-            ? (hlId, rect) => {
-                if (selectionDraftLockedRef.current) return;
-                setSelectionAnchor(null);
-                setActivePopoverHl({ highlightId: hlId, rect });
-              }
-            : undefined
-        }
+        onClickHighlight={isLongPassage ? openHighlight : undefined}
         proseRef={frontProseRef}
       />
 
@@ -1009,14 +1100,16 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
           <Progress
             value={progressPct}
             data-testid="study-session-progress-bar"
+            aria-label="本轮通关进度"
+            aria-valuenow={progressPct}
             title={`已通关进度 ${progressPct}%（${graduatedCount} / ${totalUniqueCards}）`}
             className="hidden h-1.5 w-28 bg-muted sm:block md:w-44"
           />
-          <span
-            data-testid="study-session-progress-count"
-            className="text-[13px] font-semibold whitespace-nowrap text-muted-foreground tabular-nums"
-          >
-            {graduatedCount} / {totalUniqueCards}
+          <span className="text-[13px] font-semibold whitespace-nowrap text-muted-foreground tabular-nums">
+            <span className="mr-1.5 hidden font-normal lg:inline">本轮通关</span>
+            <span data-testid="study-session-progress-count">
+              {graduatedCount} / {totalUniqueCards}
+            </span>
           </span>
           {pendingConsolidationCount > 0 && (
             <Badge
@@ -1055,7 +1148,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             className="h-8 gap-1.5 bg-subtle px-3 text-[13px] font-medium text-muted-foreground tabular-nums [&>svg]:size-3.5"
           >
             <Timer className="text-primary" />
-            {formatTimer(sessionSeconds)}
+            <SessionTimer startedAt={sessionStartedAt} />
           </Badge>
 
           <Separator orientation="vertical" className="mx-1 hidden sm:block data-[orientation=vertical]:h-5" />
@@ -1096,7 +1189,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             variant="ghost"
             size="sm"
             data-testid="study-session-undo-btn"
-            disabled={undoStack.length === 0}
+            disabled={!lastRating}
             onClick={handleUndo}
             title="撤回上一题评分 (Z / Backspace / Ctrl+Z)"
           >
@@ -1130,17 +1223,11 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             onClick={() => {
               const targetId = currentCard.id;
               onMasterCard(targetId);
-              setGraduatedCardIds((prev) => {
-                if (prev.has(targetId)) return prev;
-                const next = new Set(prev);
-                next.add(targetId);
-                return next;
-              });
-              setQueue((prev) =>
-                prev.filter((item, idx) => idx <= index || item.card.id !== targetId)
-              );
+              setMasteredIds((ids) => new Set(ids).add(targetId));
+              setGraduatedCount((count) => count + 1);
+              if (currentItem.consolidationsLeft > 0) setPendingCount((count) => count - 1);
               setNavDirection('forward');
-              setIndex((i) => i + 1);
+              setCursor(index + 1);
               resetCardView();
             }}
             title="彻底标熟（记忆持久度置为 100%，永久不再排入复习）"
@@ -1162,11 +1249,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             data-testid="session-passage-split-row"
             className={cn(
               'mx-auto flex w-full flex-col items-stretch gap-4 lg:flex-row lg:items-start lg:gap-0',
-              rightPanelWidth > 460
-                ? 'max-w-[min(96vw,1860px)]'
-                : db.settings.readerWidth === 'wide'
-                ? 'max-w-[1620px]'
-                : 'max-w-[1500px]'
+              stageWidth
             )}
           >
             {/* Left Column: Long-Form Article Stream (scrolls freely down <main>) */}
@@ -1557,7 +1640,8 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
           <Card
             key={`card-${index}-${currentCard.id}`}
             className={cn(
-              'study-card-enter mx-auto w-full max-w-[860px] gap-0 px-5 py-7 shadow-card sm:px-10 sm:py-9',
+              'study-card-enter mx-auto w-full gap-0 px-5 py-7 shadow-card sm:px-10 sm:py-9',
+              stageWidth,
               navDirection === 'back' && 'is-back'
             )}
           >
@@ -1604,7 +1688,8 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
                 </span>
                 <span className="text-base leading-tight font-bold">{btn.label}</span>
                 <span className="text-[11px] text-muted-foreground tabular-nums">
-                  {db.settings.showKeyboardHints ? `键 ${btn.keyHint} · ` : ''}持久度 {btn.persistenceAfter}%
+                  {db.settings.showKeyboardHints ? `键 ${btn.keyHint} · ` : ''}
+                  {isPractice ? '仅加练' : `持久度 ${btn.persistenceAfter}%`}
                 </span>
               </button>
             ))}
@@ -1627,6 +1712,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
                   note,
                   prefix: selectionAnchor.prefix,
                   suffix: selectionAnchor.suffix,
+                  mathAnchor: selectionAnchor.mathAnchor,
                   makeCloze,
                 });
               } else {
@@ -1637,6 +1723,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
                   color,
                   prefix: selectionAnchor.prefix,
                   suffix: selectionAnchor.suffix,
+                  mathAnchor: selectionAnchor.mathAnchor,
                 };
                 setLocalFallbackHighlights((prev) => ({
                   ...prev,

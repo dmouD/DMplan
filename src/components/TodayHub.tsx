@@ -17,6 +17,8 @@ import {
 } from '../core/analytics';
 import { toLocalDateKey } from '../core/fsrs';
 import { useStudyClock } from '../core/studyClock';
+import { computeDeckReviewProgress } from '../core/deckReviewProgress';
+import { ChildDeckProgress, StudyDeckProgress } from './StudyDeckProgress';
 import { AnimatedNumber } from './AnimatedNumber';
 import {
   getPriorityMeta,
@@ -157,6 +159,10 @@ export const TodayHub: React.FC<TodayHubProps> = ({
       rootStatsMap: snap.statsByDeckId,
     };
   }, [db.decks, db.cards, db.reviewLogs, db.settings, liveNow]);
+  const reviewProgress = useMemo(
+    () => computeDeckReviewProgress(db.cards, db.reviewLogs, deckRoots),
+    [db.cards, db.reviewLogs, deckRoots]
+  );
   const todayKey = toLocalDateKey(liveNow);
   const todayTasks = useMemo(
     () => sortTasksByPriority(db.tasks.filter((t) => t.dueDate === todayKey)),
@@ -183,10 +189,11 @@ export const TodayHub: React.FC<TodayHubProps> = ({
         );
 
   const modeOptions: { id: StudySessionMode; label: string; desc: string }[] = [
-    { id: 'smart', label: '智能规划（到期 + 新学）', desc: '按最佳遗忘临界点穿插复习与新卡' },
+    { id: 'smart', label: '智能规划', desc: '按最佳遗忘临界点穿插复习与新卡' },
     { id: 'review-only', label: '仅复习到期卡', desc: '优先清空今日待复习负荷' },
-    { id: 'passage', label: '长文精读专场', desc: '大段推导 / README 章节沉浸式精读自测' },
-    { id: 'cram', label: '星标与难点强训', desc: '考前主动突击高难度与星标卡片' },
+    { id: 'passage', label: '长文精读专场', desc: '今日长文优先，计划外的长文只记加练' },
+    { id: 'starred', label: '星标与难点强训', desc: '今日任务优先，优先练习星标和难点卡，计划外只记加练' },
+    { id: 'cram', label: '加练', desc: '全部可练卡，星标与难点优先，评分不改变正式计划' },
   ];
 
   const handleModeKeyDown = (
@@ -299,13 +306,13 @@ export const TodayHub: React.FC<TodayHubProps> = ({
             </div>
           )}
 
-          <div className="mb-5">
+          <div className="@container/modes mb-5">
             <div
               ref={modeBarRef}
               role="tablist"
               aria-label="学习模式"
               data-testid="today-mode-tablist"
-              className="relative inline-flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-border/85 bg-muted/90 p-1 shadow-[inset_0_1px_2px_rgba(15,23,42,0.06)] select-none dark:border-border dark:bg-muted/75 dark:shadow-[inset_0_1px_2px_rgba(0,0,0,0.32)]"
+              className="relative inline-flex max-w-full grid-cols-6 items-center gap-1 rounded-xl border border-border/85 @max-[540px]/modes:grid bg-muted/90 p-1 shadow-[inset_0_1px_2px_rgba(15,23,42,0.06)] select-none dark:border-border dark:bg-muted/75 dark:shadow-[inset_0_1px_2px_rgba(0,0,0,0.32)]"
             >
               <span
                 aria-hidden="true"
@@ -338,7 +345,8 @@ export const TodayHub: React.FC<TodayHubProps> = ({
                     onClick={() => handleSelectMode(m.id)}
                     onKeyDown={(e) => handleModeKeyDown(e, idx)}
                     className={cn(
-                      'relative z-10 inline-flex h-8 flex-none cursor-pointer items-center justify-center rounded-[9px] px-3 text-[13px] whitespace-nowrap outline-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-offset-1 focus-visible:ring-offset-background',
+                      'relative z-10 inline-flex h-8 flex-none cursor-pointer items-center justify-center rounded-[9px] px-3 text-[13px] whitespace-nowrap @max-[580px]/modes:px-2 @max-[540px]/modes:px-1 @max-[340px]/modes:text-xs outline-none transition-colors duration-200 focus-visible:ring-2 focus-visible:ring-ring/70 focus-visible:ring-offset-1 focus-visible:ring-offset-background',
+                      idx < 3 ? 'col-span-2' : 'col-span-3',
                       isActive
                         ? cn(
                             'font-semibold text-primary-foreground',
@@ -348,7 +356,9 @@ export const TodayHub: React.FC<TodayHubProps> = ({
                         : 'font-medium text-muted-foreground hover:text-foreground'
                     )}
                   >
-                    {m.label}
+                    {m.id === 'smart' ? (
+                      <>{m.label}<span className="@max-[540px]/modes:sr-only">（到期 + 新学）</span></>
+                    ) : m.label}
                   </button>
                 );
               })}
@@ -362,7 +372,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
               onClick={() => onStartSession(null, selectedMode)}
             >
               <Play fill="currentColor" />
-              <span>开始学习与复习</span>
+              <span>{selectedMode === 'cram' ? '开始加练' : '开始学习与复习'}</span>
             </Button>
             <Button
               type="button"
@@ -444,6 +454,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
               <strong className="text-foreground tabular-nums">{streak.todayMinutes}</strong> 分钟
             </span>
           </div>
+          <StudyDeckProgress counts={reviewProgress.all} />
         </div>
       </Card>
 
@@ -510,18 +521,9 @@ export const TodayHub: React.FC<TodayHubProps> = ({
                     </div>
                   </div>
 
+                  <StudyDeckProgress deck={deck} counts={reviewProgress.byDeckId.get(deck.id)!} />
                   {deck.children.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {deck.children.map((ch) => (
-                        <Badge
-                          key={ch.id}
-                          variant="outline"
-                          className="rounded-md bg-subtle font-normal text-muted-foreground"
-                        >
-                          子牌组 · {ch.name}
-                        </Badge>
-                      ))}
-                    </div>
+                    <ChildDeckProgress decks={deck.children} byDeckId={reviewProgress.byDeckId} />
                   )}
 
                   <div className="mt-auto flex flex-col gap-2 border-t pt-2.5">

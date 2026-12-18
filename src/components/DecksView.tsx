@@ -522,9 +522,11 @@ export const DecksView: React.FC<DecksViewProps> = ({
       }
 
       if (typeFilter !== 'all' && c.cardType !== typeFilter) return false;
-      if (stateFilter === 'new' && c.fsrs.state !== 'new') return false;
+      const pending = statsSnapshot.readyConsolidationIds.has(c.id);
+      if (stateFilter === 'new' && (c.fsrs.state !== 'new' || pending)) return false;
       if (
         stateFilter === 'due' &&
+        !pending &&
         !isCardDue(c.fsrs, liveNow, db.settings.dayRolloverHour)
       ) {
         return false;
@@ -556,6 +558,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
   }, [
     db.cards,
     db.settings.dayRolloverHour,
+    statsSnapshot.readyConsolidationIds,
     liveNow,
     selectedDeckId,
     scopeIds,

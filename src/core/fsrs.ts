@@ -338,7 +338,7 @@ export function scheduleFSRS(
   };
 }
 
-const RATING_META: Record<Rating, { label: string; sublabel: string }> = {
+export const RATING_META: Record<Rating, { label: string; sublabel: string }> = {
   1: { label: '忘记', sublabel: '完全没印象' },
   2: { label: '模糊', sublabel: '想起来较吃力' },
   3: { label: '认识', sublabel: '正常回忆起' },
@@ -369,6 +369,13 @@ export function previewAllRatings(
   });
 }
 
+export function isIntradayLearningStep(fsrs: FSRSCardState): boolean {
+  return (
+    (fsrs.state === 'learning' || fsrs.state === 'relearning') &&
+    (!fsrs.scheduledDays || fsrs.scheduledDays < 1)
+  );
+}
+
 export function isCardDue(
   fsrs: FSRSCardState,
   now: Date = new Date(),
@@ -379,10 +386,7 @@ export function isCardDue(
   const dueMs = Date.parse(fsrs.due);
   if (!Number.isFinite(dueMs)) return false;
   // Sub-day short-term learning steps (e.g. 5m / 15m FSRS steps) unlock at their exact timestamp
-  if (
-    (fsrs.state === 'learning' || fsrs.state === 'relearning') &&
-    (!fsrs.scheduledDays || fsrs.scheduledDays < 1)
-  ) {
+  if (isIntradayLearningStep(fsrs)) {
     return dueMs <= now.getTime();
   }
   // Cross-day cards unlock for the ENTIRE target study day starting at `rolloverHour`

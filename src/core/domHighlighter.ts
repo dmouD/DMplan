@@ -4,16 +4,22 @@ export interface SelectionAnchorPayload {
   quote: string;
   prefix: string;
   suffix: string;
+  mathAnchor?: PassageHighlight['mathAnchor'];
   headingHint: string | null;
   rect: DOMRect;
 }
 
 interface VirtualSegment {
-  kind: 'text' | 'katex';
-  node: Text | HTMLElement;
+  node: Text;
   start: number;
   end: number;
-  text: string;
+}
+
+interface FormulaSpan {
+  key: string;
+  occurrence: number;
+  start: number;
+  end: number;
 }
 
 const SKIPPED_ANCESTOR_SELECTOR =
@@ -40,78 +46,37 @@ export function unwrapExistingHighlights(root: HTMLElement): void {
   root.normalize();
 }
 
-/**
- * Collect visible text nodes and atomic `.katex` inline math spans in document order,
- * avoiding `.katex-mathml` duplicate screen-reader text and keeping KaTeX glyph internals intact.
- */
-function buildVirtualStream(root: HTMLElement): {
-  segments: VirtualSegment[];
-  fullText: string;
-} {
+// Selection and painting share the same text offsets. Walk KaTeX's visible
+// glyphs, including display math, without its duplicate MathML or note badges.
+function buildVirtualStream(root: HTMLElement) {
   const segments: VirtualSegment[] = [];
-  let cursor = 0;
+  const formulas: FormulaSpan[] = [];
+  const occurrences = new Map<string, number>();
+  let fullText = '';
 
-  const walk = (node: Node) => {
+  function walk(node: Node) {
     if (node.nodeType === Node.TEXT_NODE) {
-      const textNode = node as Text;
-      const val = textNode.nodeValue || '';
-      if (!val) return;
-      const parentEl = textNode.parentElement;
-      if (parentEl?.closest(SKIPPED_ANCESTOR_SELECTOR)) return;
-      segments.push({
-        kind: 'text',
-        node: textNode,
-        start: cursor,
-        end: cursor + val.length,
-        text: val,
-      });
-      cursor += val.length;
+      const start = fullText.length;
+      fullText += node.nodeValue;
+      if (fullText.length > start) segments.push({ node: node as Text, start, end: fullText.length });
       return;
     }
-
     if (node.nodeType !== Node.ELEMENT_NODE) return;
     const el = node as HTMLElement;
-
-    if (el.matches(SKIPPED_ANCESTOR_SELECTOR)) {
-      return;
+    const key = el.getAttribute('data-dmplan-math');
+    const start = fullText.length;
+    // Count masked occurrences too so revealing one of two identical formulas
+    // never transfers a note from the other one.
+    const occurrence = key ? occurrences.get(key) ?? 0 : 0;
+    if (key) occurrences.set(key, occurrence + 1);
+    if (!el.matches(SKIPPED_ANCESTOR_SELECTOR)) {
+      for (let child = el.firstChild; child; child = child.nextSibling) walk(child);
     }
-
-    // Treat inline `.katex` formula as an atomic highlightable unit (using its clean annotation/visible text)
-    if (el.classList.contains('katex') && !el.closest('.katex-display')) {
-      const mathmlAnnotation = el.querySelector('annotation')?.textContent?.trim();
-      const htmlText = el.querySelector('.katex-html')?.textContent || '';
-      const repr = htmlText || mathmlAnnotation || '';
-      if (repr) {
-        segments.push({
-          kind: 'katex',
-          node: el,
-          start: cursor,
-          end: cursor + repr.length,
-          text: repr,
-        });
-        cursor += repr.length;
-      }
-      return;
-    }
-
-    // Skip display-block math formulas to preserve block layout
-    if (el.classList.contains('katex-display')) {
-      return;
-    }
-
-    let child = el.firstChild;
-    while (child) {
-      const next = child.nextSibling;
-      walk(child);
-      child = next;
-    }
-  };
+    if (key) formulas.push({ key, occurrence, start, end: fullText.length });
+  }
 
   walk(root);
-  return {
-    segments,
-    fullText: segments.map((s) => s.text).join(''),
-  };
+  return { segments, formulas, fullText };
 }
 
 function normalizeWhitespaceWithMap(str: string): {
@@ -158,10 +123,33 @@ function scoreContextSimilarity(a: string, b: string, fromEnd: boolean): number 
   return matches / len;
 }
 
-function locateHighlightSpan(
-  fullText: string,
-  hl: PassageHighlight
-): { start: number; end: number } | null {
+function contextScore(fullText: string, hl: PassageHighlight, start: number, end: number) {
+  const before = fullText.slice(Math.max(0, start - 32), start);
+  const after = fullText.slice(end, end + 32);
+  return scoreContextSimilarity(before, hl.prefix ?? '', true) +
+    scoreContextSimilarity(after, hl.suffix ?? '', false);
+}
+
+// A formula selection must never fall back to the first matching word in prose.
+// Context can break ties across chapter/whole-book views where ordinals change.
+function locateFormulaSpan(fullText: string, formulas: FormulaSpan[], hl: PassageHighlight) {
+  const { key, occurrence, offset } = hl.mathAnchor!;
+  let best: { start: number; end: number; score: number } | null = null;
+  for (const formula of formulas) {
+    if (formula.key !== key) continue;
+    if (formula.start === formula.end && formula.occurrence === occurrence) return null;
+    const start = formula.start + offset;
+    const end = start + hl.quote.length;
+    if (start < formula.start || end > formula.end || !fullText.startsWith(hl.quote, start)) continue;
+    const score = contextScore(fullText, hl, start, end);
+    if (!best || score > best.score || (score === best.score && formula.occurrence === occurrence)) {
+      best = { start, end, score };
+    }
+  }
+  return best;
+}
+
+function locateHighlightSpan(fullText: string, hl: PassageHighlight) {
   const rawQuote = hl.quote.trim();
   if (!rawQuote) return null;
 
@@ -196,28 +184,78 @@ function locateHighlightSpan(
   }
 
   if (candidates.length === 0) return null;
-  if (candidates.length === 1 || (!hl.prefix && !hl.suffix)) {
-    return candidates[0];
-  }
-
   let best = candidates[0];
   let bestScore = -1;
+  let tied = false;
   for (const cand of candidates) {
-    let score = 0;
-    if (hl.prefix) {
-      const actualPrefix = fullText.slice(Math.max(0, cand.start - 32), cand.start);
-      score += scoreContextSimilarity(actualPrefix, hl.prefix, true);
-    }
-    if (hl.suffix) {
-      const actualSuffix = fullText.slice(cand.end, Math.min(fullText.length, cand.end + 32));
-      score += scoreContextSimilarity(actualSuffix, hl.suffix, false);
-    }
+    const score = contextScore(fullText, hl, cand.start, cand.end);
     if (score > bestScore) {
       bestScore = score;
       best = cand;
+      tied = false;
+    } else if (score === bestScore) {
+      tied = true;
     }
   }
-  return best;
+  return { ...best, score: bestScore, tied };
+}
+
+function detachedIndex(root: HTMLElement, html: string) {
+  const body = root.ownerDocument.implementation.createHTMLDocument('').body;
+  body.innerHTML = html;
+  const { fullText, formulas } = buildVirtualStream(body);
+  return { fullText, formulas };
+}
+
+/**
+ * Recreate the old visible text from the same Markdown to distinguish "67"
+ * from "6~7". Keep the old DOM inert and only accept the delimiter changes
+ * introduced by the new tokenizer.
+ */
+function legacyHighlightIndex(root: HTMLElement, fullText: string, legacyHtml: string) {
+  const { fullText: text } = detachedIndex(root, legacyHtml);
+  if (text === fullText) return null;
+
+  // One-based offsets leave zero for old ** markers with no visible counterpart.
+  const offsets = new Uint32Array(text.length);
+  let current = 0;
+  for (let old = 0; old < text.length;) {
+    if (text[old] === fullText[current]) {
+      offsets[old++] = ++current;
+    } else if (text.startsWith('**', old)) {
+      old += 2;
+    } else if (fullText[current] === '~') {
+      current++;
+    } else {
+      return null;
+    }
+  }
+  return current === fullText.length ? { text, offsets } : null;
+}
+
+function resolveHighlight(
+  fullText: string,
+  hl: PassageHighlight,
+  getLegacyIndex: (fullText: string) => ReturnType<typeof legacyHighlightIndex>
+) {
+  const exact = locateHighlightSpan(fullText, hl);
+  const maxScore = Number(Boolean(hl.prefix)) + Number(Boolean(hl.suffix));
+  if (exact && exact.score === maxScore) return exact;
+  const numericRange = /\p{Nd}[%％‰℃℉°]?[+＋−－-]?\p{Nd}/u.test(hl.quote) && fullText.includes('~');
+  if (!hl.quote.includes('**') && !numericRange) return exact;
+
+  const legacy = getLegacyIndex(fullText);
+  if (!legacy) return exact;
+  const match = locateHighlightSpan(legacy.text, hl);
+  if (!match || match.tied || (exact && exact.score >= match.score)) return exact;
+  // Never redirect a bare number or a current exact match on weak context.
+  if ((exact || /^\p{Nd}+$/u.test(hl.quote.trim())) && match.score < 1) return exact;
+
+  let { start, end } = match;
+  while (start < end && !legacy.offsets[start]) start++;
+  while (start < end && !legacy.offsets[end - 1]) end--;
+  if (start === end) return exact;
+  return { start: legacy.offsets[start] - 1, end: legacy.offsets[end - 1] };
 }
 
 function createMarkElement(id: string, color: HighlightColor, hasNote: boolean): HTMLElement {
@@ -228,61 +266,78 @@ function createMarkElement(id: string, color: HighlightColor, hasNote: boolean):
   return mark;
 }
 
+// Keep the text index valid for adjacent or overlapping annotations. Splitting
+// a node does not change its absolute offsets in the rendered text.
+function splitSegment(segments: VirtualSegment[], index: number, at: number) {
+  const part = segments[index];
+  const node = part.node.splitText(at - part.start);
+  segments.splice(index + 1, 0, { node, start: at, end: part.end });
+  part.end = at;
+  return node;
+}
+
 /**
  * Non-invasively apply persistent multi-color `<mark>` highlights onto a rendered `.dmplan-prose` element.
  */
 export function applyPassageHighlights(
   root: HTMLElement,
   highlights: PassageHighlight[],
-  hideHighlights = false
+  hideHighlights = false,
+  getLegacyHtml?: () => string,
+  getRevealedHtml?: () => string
 ): void {
   unwrapExistingHighlights(root);
   if (hideHighlights || !highlights || highlights.length === 0) return;
 
+  // Lazily build at most one projection per paint. No extra retained book or
+  // lookup table after painting, and normal current selections skip it entirely.
+  let legacy: ReturnType<typeof legacyHighlightIndex> | undefined;
+  const getLegacyIndex = (fullText: string) => {
+    if (legacy === undefined) {
+      legacy = getLegacyHtml
+        ? legacyHighlightIndex(root, fullText, getLegacyHtml())
+        : null;
+    }
+    return legacy;
+  };
+  const { segments, formulas, fullText } = buildVirtualStream(root);
+  if (!fullText) return;
+  const masked = formulas.filter((f) => f.start === f.end);
+  let revealed: ReturnType<typeof detachedIndex> | undefined;
   for (const hl of highlights) {
-    if (!hl.quote || !hl.quote.trim()) continue;
-    const { segments, fullText } = buildVirtualStream(root);
-    if (!fullText) break;
-
-    const span = locateHighlightSpan(fullText, hl);
+    if (!hl.quote?.trim()) continue;
+    const span = hl.mathAnchor
+      ? locateFormulaSpan(fullText, formulas, hl)
+      : resolveHighlight(fullText, hl, getLegacyIndex);
     if (!span) continue;
+
+    // Old notes saved only quote + context. While a cloze is masked the
+    // remaining occurrence in prose may be the wrong one. Check the original
+    // context off-screen without inserting any answer into the live document.
+    if (!hl.mathAnchor && masked.length && getRevealedHtml && (hl.prefix || hl.suffix)) {
+      const score = contextScore(fullText, hl, span.start, span.end);
+      if (score < Number(!!hl.prefix) + Number(!!hl.suffix)) {
+        revealed ??= detachedIndex(root, getRevealedHtml());
+        const match = locateHighlightSpan(revealed.fullText, hl);
+        if (match && match.score > score && revealed.formulas.some((f) =>
+          f.start <= match.start && match.end <= f.end &&
+          masked.some((m) => m.key === f.key && m.occurrence === f.occurrence)
+        )) continue;
+      }
+    }
 
     const color: HighlightColor = hl.color || 'emerald';
     const hasNote = Boolean(hl.note?.trim());
     let lastCreatedMark: HTMLElement | null = null;
 
-    // Iterate backwards through overlapping segments so splitting Text nodes never shifts earlier offsets
-    const overlapping = segments.filter(
-      (seg) => seg.end > span.start && seg.start < span.end
-    );
-    for (let i = overlapping.length - 1; i >= 0; i--) {
-      const seg = overlapping[i];
-      if (seg.kind === 'katex') {
-        const katexEl = seg.node as HTMLElement;
-        const parent = katexEl.parentNode;
-        if (!parent) continue;
-        const mark = createMarkElement(hl.id, color, hasNote);
-        parent.insertBefore(mark, katexEl);
-        mark.appendChild(katexEl);
-        if (!lastCreatedMark) lastCreatedMark = mark;
-        continue;
-      }
-
-      const textNode = seg.node as Text;
-      const parent = textNode.parentNode;
-      if (!parent || !textNode.nodeValue) continue;
-
-      const localStart = Math.max(0, span.start - seg.start);
-      const localEnd = Math.min(textNode.nodeValue.length, span.end - seg.start);
-      if (localEnd <= localStart) continue;
-
-      let targetNode = textNode;
-      if (localEnd < targetNode.nodeValue!.length) {
-        targetNode.splitText(localEnd);
-      }
-      if (localStart > 0) {
-        targetNode = targetNode.splitText(localStart);
-      }
+    // Work backwards so newly split pieces are not visited again.
+    for (let i = segments.length - 1; i >= 0; i--) {
+      const seg = segments[i];
+      if (seg.end <= span.start) break;
+      if (seg.start >= span.end) continue;
+      if (span.end < seg.end) splitSegment(segments, i, span.end);
+      const targetNode = span.start > seg.start ? splitSegment(segments, i, span.start) : seg.node;
+      const parent = targetNode.parentNode!;
 
       const mark = createMarkElement(hl.id, color, hasNote);
       parent.insertBefore(mark, targetNode);
@@ -336,43 +391,35 @@ export function extractSelectionAnchorFromRoot(
     return null;
   }
 
-  // Clone range and strip hidden `.katex-mathml` / `.dmplan-hl-note-dot` so math formulas never duplicate
-  const fragment = range.cloneContents();
-  fragment
-    .querySelectorAll('.katex-mathml, .dmplan-hl-note-dot, script, style')
-    .forEach((n) => n.remove());
-  const rawSelected = (fragment.textContent || selection.toString() || '').trim();
-  const cleanQuote = rawSelected.replace(/[ \t]+\n/g, '\n').trim();
-  if (cleanQuote.length < 2 || cleanQuote.length > 1200) {
-    return null;
+  const { fullText, segments, formulas } = buildVirtualStream(root);
+  let start = -1;
+  let end = -1;
+  for (const seg of segments) {
+    if (!range.intersectsNode(seg.node)) {
+      if (start >= 0) break;
+      continue;
+    }
+    const left = seg.start + (seg.node === range.startContainer ? range.startOffset : 0);
+    const right = seg.node === range.endContainer ? seg.start + range.endOffset : seg.end;
+    if (right <= left) continue;
+    if (start < 0) start = left;
+    end = right;
   }
+  if (start < 0) return null;
 
-  // Compute prefix/suffix context from virtual stream when possible
-  let prefix = '';
-  let suffix = '';
-  try {
-    const preRange = document.createRange();
-    preRange.selectNodeContents(root);
-    preRange.setEnd(range.startContainer, range.startOffset);
-    const preFrag = preRange.cloneContents();
-    preFrag
-      .querySelectorAll('.katex-mathml, .dmplan-hl-note-dot, pre, svg, script, style')
-      .forEach((n) => n.remove());
-    const preText = preFrag.textContent || '';
-    prefix = preText.slice(Math.max(0, preText.length - 28));
-
-    const postRange = document.createRange();
-    postRange.selectNodeContents(root);
-    postRange.setStart(range.endContainer, range.endOffset);
-    const postFrag = postRange.cloneContents();
-    postFrag
-      .querySelectorAll('.katex-mathml, .dmplan-hl-note-dot, pre, svg, script, style')
-      .forEach((n) => n.remove());
-    const postText = postFrag.textContent || '';
-    suffix = postText.slice(0, 28);
-  } catch {
-    // Safe fallback if jsdom synthetic Range lacks partial clone support
-  }
+  const selected = fullText.slice(start, end);
+  const cleanQuote = selected.trim();
+  if (cleanQuote.length < 2 || cleanQuote.length > 1200) return null;
+  start += selected.length - selected.trimStart().length;
+  end = start + cleanQuote.length;
+  const prefix = fullText.slice(Math.max(0, start - 28), start);
+  const suffix = fullText.slice(end, end + 28);
+  const formula = formulas.find((span) => span.start <= start && span.end >= end);
+  const mathAnchor = formula && {
+    key: formula.key,
+    occurrence: formula.occurrence,
+    offset: start - formula.start,
+  };
 
   let rect: DOMRect =
     typeof range.getBoundingClientRect === 'function'
@@ -388,6 +435,7 @@ export function extractSelectionAnchorFromRoot(
     quote: cleanQuote,
     prefix,
     suffix,
+    mathAnchor,
     headingHint,
     rect,
   };
