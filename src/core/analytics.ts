@@ -38,6 +38,7 @@ export interface DeckDailyStats {
 export interface AllDeckStatsSnapshot {
   deckTree: DeckNode[];
   globalStats: DeckDailyStats;
+  tomorrowPlan: { dateKey: string; reviewCount: number; newCount: number };
   readyConsolidationIds: Set<string>;
   statsByDeckId: Map<string, DeckDailyStats>;
   activeTotalByDeckId: Map<string, number>;
@@ -162,6 +163,8 @@ interface RawDeckAcc {
   activeTotal: number;
   unseenCount: number;
   dueRawCount: number;
+  dueLaterTodayCount: number;
+  dueTomorrowCount: number;
   consolidationCount: number;
   learningCount: number;
   masteredCount: number;
@@ -178,6 +181,8 @@ function createRawDeckAcc(): RawDeckAcc {
     activeTotal: 0,
     unseenCount: 0,
     dueRawCount: 0,
+    dueLaterTodayCount: 0,
+    dueTomorrowCount: 0,
     consolidationCount: 0,
     learningCount: 0,
     masteredCount: 0,
@@ -193,6 +198,8 @@ function mergeRawDeckAcc(target: RawDeckAcc, child: RawDeckAcc): void {
   target.activeTotal += child.activeTotal;
   target.unseenCount += child.unseenCount;
   target.dueRawCount += child.dueRawCount;
+  target.dueLaterTodayCount += child.dueLaterTodayCount;
+  target.dueTomorrowCount += child.dueTomorrowCount;
   target.consolidationCount += child.consolidationCount;
   target.learningCount += child.learningCount;
   target.masteredCount += child.masteredCount;
@@ -257,8 +264,8 @@ function finalizeDeckStatsFromAcc(
   };
 }
 
-function isWaitingForLearningStep(card: StudyCard, now: Date): boolean {
-  return isIntradayLearningStep(card.fsrs) && Date.parse(card.fsrs.due) > now.getTime();
+function isWaitingForLearningStep(card: StudyCard, now: Date, dueMs?: number): boolean {
+  return isIntradayLearningStep(card.fsrs) && (dueMs ?? Date.parse(card.fsrs.due)) > now.getTime();
 }
 
 /** For active non-new cards, return the due timestamp only when the step is ready. */
@@ -266,6 +273,11 @@ function scheduledDueTime(card: StudyCard, nowMs: number, nextDayMs: number): nu
   const due = Date.parse(card.fsrs.due);
   const ready = isIntradayLearningStep(card.fsrs) ? due <= nowMs : due < nextDayMs;
   return ready ? due : null;
+}
+
+// A study queue can only take whole cards, including for imported fractional limits.
+function wholeCardCount(value: number): number {
+  return Math.max(0, Math.floor(value) || 0);
 }
 
 /**
@@ -282,7 +294,9 @@ export function computeAllDeckStatsMap(
   const deckTree = buildDeckTree(db.decks);
   const rolloverHour = normalizeRolloverHour(db.settings?.dayRolloverHour);
   const nowMs = now.getTime();
-  const nextStudyDayStartMs = getNextStudyDayStart(now, 1, rolloverHour).getTime();
+  const tomorrowStart = getNextStudyDayStart(now, 1, rolloverHour);
+  const nextStudyDayStartMs = tomorrowStart.getTime();
+  const dayAfterStartMs = getNextStudyDayStart(now, 2, rolloverHour).getTime();
   const readyConsolidationIds = new Set<string>();
 
   const directAccByDeck = new Map<string, RawDeckAcc>();
@@ -299,16 +313,23 @@ export function computeAllDeckStatsMap(
     acc.activeTotal += 1;
     const isMastered = Boolean(c.fsrs.mastered);
     if (!isMastered) {
-      // A pending repeat is actionable once, outside the quota charged on first rating.
-      if (progress.consolidationPositions.has(c.id)) {
-        if (!isWaitingForLearningStep(c, now)) {
+      const pending = progress.consolidationPositions.has(c.id);
+      const dueMs = c.fsrs.state === 'new' ? null : Date.parse(c.fsrs.due);
+      const waiting = dueMs !== null && isWaitingForLearningStep(c, now, dueMs);
+      // A repeat uses no quota today, but its scheduled review can still fall tomorrow.
+      if (dueMs !== null && dueMs >= nextStudyDayStartMs && dueMs < dayAfterStartMs) {
+        acc.dueTomorrowCount += 1;
+      }
+      if (pending) {
+        if (!waiting) {
           readyConsolidationIds.add(c.id);
           acc.consolidationCount += 1;
         }
-      } else if (c.fsrs.state === 'new') {
+      } else if (dueMs === null) {
         acc.unseenCount += 1;
-      } else if (scheduledDueTime(c, nowMs, nextStudyDayStartMs) !== null) {
-        acc.dueRawCount += 1;
+      } else if (dueMs < nextStudyDayStartMs) {
+        if (waiting) acc.dueLaterTodayCount += 1;
+        else acc.dueRawCount += 1;
       }
     }
     if (c.fsrs.state !== 'new') {
@@ -384,6 +405,7 @@ export function computeAllDeckStatsMap(
   const globalAcc = createRawDeckAcc();
   let globalDueCapped = 0;
   let globalNewCapped = 0;
+  const tomorrowPlan = { dateKey: toLocalDateKey(tomorrowStart), reviewCount: 0, newCount: 0 };
   for (const root of deckTree) {
     const rootAcc = rollupNode(root);
     mergeRawDeckAcc(globalAcc, rootAcc);
@@ -391,6 +413,16 @@ export function computeAllDeckStatsMap(
     if (rootSt) {
       globalDueCapped += rootSt.dueCount;
       globalNewCapped += rootSt.newAvailableCount;
+
+      // Assume today's remaining quota is used by day end, including steps that
+      // unlock later. Leave future ratings unknown until they are recorded.
+      const reviewLimit = wholeCardCount(root.dailyReviewLimit);
+      const newLimit = wholeCardCount(root.dailyNewLimit);
+      const todayQuota = Math.max(0, reviewLimit - rootSt.studiedTodayReview);
+      const backlog = Math.max(0, rootAcc.dueRawCount + rootAcc.dueLaterTodayCount - todayQuota);
+      const newRemaining = rootAcc.unseenCount - wholeCardCount(rootSt.newAvailableCount);
+      tomorrowPlan.reviewCount += Math.min(reviewLimit, rootAcc.dueTomorrowCount + backlog);
+      tomorrowPlan.newCount += Math.min(newLimit, newRemaining);
     }
   }
 
@@ -422,6 +454,7 @@ export function computeAllDeckStatsMap(
   return {
     deckTree,
     globalStats,
+    tomorrowPlan,
     readyConsolidationIds,
     statsByDeckId,
     activeTotalByDeckId,

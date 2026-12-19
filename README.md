@@ -9,6 +9,7 @@
 - **双引擎科学抗遗忘调度内核（SSP-MMC + DHP 动态规划 / FSRS v5 自由切换）**：
   - **DHP 记忆动力学模型**（Difficulty - Halflife - P(recall)）：基于半衰期指数遗忘方程 $p(\Delta t, h) = 2^{-\Delta t / h}$ 与 18 级难度分层，动态追踪每张卡片的**记忆半衰期 $h$** 与 **0%–100% 记忆持久度（Memory Persistence）**。
   - **SSP-MMC 贝尔曼最优控制调度**（Stochastic-Shortest-Path Minimize-Memorization-Cost）：通过贝尔曼值迭代求解状态 $(d, h)$ 到长效记忆终点（$h_{\text{target}} = 360\text{ 天}$）的**最小总记忆时间成本**，个性化锁定每张卡片的**最佳遗忘临界点 $r^*(d, h)$**，并结合历史复习日志自动校准**个人记忆体质系数 $\eta$** 与**智能削峰负载均衡**。
+  - **明日预计。** 「今日学习」在四项今日数据下方显示下一个学习日的日期、复习和新学张数。按今天完成剩余计划估算，超出今日复习额度的卡会排入明天，新卡先扣掉今日计划。两项各自受牌组每日上限约束，随实际评分更新。
   - **退出后继续回炉。** 默认算法下，首次点「忘记」需再答对两次，点「模糊」需再答对一次。同一学习日重新开始时，已经答过的卡计入间隔。回炉时点「认识」保留原来的跨天安排。FSRS 有分钟级学习步，重进时要看原定到期时间。主动加练的回炉只保留在本轮。撤回评分时保留新写的笔记、批注、星标和标熟状态。详见[回炉规则和复测结果](./docs/reviews/1.1.6.md)。
 - **今日学习与累计进度**。今日目标圆环下方显示全部牌组的累计已复习数、剩余张数和剩余比例。「我的牌组队列」显示各组进度，点「子牌组进度」可逐级展开。每张卡首次评分或标熟计一次，暂停卡保留进度。
 - **五种学习模式**。今日学完后，智能规划与仅复习到期卡会显示完成页。长文精读和星标强训保留原有选卡范围，优先安排今日任务。第五项「加练」可练习所有可用卡。计划外练习和加练的评分只记录练习与累计进度，不调整正式复习时间。
@@ -47,8 +48,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 ```
 
 - **发版归档目录（`dist-release/`）**：
-  - Windows（`dist-release/windows/`）：`dmplan-setup-1.1.6-amd64.exe`（NSIS 安装向导版）、`dmplan-portable-1.1.6-amd64.exe`（单文件便携版）、`dmplan-1.1.6-windows-amd64.tar.gz` 与 `update-windows-amd64.json`（Ed25519 签名自动更新归档、清单及可选 `.delta` 增量包）。
-  - Ubuntu / Linux（`dist-release/linux/`）：`dmplan_1.1.6_amd64.deb`、`dmplan-1.1.6-linux-amd64.tar.gz`、`update-linux-amd64.json` 与 `install.sh`。
+  - Windows（`dist-release/windows/`）：`dmplan-setup-1.1.7-amd64.exe`（NSIS 安装向导版）、`dmplan-portable-1.1.7-amd64.exe`（单文件便携版）、`dmplan-1.1.7-windows-amd64.tar.gz` 与 `update-windows-amd64.json`（Ed25519 签名自动更新归档、清单及可选 `.delta` 增量包）。
+  - Ubuntu / Linux（`dist-release/linux/`）：`dmplan_1.1.7_amd64.deb`、`dmplan-1.1.7-linux-amd64.tar.gz`、`update-linux-amd64.json` 与 `install.sh`。
 - **MyGo 编译输出目录**：`build/windows-amd64/DMplan.exe`、`build/linux-amd64/`。
 - **Windows 本地数据目录**：`%APPDATA%\DMplan\dmplan-store.json`（自动维护 `.bak` 滚动备份、`.tmp` 原子写入与每日 UTC 快照至 `backups/dmplan-YYYY-MM-DD.json`）。
 
@@ -56,7 +57,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 
 - **安装已生成的 `.deb` 软件包**（支持在 Windows 或 Linux 上执行 `pnpm run build:linux` 生成）：
   ```bash
-  sudo apt install ./build/linux-amd64/dmplan_1.1.6_amd64.deb
+  sudo apt install ./build/linux-amd64/dmplan_1.1.7_amd64.deb
   # 安装后可直接在系统应用启动器点击 DMplan 图标，或在终端执行：
   dmplan
   ```

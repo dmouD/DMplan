@@ -1,6 +1,6 @@
 # DMplan 仓库架构与模块职责指南
 
-本文档面向 **DMplan (`v1.1.6`)** 开发者与维护者，基于当前仓库源码梳理整体系统架构、双模运行拓扑、目录布局、Go 桌面宿主与后端模块、React/TypeScript 前端核心引擎与 UI 组件边界、样式与安全策略，以及测试与打包基础设施的职责分工。
+本文档面向 **DMplan (`v1.1.7`)** 开发者与维护者，基于当前仓库源码梳理整体系统架构、双模运行拓扑、目录布局、Go 桌面宿主与后端模块、React/TypeScript 前端核心引擎与 UI 组件边界、样式与安全策略，以及测试与打包基础设施的职责分工。
 
 > 相关文档：
 > - 构建、交叉编译、签名与安装说明：[`build-and-packaging.md`](./build-and-packaging.md)
@@ -104,7 +104,7 @@ studyplan_app/
 ├── .gitignore                          # 忽略 node_modules/、dist/、dist-release/、build/{windows-amd64,linux-amd64,smoke-artifacts}、*.apk、mygo-update.key 等
 ├── .npmrc                              # npm/pnpm 国内镜像源（registry.npmmirror.com）
 ├── AGENT.md                            # 协作分支策略、Conventional Commits 规范与工具链说明
-├── CHANGELOG.md                        # 版本变更记录（当前为 1.1.6）
+├── CHANGELOG.md                        # 版本变更记录（当前为 1.1.7）
 ├── README.md                           # 项目主说明文档
 ├── components.json                     # shadcn/ui 配置（style: new-york, rsc: false, tsx: true, iconLibrary: lucide）
 ├── go.mod                              # Go 1.27.4 模块声明（module dmplan, require github.com/egoist/mygo v0.10.0）
@@ -112,7 +112,7 @@ studyplan_app/
 ├── index.html                          # 前端 HTML 入口，配置严格离线 CSP 与挂载节点 #root
 ├── main.go                             # Go 桌面宿主入口：fallback FS、--smoke-test、单实例锁、窗口与 URL 守卫
 ├── main_test.go                        # main.go 导航守卫单元测试（TestHandleWillNavigate_SchemeGuard）
-├── mygo.config.ts                      # MyGo v0.10.0 配置（版本 1.1.6、输出目录、绑定目标 src/mygo.ts、Ed25519 公钥与 GitHub 仓库）
+├── mygo.config.ts                      # MyGo v0.10.0 配置（版本 1.1.7、输出目录、绑定目标 src/mygo.ts、Ed25519 公钥与 GitHub 仓库）
 ├── package.json                        # 前端依赖与脚本清单（dev/build/generate/dist/test/typecheck）
 ├── pnpm-lock.yaml                      # pnpm 依赖锁定文件
 ├── pnpm-workspace.yaml                 # pnpm 工作区与 allowBuilds（esbuild）白名单
@@ -209,7 +209,7 @@ studyplan_app/
 │       ├── StudyDeckProgress.tsx       # 今日学习的全库及各级牌组进度
 │       ├── StudySessionModal.tsx       # 全屏沉浸式复习与宽屏精读弹窗（共享随章笔记/划线与防剧透折叠）
 │       ├── TaskPriority.tsx            # 任务优先级元数据、排序、彩色徽章/左侧色条与分段选择器（共享组件）
-│       ├── TodayHub.tsx                # 今日学习总览、学习模式选择、完成度圆环与今日任务
+│       ├── TodayHub.tsx                # 今日学习总览、明日预计、学习模式选择、完成度圆环与今日任务
 │       └── TutorialView.tsx            # 6 步交互式图形新手教程
 ├── tests/
 │   ├── appUpdater.test.tsx            # 订阅清理、通知去重、版本与异步进度
@@ -248,15 +248,15 @@ studyplan_app/
 
 | 文件 | 关键配置与职责 |
 | :--- | :--- |
-| [`package.json`](../package.json) | 声明包名 `dmplan`、版本 `1.1.6`、全部脚本（`dev`, `dev:desktop`, `generate`, `build:web`, `build:win`, `build:linux`, `dist:stage`, `dist:all`, `preview`, `test`, `test:watch`, `typecheck`）及前后端 JS 依赖 |
+| [`package.json`](../package.json) | 声明包名 `dmplan`、版本 `1.1.7`、全部脚本（`dev`, `dev:desktop`, `generate`, `build:web`, `build:win`, `build:linux`, `dist:stage`, `dist:all`, `preview`, `test`, `test:watch`, `typecheck`）及前后端 JS 依赖 |
 | [`go.mod`](../go.mod) | 声明 `module dmplan`、`go 1.27.4` 与 `github.com/egoist/mygo v0.10.0`（间接依赖含 `ebitengine/purego`、`golang.org/x/net`、`golang.org/x/text`） |
-| [`mygo.config.ts`](../mygo.config.ts) | 配置 MyGo 应用标识 `com.dmplan.studyapp`、版本 `1.1.6`、产物目录 `build/`、前端目录 `dist/`、绑定生成路径 `src/mygo.ts`、开发地址 `http://127.0.0.1:5178`、Ed25519 `updates.publicKey`、GitHub 仓库 `dmouD/DMplan` 及 `deltas: 3` |
+| [`mygo.config.ts`](../mygo.config.ts) | 配置 MyGo 应用标识 `com.dmplan.studyapp`、版本 `1.1.7`、产物目录 `build/`、前端目录 `dist/`、绑定生成路径 `src/mygo.ts`、开发地址 `http://127.0.0.1:5178`、Ed25519 `updates.publicKey`、GitHub 仓库 `dmouD/DMplan` 及 `deltas: 3` |
 | [`tsconfig.json`](../tsconfig.json) | 启用 `strict: true`、`jsx: "react-jsx"`、`noEmit: true`，包含 `src` 与 `tests`，定义路径别名 `@/* -> ./src/*` |
 | [`vite.config.ts`](../vite.config.ts) | 设置 `base: './'`、React 与 `@tailwindcss/vite` 插件、`@` 别名、开发端口 `5178`、预览端口 `4178`、构建输出 `dist/`，以及 Vitest `jsdom` 测试配置 |
 | [`components.json`](../components.json) | shadcn/ui CLI 元数据（`style: "new-york"`、`rsc: false`、`tsx: true`、`css: "src/styles/globals.css"`、`iconLibrary: "lucide"`） |
 | [`index.html`](../index.html) | 设置 `lang="zh-CN"`、严格离线 CSP `<meta>`、引用 `./dmplan-icon.svg` 与 `/src/main.tsx` |
 | [`.agents/skills.json`](../.agents/skills.json) | 将本地 AI 技能扫描目录注册为 `docs/skills` |
-| [`CHANGELOG.md`](../CHANGELOG.md) | 维护发版说明（当前记录 `1.1.6` 特性清单） |
+| [`CHANGELOG.md`](../CHANGELOG.md) | 维护发版说明（当前记录 `1.1.7` 特性清单） |
 | [`AGENT.md`](../AGENT.md) | 维护分支保护、`rebase` 同步要求与 Conventional Commits 格式约定 |
 
 ---
@@ -445,6 +445,13 @@ DMplanDatabase (schemaVersion = 1)
 - **主题切换。** [useThemeTransition](../src/core/useThemeTransition.ts) 只在 `startViewTransition` 的快照回调里用 `flushSync` 同步主题与图标。减少动画、接口缺失或启动过渡失败时走普通更新。连续点击时丢弃旧动画的回调。
 - **后台更新。** [AppUpdaterProvider](../src/components/AppUpdater.tsx) 持有 [useAppUpdater](../src/core/useAppUpdater.ts) 的状态。进度事件只触发顶栏、[更新弹窗](../src/components/AppUpdateDialog.tsx)和已打开的设置页刷新。卸载时取消订阅。弹窗状态由 React 管理，通知去重和异步响应顺序单独记录，避免不同版本共用下载和重启操作。
 
+**明日预计。** [今日学习](../src/components/TodayHub.tsx) 从 [`computeAllDeckStatsMap`](../src/core/analytics.ts) 的 `tomorrowPlan` 读取日期、复习数和新学数。沿用今日队列的顶层牌组范围，子牌组合并到所属顶层，逐组计算后相加。日期使用本地学习日的换日时间，包含明日换日时刻，排除后日换日时刻。
+
+- 复习先用今天剩余额度抵扣今天到期的普通卡，包含稍后才解锁的分钟级学习步。超额部分加上已排在明日到期的卡，再取明日复习上限以内的张数。
+- 新学从可学的新卡中扣掉今天剩余计划新学的卡，再取明日新学上限以内的张数。
+- 暂停和标熟卡不参与。加练和同日回炉不额外消耗正式额度。回炉卡本身已排到明日的正式复习仍计一次。
+- 只使用已保存的到期时间，评分、撤回和换日会刷新结果。记忆统计的 14 天图按到期日展示原始数量，未套用牌组额度，两处数字可能不同。
+
 **今日、本轮和累计进度。** 今日目标圆环按本学习日的正式作答和剩余任务计算。答题顶栏显示本轮通关和待回炉。只有「今日学习」展示累计进度，条形图表示已复习比例，旁边的数字表示剩余张数和比例。[累计统计](../src/core/deckReviewProgress.ts) 按现有卡片的评分记录与标熟状态去重，包含未到期、超出限额和暂停的卡片。按当前归属自底向上汇总到父牌组。移动卡片后更新归属，删除卡片后不再参与统计。
 
 ### 6.2 业务视图与组件矩阵（`src/components/*.tsx`）
@@ -452,7 +459,7 @@ DMplanDatabase (schemaVersion = 1)
 | 组件文件 | 职责边界 |
 | :--- | :--- |
 | [`Sidebar.tsx`](../src/components/Sidebar.tsx) | 定义 `NavTab`（10 视图），渲染左侧导航栏、DOM 测量滑动高亮指示器、左上角品牌关于入口、可展开多级牌组快捷树与待复习徽标、底部连续打卡入口与主题切换开关 |
-| [`TodayHub.tsx`](../src/components/TodayHub.tsx) | 今日学习中心：KPI 动态数字、学习模式选择器（`smart`/`review-only`/`passage`/`starred`/`cram`）、完成度 SVG 圆环、各牌组快速开始卡片与按优先级排序着色的今日任务清单 |
+| [`TodayHub.tsx`](../src/components/TodayHub.tsx) | 今日学习中心：KPI 动态数字、明日预计、学习模式选择器（`smart`/`review-only`/`passage`/`starred`/`cram`）、完成度 SVG 圆环、各牌组快速开始卡片与按优先级排序着色的今日任务清单 |
 | [`DecksView.tsx`](../src/components/DecksView.tsx) | 牌组树管理器、多维度搜索/题型/状态筛选、卡片详情预览、新建/子牌组配置对话框（每日新卡/复习上限与目标保持率）、标熟/暂停/标星切换及 `.md`/`.tsv` 导出 |
 | [StudyDeckProgress.tsx](../src/components/StudyDeckProgress.tsx) | 「今日学习」圆环下展示全库累计进度，牌组卡展示父组进度，可展开查看多级子牌组。答题和完成页不显示累计进度。 |
 | [`StudySessionModal.tsx`](../src/components/StudySessionModal.tsx) | 全屏沉浸式复习弹窗：自动区分常规闪卡居中布局（`860px`）与 `passage` 双栏学术阅读+粘性 TOC 布局（`1180px`/`1340px`）；支持交互式挖空、图片遮罩点击/全显、选择题即时判分、划词抽卡、`忘记`/`模糊` 当日重现队列插入、`Ctrl+Z` 撤销、快捷键（`Space`/`1-4`）及独立计时组件。撤回记录用链表保存卡片快照、评分和队列插入位置，避免每次评分都保留整份队列 |

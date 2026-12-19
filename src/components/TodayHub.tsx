@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  CalendarDays,
   Flame,
   Layers,
   Play,
@@ -143,25 +144,14 @@ export const TodayHub: React.FC<TodayHubProps> = ({
     };
   }, [modeGlider.width, gliderAnimated]);
   const liveNow = useStudyClock(db.settings.dayRolloverHour);
-  const { globalStats, deckRoots, rootStatsMap } = useMemo(() => {
-    const snap = computeAllDeckStatsMap(
-      {
-        decks: db.decks,
-        cards: db.cards,
-        reviewLogs: db.reviewLogs,
-        settings: db.settings,
-      },
-      liveNow
-    );
-    return {
-      globalStats: snap.globalStats,
-      deckRoots: snap.deckTree,
-      rootStatsMap: snap.statsByDeckId,
-    };
-  }, [db.decks, db.cards, db.reviewLogs, db.settings, liveNow]);
+  const { decks, cards, reviewLogs, settings } = db;
+  const { globalStats, tomorrowPlan, deckTree: deckRoots, statsByDeckId: rootStatsMap } = useMemo(
+    () => computeAllDeckStatsMap({ decks, cards, reviewLogs, settings }, liveNow),
+    [decks, cards, reviewLogs, settings, liveNow]
+  );
   const reviewProgress = useMemo(
-    () => computeDeckReviewProgress(db.cards, db.reviewLogs, deckRoots),
-    [db.cards, db.reviewLogs, deckRoots]
+    () => computeDeckReviewProgress(cards, reviewLogs, deckRoots),
+    [cards, reviewLogs, deckRoots]
   );
   const todayKey = toLocalDateKey(liveNow);
   const todayTasks = useMemo(
@@ -245,7 +235,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
     <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6">
       {/* Hero Overview Card */}
       <Card className="hero-glow grid items-center gap-7 border-primary/35 bg-linear-to-br from-card from-40% to-primary/10 px-6 py-7 shadow-card sm:px-[30px] lg:grid-cols-[1.35fr_1fr]">
-        <div className="min-w-0">
+        <div className="@container/summary min-w-0">
           <Badge
             variant="soft"
             className="mb-2.5 h-auto gap-1.5 px-3 py-1 text-[12.5px] font-semibold whitespace-normal [&>svg]:size-3.5"
@@ -267,7 +257,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
             闪卡快刷与长文公式精读，一键进入专注记忆流。
           </p>
 
-          <div className="stagger-children mt-5 mb-4 grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-3">
+          <div className="stagger-children mt-5 mb-3 grid grid-cols-1 gap-3 @min-[252px]/summary:grid-cols-2 @min-[516px]/summary:grid-cols-4">
             {kpis.map((kpi) => (
               <div
                 key={kpi.label}
@@ -284,6 +274,29 @@ export const TodayHub: React.FC<TodayHubProps> = ({
                 <div className="mt-0.5 text-xs whitespace-nowrap text-muted-foreground">{kpi.label}</div>
               </div>
             ))}
+          </div>
+
+          <div
+            role="group"
+            aria-label="明日预计"
+            title="按今天完成剩余计划估算。复习包含超出今日额度的积压，新学扣除今日计划。两项按各牌组每日上限计算，随评分更新。"
+            className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-xl border bg-card/80 px-3.5 py-2 text-sm shadow-xs"
+          >
+            <div className="flex items-center gap-2">
+              <CalendarDays aria-hidden="true" className="size-4 text-primary" />
+              <span className="font-semibold">明日预计</span>
+              <time dateTime={tomorrowPlan.dateKey} className="text-xs text-muted-foreground tabular-nums">
+                {tomorrowPlan.dateKey.slice(5).replace('-', '/')}
+              </time>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 text-muted-foreground tabular-nums">
+              <span className="whitespace-nowrap">
+                复习 <strong className="text-base font-extrabold text-again">{tomorrowPlan.reviewCount}</strong> 张
+              </span>
+              <span className="border-l pl-4 whitespace-nowrap">
+                新学 <strong className="text-base font-extrabold text-easy">{tomorrowPlan.newCount}</strong> 张
+              </span>
+            </div>
           </div>
 
           {onOpenWorkloadRelief && globalStats.dueCount >= 20 && (
