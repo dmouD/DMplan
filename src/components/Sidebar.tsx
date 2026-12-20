@@ -8,6 +8,7 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   Compass,
+  EyeOff,
   FolderTree,
   Flame,
   Layers,
@@ -25,6 +26,10 @@ import {
   DeckNode,
   StreakSummary,
 } from '../core/analytics';
+import {
+  computeDeckSelectionMap,
+  countDirectCardsByDeck,
+} from '../core/studyScope';
 import { toLocalDateKey } from '../core/fsrs';
 import { useStudyClock } from '../core/studyClock';
 import { Badge } from '@/components/ui/badge';
@@ -83,7 +88,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const effectiveTheme = theme ?? db.settings.theme;
   const isSidebarCollapsed = Boolean(collapsed ?? db.settings.sidebarCollapsed);
   const liveNow = useStudyClock(db.settings.dayRolloverHour);
-  const { globalStats, deckTree, dueByDeckId } = useMemo(() => {
+  const { globalStats, deckTree, dueByDeckId, selectionMap } = useMemo(() => {
     const snap = computeAllDeckStatsMap(
       {
         decks: db.decks,
@@ -97,10 +102,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
     for (const [id, st] of snap.statsByDeckId) {
       dueMap.set(id, st.dueCount);
     }
+    const selMap = computeDeckSelectionMap(
+      snap.deckTree,
+      countDirectCardsByDeck(db.cards)
+    );
     return {
       globalStats: snap.globalStats,
       deckTree: snap.deckTree,
       dueByDeckId: dueMap,
+      selectionMap: selMap,
     };
   }, [db.decks, db.cards, db.reviewLogs, db.settings, liveNow]);
   const totalActionable = globalStats.dueCount + globalStats.newAvailableCount;
@@ -245,14 +255,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
       const hasChildren = node.children.length > 0;
       const isCollapsed = !expandedDeckIds.has(node.id);
       const isSelected = activeTab === 'decks' && selectedDeckId === node.id;
+      const isExcluded = selectionMap.get(node.id)?.state === 'unchecked';
 
       return (
         <div key={node.id} className="flex flex-col">
           <div
             data-testid={`sidebar-deck-row-${node.id}`}
+            data-study-excluded={isExcluded ? 'true' : 'false'}
             style={{ paddingLeft: `${8 + node.depth * 13}px` }}
             className={cn(
-              'group/sdeck flex w-full items-center justify-between gap-1 rounded-lg py-1 pr-2.5 text-[13px] font-medium text-sidebar-foreground transition-[background-color,color] duration-150 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
+              'group/sdeck flex w-full items-center justify-between gap-1 rounded-lg py-1 pr-2.5 text-[13px] font-medium text-sidebar-foreground transition-[background-color,color,opacity] duration-150 hover:bg-sidebar-accent hover:text-sidebar-accent-foreground',
+              isExcluded && 'opacity-55',
               isSelected &&
                 'is-active bg-primary/10 font-semibold text-brand-ink hover:bg-primary/12 hover:text-brand-ink'
             )}
@@ -301,10 +314,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             </div>
 
-            {dueCount > 0 && (
-              <Badge variant="due" className="shrink-0 tabular-nums">
-                {dueCount}
-              </Badge>
+            {isExcluded ? (
+              <span
+                title="已移出日常复习计划"
+                className="shrink-0 text-muted-foreground"
+                aria-label="已移出日常复习计划"
+              >
+                <EyeOff className="size-3" />
+              </span>
+            ) : (
+              dueCount > 0 && (
+                <Badge variant="due" className="shrink-0 tabular-nums">
+                  {dueCount}
+                </Badge>
+              )
             )}
           </div>
 

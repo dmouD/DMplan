@@ -37,7 +37,20 @@ import {
   estimatePersonalMemoryFactor,
   scheduleSspMmc,
 } from './core/sspMmc';
-import { buildStudySession, computeStreakSummary } from './core/analytics';
+import {
+  BuildStudySessionOptions,
+  buildStudySession,
+  computeStreakSummary,
+} from './core/analytics';
+import {
+  countDirectCardsByDeck,
+  getIncludedDeckIds,
+  selectOnlyDueDecks,
+  setAllDecksStudyExcluded,
+  setDeckSubtreeStudyExcluded,
+  shouldNewChildInheritExcluded,
+  toggleDeckSubtreeStudyIncluded,
+} from './core/studyScope';
 import {
   PlannedBatchImportResult,
   resolveLinkedSectionForCard,
@@ -116,6 +129,7 @@ export const App: React.FC = () => {
     practiceIds: Set<string>;
     mode: StudySessionMode;
     deckId: string | null;
+    allowExcludedSingleDeck?: boolean;
     deckTitle: string;
   } | null>(null);
 
@@ -285,22 +299,137 @@ export const App: React.FC = () => {
   );
 
   const handleStartSession = useCallback(
-    (deckId: string | null, mode: StudySessionMode) => {
+    (
+      deckId: string | null,
+      mode: StudySessionMode,
+      options?: BuildStudySessionOptions
+    ) => {
       if (!db) return;
-      const { queue, practiceIds } = buildStudySession(db, deckId, mode);
+      const { queue, practiceIds } = buildStudySession(db, deckId, mode, new Date(), options);
+      const hasExcluded = db.decks.some((d) => d.studyExcluded);
       const deckName = deckId
         ? db.decks.find((d) => d.id === deckId)?.name || '知识牌组'
+        : hasExcluded
+        ? '已选牌组智能联学'
         : '全部牌组智能联学';
       setActiveSession({
         queue,
         practiceIds,
         mode,
         deckId,
+        allowExcludedSingleDeck: Boolean(options?.allowExcludedSingleDeck),
         deckTitle: deckName,
       });
     },
     [db]
   );
+
+  const handleToggleDeckStudyIncluded = useCallback(
+    (deckId: string) => {
+      const current = dbRef.current;
+      if (!current) return;
+      const target = current.decks.find((d) => d.id === deckId);
+      const { nextIncluded } = toggleDeckSubtreeStudyIncluded(
+        current.decks,
+        deckId,
+        countDirectCardsByDeck(current.cards)
+      );
+      setDb((prev) =>
+        prev
+          ? {
+              ...prev,
+              decks: toggleDeckSubtreeStudyIncluded(
+                prev.decks,
+                deckId,
+                countDirectCardsByDeck(prev.cards)
+              ).decks,
+            }
+          : prev
+      );
+      if (target) {
+        showToast(
+          nextIncluded
+            ? `已将「${target.name}」纳入日常复习与学习`
+            : `已将「${target.name}」移出日常复习计划`
+        );
+      }
+    },
+    [dbRef, showToast]
+  );
+
+  const handleSetDeckStudyIncluded = useCallback(
+    (deckId: string, included: boolean) => {
+      const target = dbRef.current?.decks.find((d) => d.id === deckId);
+      setDb((prev) =>
+        prev
+          ? {
+              ...prev,
+              decks: setDeckSubtreeStudyExcluded(
+                prev.decks,
+                deckId,
+                !included,
+                countDirectCardsByDeck(prev.cards)
+              ),
+            }
+          : prev
+      );
+      if (target) {
+        showToast(
+          included
+            ? `已将「${target.name}」纳入日常复习与学习`
+            : `已将「${target.name}」移出日常复习计划`
+        );
+      }
+    },
+    [dbRef, showToast]
+  );
+
+  const handleSelectAllStudyDecks = useCallback(() => {
+    setDb((prev) =>
+      prev ? { ...prev, decks: setAllDecksStudyExcluded(prev.decks, false) } : prev
+    );
+    showToast('已将全部牌组纳入复习与学习');
+  }, [showToast]);
+
+  const handleClearAllStudyDecks = useCallback(() => {
+    setDb((prev) =>
+      prev ? { ...prev, decks: setAllDecksStudyExcluded(prev.decks, true) } : prev
+    );
+    showToast('已清空当前学习范围，未选中牌组不会纳入复习');
+  }, [showToast]);
+
+  const handleSelectOnlyDueDecks = useCallback(() => {
+    const current = dbRef.current;
+    if (!current) return;
+    const now = new Date();
+    const previewDecks = selectOnlyDueDecks(
+      current.decks,
+      current.cards,
+      current.reviewLogs,
+      now,
+      current.settings.dayRolloverHour
+    );
+    const selectedCount = previewDecks.filter((d) => !d.studyExcluded).length;
+    setDb((prev) =>
+      prev
+        ? {
+            ...prev,
+            decks: selectOnlyDueDecks(
+              prev.decks,
+              prev.cards,
+              prev.reviewLogs,
+              now,
+              prev.settings.dayRolloverHour
+            ),
+          }
+        : prev
+    );
+    showToast(
+      selectedCount > 0
+        ? '已筛选仅保留有待复习卡片的牌组'
+        : '当前暂无到期复习卡片，已清空学习范围'
+    );
+  }, [dbRef, showToast]);
 
   const handleRateCard = useCallback(
     (
@@ -321,13 +450,18 @@ export const App: React.FC = () => {
 
       if (!isPractice && useSspMmc) {
         const personalFactor = estimatePersonalMemoryFactor(db?.reviewLogs || []);
+        const includedIds = db ? getIncludedDeckIds(db.decks) : null;
+        const balanceCards =
+          db && includedIds && includedIds.size < db.decks.length
+            ? db.cards.filter((c) => includedIds.has(c.deckId))
+            : db?.cards || [];
         const outcome = scheduleSspMmc({
           current: card.fsrs,
           rating,
           desiredRetention: retention,
           personalFactor,
           isSameDayRepeat,
-          allCardsForBalance: db?.cards || [],
+          allCardsForBalance: balanceCards,
           now,
           rolloverHour,
         });
@@ -661,7 +795,13 @@ export const App: React.FC = () => {
                   showToast('番茄钟强制专注锁生效中，倒计时结束前无法切换其他界面');
                   return;
                 }
-                handleStartSession(selectedDeckId, 'smart');
+                if (activeTab === 'decks' && selectedDeckId) {
+                  handleStartSession(selectedDeckId, 'smart', {
+                    allowExcludedSingleDeck: true,
+                  });
+                } else {
+                  handleStartSession(null, 'smart');
+                }
               }}
             >
               <Play className="size-3.5" fill="currentColor" />
@@ -699,6 +839,10 @@ export const App: React.FC = () => {
               }}
               onOpenImporter={handleOpenImporter}
               onOpenNewCard={handleNewCard}
+              onToggleDeckIncluded={handleToggleDeckStudyIncluded}
+              onSelectAllStudyDecks={handleSelectAllStudyDecks}
+              onClearAllStudyDecks={handleClearAllStudyDecks}
+              onSelectOnlyDueDecks={handleSelectOnlyDueDecks}
               onToggleTask={(taskId) =>
                 setDb((prev) =>
                   prev
@@ -723,6 +867,8 @@ export const App: React.FC = () => {
               setEditingCard={setEditingCard}
               setEditorDefaultDeckId={setEditorDefaultDeckId}
               onStartSession={handleStartSession}
+              onToggleDeckIncluded={handleToggleDeckStudyIncluded}
+              onSetDeckStudyIncluded={handleSetDeckStudyIncluded}
               onEditCard={handleEditCard}
               onNewCard={handleNewCard}
               onExportText={handleExportText}
@@ -886,7 +1032,18 @@ export const App: React.FC = () => {
 
                 setDb((prev) => {
                   if (!prev) return prev;
-                  const mergedDecks = [...prev.decks, ...plan.createdDecks];
+                  const directCounts = countDirectCardsByDeck(prev.cards);
+                  const mergedDecks = [...prev.decks];
+                  for (const created of plan.createdDecks) {
+                    const inheritExcluded = shouldNewChildInheritExcluded(
+                      mergedDecks,
+                      created.parentId,
+                      directCounts
+                    );
+                    mergedDecks.push(
+                      inheritExcluded ? { ...created, studyExcluded: true } : created
+                    );
+                  }
                   const deckMap = new Map(mergedDecks.map((d) => [d.id, d]));
                   const nextFolders: ReaderFolder[] = [...(prev.readerFolders || [])];
                   const nowIso = new Date().toISOString();
@@ -1056,14 +1213,14 @@ export const App: React.FC = () => {
             <CheckInCalendarView
               db={db}
               streak={streak}
-              onStartStudy={() => handleStartSession(selectedDeckId, 'smart')}
+              onStartStudy={() => handleStartSession(null, 'smart')}
             />
           )}
 
           {activeTab === 'tutorial' && (
             <TutorialView
               onNavigate={handleSelectTab}
-              onStartStudy={() => handleStartSession(selectedDeckId, 'smart')}
+              onStartStudy={() => handleStartSession(null, 'smart')}
               onCompleteTutorial={() => {
                 setDb((prev) =>
                   prev
@@ -1191,6 +1348,7 @@ export const App: React.FC = () => {
           initialQueue={activeSession.queue}
           mode={activeSession.mode}
           sessionDeckId={activeSession.deckId}
+          allowExcludedSingleDeck={activeSession.allowExcludedSingleDeck}
           practiceIds={activeSession.practiceIds}
           deckTitle={activeSession.deckTitle}
           pomodoro={pomodoro}

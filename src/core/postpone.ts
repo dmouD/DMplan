@@ -167,14 +167,28 @@ function waterFillAssignDays(
 
 function computeScopeReviewCapacity(
   db: Pick<DMplanDatabase, 'decks'>,
-  deckId: string | null
+  deckId: string | null,
+  activeScopeIds?: ReadonlySet<string>
 ): number {
   if (deckId !== null) {
     const target = db.decks.find((d) => d.id === deckId);
     return Math.max(20, target?.dailyReviewLimit || 60);
   }
   const roots = buildDeckTree(db.decks);
-  const sum = roots.reduce((acc, r) => acc + Math.max(0, r.dailyReviewLimit || 0), 0);
+  const sum = roots.reduce((acc, r) => {
+    if (activeScopeIds) {
+      const ids = getDescendantDeckIds(db.decks, r.id);
+      let hasIncluded = false;
+      for (const id of ids) {
+        if (activeScopeIds.has(id)) {
+          hasIncluded = true;
+          break;
+        }
+      }
+      if (!hasIncluded) return acc;
+    }
+    return acc + Math.max(0, r.dailyReviewLimit || 0);
+  }, 0);
   return Math.max(25, sum || 80);
 }
 
@@ -207,12 +221,34 @@ export function planSmartPostpone(
     Math.min(14, Math.floor(options.spreadDays ?? 5))
   );
 
+  const excludedDeckIds = new Set<string>();
+  for (const d of db.decks) {
+    if (d.studyExcluded) excludedDeckIds.add(d.id);
+  }
+
   const deckLabel =
     options.deckId === null
-      ? '全部知识牌组'
+      ? excludedDeckIds.size > 0
+        ? '全部已选牌组'
+        : '全部知识牌组'
       : db.decks.find((d) => d.id === options.deckId)?.name || '选定牌组';
 
-  const scopeIds = getDescendantDeckIds(db.decks, options.deckId);
+  let scopeIds: Set<string>;
+  if (options.deckId === null) {
+    scopeIds = new Set<string>();
+    for (const d of db.decks) {
+      if (!excludedDeckIds.has(d.id)) scopeIds.add(d.id);
+    }
+  } else {
+    const rawScopeIds = getDescendantDeckIds(db.decks, options.deckId);
+    const includedSubtree = new Set<string>();
+    for (const id of rawScopeIds) {
+      if (!excludedDeckIds.has(id)) includedSubtree.add(id);
+    }
+    // If a parent deck is partially selected, act on its selected sub-decks;
+    // if user explicitly picked a fully excluded deck from dropdown, honor that explicit target.
+    scopeIds = includedSubtree.size > 0 ? includedSubtree : rawScopeIds;
+  }
 
   // Active learned cards in scope (never touch 'new', 'mastered', or 'suspended' cards!)
   const eligible = db.cards.filter((c) => {
@@ -280,7 +316,7 @@ export function planSmartPostpone(
       useFSRS
     );
 
-    const scopeCap = computeScopeReviewCapacity(db, options.deckId);
+    const scopeCap = computeScopeReviewCapacity(db, options.deckId, scopeIds);
     const softDailyTarget = Math.max(
       20,
       Math.min(120, Math.round(scopeCap * 0.65))

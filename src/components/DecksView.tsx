@@ -12,6 +12,8 @@ import {
   CornerLeftUp,
   Download,
   Edit3,
+  Eye,
+  EyeOff,
   Folder,
   FolderInput,
   FolderPlus,
@@ -30,12 +32,17 @@ import {
 } from 'lucide-react';
 import { CardType, Deck, DMplanDatabase, StudyCard, StudySessionMode } from '../types/models';
 import {
+  BuildStudySessionOptions,
   canReparentDeck,
   computeAllDeckStatsMap,
   computeDeckStats,
   DeckNode,
   getDescendantDeckIds,
 } from '../core/analytics';
+import {
+  computeDeckSelectionMap,
+  countDirectCardsByDeck,
+} from '../core/studyScope';
 import { isCardDue } from '../core/fsrs';
 import { useStudyClock } from '../core/studyClock';
 import {
@@ -64,15 +71,22 @@ import {
 import { Field, FieldDescription, FieldLabel, FieldTitle } from '@/components/ui/field';
 import { Input } from '@/components/ui/input';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
+import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
 
 interface DecksViewProps {
   db: DMplanDatabase;
   selectedDeckId: string | null;
   onSelectDeck: (deckId: string | null) => void;
-  onStartSession: (deckId: string | null, mode: StudySessionMode) => void;
+  onStartSession: (
+    deckId: string | null,
+    mode: StudySessionMode,
+    options?: BuildStudySessionOptions
+  ) => void;
   onCreateDeck: (deck: Omit<Deck, 'id' | 'createdAt' | 'updatedAt'>) => void;
   onUpdateDeck: (deckId: string, patch: Partial<Deck>) => void;
+  onToggleDeckIncluded?: (deckId: string) => void;
+  onSetDeckStudyIncluded?: (deckId: string, included: boolean) => void;
   onReparentDeck?: (deckId: string, parentId: string | null) => void;
   onMoveCards?: (cardIds: string[], targetDeckId: string) => void;
   onDeleteDeck: (deckId: string) => void;
@@ -300,6 +314,8 @@ export const DecksView: React.FC<DecksViewProps> = ({
   onStartSession,
   onCreateDeck,
   onUpdateDeck,
+  onToggleDeckIncluded,
+  onSetDeckStudyIncluded,
   onReparentDeck,
   onMoveCards,
   onDeleteDeck,
@@ -338,6 +354,8 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const [editDailyNew, setEditDailyNew] = useState(20);
   const [editDailyReview, setEditDailyReview] = useState(120);
   const [editRetention, setEditRetention] = useState(0.9);
+  const [editStudyIncluded, setEditStudyIncluded] = useState(true);
+  const [editStudyIncludedInitial, setEditStudyIncludedInitial] = useState(true);
 
   // Delete Deck Confirmation Dialog state
   const [deletingDeckId, setDeletingDeckId] = useState<string | null>(null);
@@ -432,6 +450,33 @@ export const DecksView: React.FC<DecksViewProps> = ({
 
   const deckTree = statsSnapshot.deckTree;
   const deckCardTotals = statsSnapshot.activeTotalByDeckId;
+  const selectionMap = useMemo(
+    () => computeDeckSelectionMap(deckTree, countDirectCardsByDeck(db.cards)),
+    [deckTree, db.cards]
+  );
+  const activeDeckSelection = activeDeck ? selectionMap.get(activeDeck.id) ?? null : null;
+  const isActiveDeckFullyExcluded = activeDeckSelection?.state === 'unchecked';
+  const rawStatsSnapshot = useMemo(
+    () =>
+      isActiveDeckFullyExcluded
+        ? computeAllDeckStatsMap(
+            {
+              decks: db.decks,
+              cards: db.cards,
+              reviewLogs: db.reviewLogs,
+              settings: db.settings,
+            },
+            liveNow,
+            undefined,
+            { respectStudyScope: false }
+          )
+        : null,
+    [isActiveDeckFullyExcluded, db.decks, db.cards, db.reviewLogs, db.settings, liveNow]
+  );
+  const totalActiveCardsAll = useMemo(
+    () => db.cards.filter((c) => !c.fsrs.suspended).length,
+    [db.cards]
+  );
 
   const { flattenedDecks, deckNodeById, expandableTreeIds } = useMemo(() => {
     const flat: { id: string; name: string; depth: number; parentId: string | null }[] = [];
@@ -670,6 +715,9 @@ export const DecksView: React.FC<DecksViewProps> = ({
     setEditDailyNew(deck.dailyNewLimit);
     setEditDailyReview(deck.dailyReviewLimit);
     setEditRetention(deck.desiredRetention);
+    const initialIncluded = selectionMap.get(deck.id)?.state !== 'unchecked';
+    setEditStudyIncluded(initialIncluded);
+    setEditStudyIncludedInitial(initialIncluded);
   };
 
   const openCreateSubDeckDialog = (parentId: string | null) => {
@@ -739,6 +787,9 @@ export const DecksView: React.FC<DecksViewProps> = ({
     });
     if ((editingDeck.parentId ?? null) !== nextParent) {
       commitReparentDeck(editingDeck.id, nextParent);
+    }
+    if (editStudyIncluded !== editStudyIncludedInitial) {
+      onSetDeckStudyIncluded?.(editingDeck.id, editStudyIncluded);
     }
     setEditingDeckId(null);
   };
@@ -968,6 +1019,8 @@ export const DecksView: React.FC<DecksViewProps> = ({
         dragPayload?.kind === 'deck' && dragPayload.deckId === node.id;
       const isBlockedDeckTarget =
         !isDraggingSelf && Boolean(dragBlockedDeckIds?.has(node.id));
+      const nodeSelState = selectionMap.get(node.id)?.state ?? (node.studyExcluded ? 'unchecked' : 'checked');
+      const isNodeExcluded = nodeSelState === 'unchecked';
 
       return (
         <div key={node.id} className="flex flex-col">
@@ -975,6 +1028,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
             draggable
             data-testid={`deck-tree-node-${node.id}`}
             data-deck-id={node.id}
+            data-study-excluded={isNodeExcluded ? 'true' : 'false'}
             style={node.depth > 0 ? { paddingLeft: 8 + node.depth * 14 } : undefined}
             onContextMenu={(e) => openDeckContextMenu(e, node.id)}
             onDragStart={(e) => {
@@ -998,6 +1052,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
             onDrop={(e) => handleTreeDrop(e, node.id)}
             className={cn(
               treeRowBaseClass,
+              isNodeExcluded && 'opacity-65',
               isSelected && !isDropTarget && treeRowActiveClass,
               isDropTarget && treeRowDropClass,
               isDraggingSelf && 'opacity-45',
@@ -1068,6 +1123,15 @@ export const DecksView: React.FC<DecksViewProps> = ({
                       <MoreHorizontal className="size-3.5" />
                     </button>
                   )}
+                  {isNodeExcluded && (
+                    <span
+                      title="已移出日常复习计划（右键或编辑可恢复）"
+                      aria-label="已移出日常复习计划"
+                      className="shrink-0 text-muted-foreground"
+                    >
+                      <EyeOff className="size-3" />
+                    </span>
+                  )}
                   <Badge variant="soft" className="tabular-nums">
                     {deckCardTotals.get(node.id) ?? 0}
                   </Badge>
@@ -1125,8 +1189,23 @@ export const DecksView: React.FC<DecksViewProps> = ({
               {activeDeck ? activeDeck.name : '全部知识牌组库'}
             </h2>
             <Badge variant="soft" className="tabular-nums">
-              共 {stats.totalCards} 张卡片
+              共 {activeDeck ? deckCardTotals.get(activeDeck.id) ?? 0 : totalActiveCardsAll} 张卡片
             </Badge>
+            {activeDeck && isActiveDeckFullyExcluded && (
+              <Badge
+                variant="outline"
+                data-testid="deck-header-excluded-badge"
+                className="gap-1 border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+              >
+                <EyeOff className="size-3" />
+                <span>未纳入日常复习</span>
+              </Badge>
+            )}
+            {activeDeck && activeDeckSelection?.state === 'indeterminate' && (
+              <Badge variant="soft" className="tabular-nums">
+                已选 {activeDeckSelection.selectedLeafCount}/{activeDeckSelection.totalLeafCount} 节纳入复习
+              </Badge>
+            )}
           </div>
           <p className="mt-1.5 text-[13.5px] text-muted-foreground">
             {activeDeck
@@ -1136,10 +1215,63 @@ export const DecksView: React.FC<DecksViewProps> = ({
         </div>
 
         <div className="flex flex-wrap gap-2">
-          <Button type="button" onClick={() => onStartSession(selectedDeckId, 'smart')}>
-            <Play fill="currentColor" />
-            <span>开始学习 ({stats.dueCount + stats.newAvailableCount})</span>
-          </Button>
+          {(() => {
+            const effectiveStats =
+              isActiveDeckFullyExcluded && activeDeck && rawStatsSnapshot
+                ? rawStatsSnapshot.statsByDeckId.get(activeDeck.id) ?? stats
+                : stats;
+            const actionableCount =
+              effectiveStats.dueCount + effectiveStats.newAvailableCount;
+            return (
+              <Button
+                type="button"
+                data-testid="decks-start-study-btn"
+                title={
+                  isActiveDeckFullyExcluded
+                    ? '该牌组已移出日常复习计划；点击可临时单独学习抽查，不改变排除状态'
+                    : undefined
+                }
+                onClick={() =>
+                  onStartSession(
+                    selectedDeckId,
+                    'smart',
+                    selectedDeckId ? { allowExcludedSingleDeck: true } : undefined
+                  )
+                }
+              >
+                <Play fill="currentColor" />
+                <span>
+                  {isActiveDeckFullyExcluded
+                    ? `临时单学 (${actionableCount})`
+                    : `开始学习 (${actionableCount})`}
+                </span>
+              </Button>
+            );
+          })()}
+          {activeDeck && onToggleDeckIncluded && (
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="deck-header-toggle-scope-btn"
+              onClick={() => onToggleDeckIncluded(activeDeck.id)}
+            >
+              {isActiveDeckFullyExcluded || activeDeckSelection?.state === 'indeterminate' ? (
+                <>
+                  <Eye className="size-3.5 text-primary" />
+                  <span>
+                    {activeDeckSelection?.state === 'indeterminate'
+                      ? '全选纳入复习'
+                      : '纳入复习计划'}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <EyeOff className="size-3.5 text-muted-foreground" />
+                  <span>移出复习计划</span>
+                </>
+              )}
+            </Button>
+          )}
           <Button
             type="button"
             variant="outline"
@@ -1458,6 +1590,9 @@ export const DecksView: React.FC<DecksViewProps> = ({
                       statsSnapshot.statsByDeckId.get(sub.id) ??
                       computeDeckStats(db, sub.id);
                     const isSubDrop = dropTargetId === sub.id;
+                    const subSel = selectionMap.get(sub.id);
+                    const isSubExcluded = subSel?.state === 'unchecked';
+                    const subRealTotal = deckCardTotals.get(sub.id) ?? subStats.totalCards;
                     return (
                       <div
                         key={sub.id}
@@ -1472,7 +1607,8 @@ export const DecksView: React.FC<DecksViewProps> = ({
                         }}
                         onDrop={(e) => handleTreeDrop(e, sub.id)}
                         className={cn(
-                          'group/sub flex cursor-pointer items-center justify-between gap-3 rounded-xl border bg-card px-3.5 py-3 transition-[border-color,box-shadow,transform,background-color] duration-150 hover:-translate-y-0.5 hover:border-primary/45 hover:shadow-sm',
+                          'group/sub flex cursor-pointer items-center justify-between gap-3 rounded-xl border bg-card px-3.5 py-3 transition-[border-color,box-shadow,transform,background-color,opacity] duration-150 hover:-translate-y-0.5 hover:border-primary/45 hover:shadow-sm',
+                          isSubExcluded && 'opacity-70',
                           isSubDrop && 'border-primary bg-primary/10 ring-2 ring-primary'
                         )}
                       >
@@ -1487,14 +1623,21 @@ export const DecksView: React.FC<DecksViewProps> = ({
                             <Folder className="size-[18px]" />
                           </div>
                           <div className="min-w-0">
-                            <div className="truncate text-[14px] font-bold text-foreground group-hover/sub:text-brand-ink">
-                              {sub.name}
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate text-[14px] font-bold text-foreground group-hover/sub:text-brand-ink">
+                                {sub.name}
+                              </span>
+                              {isSubExcluded && (
+                                <Badge variant="outline" className="shrink-0 text-[10.5px] text-muted-foreground">
+                                  未纳入复习
+                                </Badge>
+                              )}
                             </div>
                             <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground tabular-nums">
                               {sub.children.length > 0 && (
                                 <span>{sub.children.length} 个子章节</span>
                               )}
-                              <span>{subStats.totalCards} 张卡片</span>
+                              <span>{subRealTotal} 张卡片</span>
                               {subStats.dueCount > 0 && (
                                 <span className="font-medium text-again">
                                   待复习 {subStats.dueCount}
@@ -1516,15 +1659,21 @@ export const DecksView: React.FC<DecksViewProps> = ({
                             </span>
                           ) : (
                             <>
-                              {subStats.totalCards > 0 && (
+                              {subRealTotal > 0 && (
                                 <Button
                                   type="button"
                                   variant="ghost"
                                   size="icon-sm"
-                                  title={`学习「${sub.name}」`}
+                                  title={
+                                    isSubExcluded
+                                      ? `临时单学「${sub.name}」`
+                                      : `学习「${sub.name}」`
+                                  }
                                   onClick={(e) => {
                                     e.stopPropagation();
-                                    onStartSession(sub.id, 'smart');
+                                    onStartSession(sub.id, 'smart', {
+                                      allowExcludedSingleDeck: true,
+                                    });
                                   }}
                                   className="text-primary opacity-0 transition-opacity group-hover/sub:opacity-100"
                                 >
@@ -1789,13 +1938,43 @@ export const DecksView: React.FC<DecksViewProps> = ({
                 onClick={() => {
                   const id = contextMenuDeck.id;
                   setContextMenu(null);
-                  onStartSession(id, 'smart');
+                  onStartSession(id, 'smart', { allowExcludedSingleDeck: true });
                 }}
                 className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-accent"
               >
                 <Play className="size-3.5 text-muted-foreground" />
-                <span>开始学习本组</span>
+                <span>
+                  {selectionMap.get(contextMenuDeck.id)?.state === 'unchecked'
+                    ? '临时单学本组'
+                    : '开始学习本组'}
+                </span>
               </button>
+
+              {onToggleDeckIncluded && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid="ctx-toggle-study-scope"
+                  onClick={() => {
+                    const id = contextMenuDeck.id;
+                    setContextMenu(null);
+                    onToggleDeckIncluded(id);
+                  }}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] font-medium text-foreground transition-colors hover:bg-accent"
+                >
+                  {selectionMap.get(contextMenuDeck.id)?.state === 'checked' ? (
+                    <>
+                      <EyeOff className="size-3.5 text-muted-foreground" />
+                      <span>移出复习计划</span>
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="size-3.5 text-primary" />
+                      <span>纳入复习计划</span>
+                    </>
+                  )}
+                </button>
+              )}
 
               {contextMenuDeck.parentId && (
                 <button
@@ -2092,6 +2271,28 @@ export const DecksView: React.FC<DecksViewProps> = ({
                   推荐 90%：数值越高复习越密集，考前冲刺可调至 93%~95%。
                 </FieldDescription>
               </Field>
+
+              {onSetDeckStudyIncluded && (
+                <div className="flex items-center justify-between gap-3 rounded-xl border bg-subtle/75 px-3.5 py-3">
+                  <div className="min-w-0">
+                    <label
+                      htmlFor="deck-edit-study-included"
+                      className="cursor-pointer text-[13.5px] font-semibold text-foreground"
+                    >
+                      纳入日常复习与学习计划
+                    </label>
+                    <p className="mt-0.5 text-xs leading-relaxed text-muted-foreground">
+                      关闭后该牌组及其子章节不纳入今日学习、明日预计与复习队列，卡片记忆数据保持不变。
+                    </p>
+                  </div>
+                  <Switch
+                    id="deck-edit-study-included"
+                    data-testid="deck-edit-study-included-switch"
+                    checked={editStudyIncluded}
+                    onCheckedChange={setEditStudyIncluded}
+                  />
+                </div>
+              )}
 
               <DialogFooter className="mt-1 flex-row justify-between sm:justify-between">
                 <Button

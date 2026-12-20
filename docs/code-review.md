@@ -32,6 +32,7 @@ git ls-files --others --exclude-standard
 | 点评分按钮 | [StudySessionModal](../src/components/StudySessionModal.tsx) 的 `handleRate` → [App](../src/App.tsx) 的 `handleRateCard` → [SSP-MMC](../src/core/sspMmc.ts) 或 [FSRS](../src/core/fsrs.ts) | 评分值与键盘数字是否混淆？谁改了到期时间 `due`？谁追加了评分日志？ |
 | 退出再进入 | [App](../src/App.tsx) 的 `handleStartSession` → [analytics](../src/core/analytics.ts) 的 `buildStudySession` → [sspMmc](../src/core/sspMmc.ts) 的 `getTodayReviewProgress` | 用同一批日志恢复后，次数、位置和可复习时间是否与退出前一致？队列空了还会执行什么？ |
 | 明日预计 | [今日学习](../src/components/TodayHub.tsx) → [统计](../src/core/analytics.ts) 的 `computeAllDeckStatsMap` → [学习日边界](../src/core/fsrs.ts) | 今天剩余额度扣了几张？子牌组是否重复计入？明日复习和新学是否分别受限？ |
+| 牌组学习范围 | [学习范围引擎](../src/core/studyScope.ts) → [范围弹窗](../src/components/StudyScopeDialog.tsx) → [队列与统计](../src/core/analytics.ts) | 未选中的牌组和子章节是否从待复习/明日预计/累计进度/14 天预测/全库顺延及 5 种全局学习模式中全部排除？知识牌组是否仍支持临时单学抽查？ |
 | 累计复习进度 | [今日学习](../src/components/TodayHub.tsx) → [统计](../src/core/deckReviewProgress.ts) → [进度条](../src/components/StudyDeckProgress.tsx) | 父牌组是否汇总所有子牌组？暂停、标熟和未到期卡是否仍在分母里？回炉是否重复累计？ |
 | 独立加练 | [选卡](../src/core/analytics.ts) 的 `practiceIds` → [本轮回炉](../src/components/StudySessionModal.tsx) → [评分](../src/App.tsx) 的 `isPractice` | 混合队列中计划内卡是否先完成？计划外卡的 `fsrs` 对象、今日额度和正式回炉是否保持原值？ |
 | 撤回评分 | [StudySessionModal](../src/components/StudySessionModal.tsx) 的 `handleUndo` → [App](../src/App.tsx) 的 `handleUndoRating` | 是否只撤回目标日志、调度字段和插入的那次回炉？后来写的笔记、星标和标熟状态还在吗？ |
@@ -102,7 +103,7 @@ $$\mathrm{CPU}\text{ 执行时间} = {{c1::\frac{\mathrm{IC}\times\mathrm{CPI}}{
 pnpm exec vitest run tests/core.test.ts -t "resumes"
 pnpm exec vitest run tests/markdown.test.ts tests/formulaHighlights.test.ts tests/studyPerformance.test.ts
 pnpm exec vitest run tests/reviewRecovery.test.tsx tests/studyDeckProgress.test.tsx
-pnpm exec vitest run tests/studyModes.test.ts tests/deckReviewProgress.test.ts
+pnpm exec vitest run tests/studyModes.test.ts tests/deckReviewProgress.test.ts tests/studyScope.test.tsx
 pnpm exec vitest run tests/appUpdater.test.tsx tests/updateRelaunch.test.tsx tests/themeTransition.test.tsx
 pnpm exec vitest run tests/ui.test.tsx -t "resumes pending consolidation|keeps later notes|skips mastered cards|retains fractional seconds"
 ```

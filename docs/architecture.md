@@ -176,6 +176,7 @@ studyplan_app/
 │   │   ├── mediaStorage.ts             # 双模本地媒体仓库（桌面端 media/ + 浏览器端 IndexedDB）、SVG 安全净化与 dmplan-media:// 解析
 │   │   ├── seedData.ts                 # createEmptyDatabase() 与含 SVG 遮罩图的演示牌组 createSeedDatabase()
 │   │   ├── sspMmc.ts                   # DHP 记忆动力学 + SSP-MMC 贝尔曼最优控制 + 当日巩固 + 个人体质因子 + 削峰
+│   │   ├── studyScope.ts               # 多级牌组学习范围三态选择（checked/unchecked/indeterminate）、父子联动与过滤工具
 │   │   ├── storage.ts                  # MyGo / localStorage 双模存储、版本迁移、安全只读降级、更新器封装
 │   │   ├── useAppUpdater.ts            # 更新检查、订阅与释放、下载和重启
 │   │   ├── useDatabasePersistence.ts   # 防抖保存、离开窗口时写入、重启前等待
@@ -206,7 +207,8 @@ studyplan_app/
 │       ├── SettingsDataView.tsx        # 外观/调度/更新配置、数据目录打开、备份导出导入与清理
 │       ├── Sidebar.tsx                 # 左侧导航栏（NavTab）、滑动指示器、牌组快捷过滤与主题切换
 │       ├── StatsView.tsx               # 核心 KPI、24 周热力图、DHP/FSRS 曲线对比与 14 天负荷预测
-│       ├── StudyDeckProgress.tsx       # 今日学习的全库及各级牌组进度
+│       ├── StudyDeckProgress.tsx       # 今日学习的全库/已选牌组及各级子牌组进度（支持内联三态勾选）
+│       ├── StudyScopeDialog.tsx        # 多级树形「学习范围」选择器弹窗与共享三态勾选组件 DeckScopeCheckbox
 │       ├── StudySessionModal.tsx       # 全屏沉浸式复习与宽屏精读弹窗（共享随章笔记/划线与防剧透折叠）
 │       ├── TaskPriority.tsx            # 任务优先级元数据、排序、彩色徽章/左侧色条与分段选择器（共享组件）
 │       ├── TodayHub.tsx                # 今日学习总览、明日预计、学习模式选择、完成度圆环与今日任务
@@ -219,6 +221,7 @@ studyplan_app/
 │   ├── markdown.test.ts                # 题干导入、排版、挖空及缓存边界
 │   ├── reviewRecovery.test.tsx         # 正式评分与加练隔离、换日、FSRS 等待与回炉顺序
 │   ├── studyModes.test.ts              # 五个入口的选卡、排序与正式配额
+│   ├── studyScope.test.tsx             # 多级牌组学习范围三态勾选、全局统计/预测/队列隔离与知识牌组临时单学
 │   ├── deckReviewProgress.test.ts      # 多级汇总、历史评分与移动卡片
 │   ├── studyDeckProgress.test.tsx      # 累计复习、父子牌组、暂停卡、跨天与回炉去重
 │   ├── studyPerformance.test.ts        # 策略表、日志重放、配额与队列等价性
@@ -365,7 +368,7 @@ studyplan_app/
 
 ```text
 DMplanDatabase (schemaVersion = 1)
- ├── decks: Deck[]                 # 支持 parentId 多级嵌套；独立配置 dailyNewLimit / dailyReviewLimit / desiredRetention
+ ├── decks: Deck[]                 # 支持 parentId 多级嵌套；独立配置 dailyNewLimit / dailyReviewLimit / desiredRetention / studyExcluded
  ├── cards: StudyCard[]            # 归属 deckId（可选关联 sourceDocId），支持 5 种 cardType：
  │    │                              'basic' | 'cloze' | 'choice' | 'occlusion' | 'passage'
  │    └── fsrs: FSRSCardState      # 统一记忆状态（state, stability, halflife, optimalRetention, difficulty, due, reps, lapses, mastered, suspended）
@@ -392,7 +395,8 @@ DMplanDatabase (schemaVersion = 1)
 | [`src/core/markdown.ts`](../src/core/markdown.ts) | **离线富文本与矢量图渲染管道（`renderRichMarkdown`）**：<br>1. 优先识别 ```` ```svg ```` / ```` ```xml-svg ```` 矢量图围栏与多行原生 `<svg>...</svg>`，经 `DOMPurify`（`svg` + `svgFilters` 专用配置）净化后存入 `svgVault`，再保护普通围栏代码块与行内代码；<br>2. 保护行间公式（`$$...$$` / `\[...\]`）；<br>3. 保护行内公式（`$...$` / `\(...\)`）并用 `KaTeX` 离线渲染（支持公式内部直接书写 `{{cN::答案::提示}}`）；<br>4. 基于平衡括号状态机（`replaceClozeTokens`）解析 `{{cN::answer::hint}}` 生成交互式挖空占位或揭示态；<br>5. 转换 GitHub 风格提示块（`> [!NOTE|TIP|IMPORTANT|WARNING|CAUTION]`）并保护 `data:image/svg+xml` 与 `dmplan-media://<id>` 图片引用；<br>6. 通过 `marked`（GFM + `breaks`）渲染并收集 H1–H3 `TocItem` 目录；<br>7. 按“挖空 → 数学 → 代码”逆序还原占位符；<br>8. 调用 `DOMPurify` 白名单净化 HTML/MathML 后还原已净化的 SVG/媒体图框并写入 LRU 渲染缓存。另导出 `extractClozeItems`。 |
 | [`src/core/mediaStorage.ts`](../src/core/mediaStorage.ts) | **双模本地媒体存储与 SVG 净化（`storeMediaBlob` / `resolveMediaUrl`）**：桌面端对接 `DMplanAPI.saveMedia/loadMedia`（落盘 `media/<sha256-128bit>.<ext>`），浏览器/预览模式自动回退至 `IndexedDB`（`jsdom` 回退内存 Map）；将 `dmplan-media://<id>` 解析为符合离线 CSP `img-src 'self' data: blob:` 的 `blob:` 或净化后的 `data:image/svg+xml` URL，并提供全量备份媒体打包与多选伴随图片自动改写。 |
 | [`src/core/importer.ts`](../src/core/importer.ts) | **结构化导入与导出**：<br>- `parseMarkdownToStudyPack`：按 `#..###` 标题拆分为 `ReadingDocument` 与 `ReadingSection[]`，自动三路抽卡——含 `{{...}}` 段落生成 `cloze` 卡、不含显式挖空且长度 `>= 45` 字符的章节生成 `passage` 精读卡（附自检要点）、`- **术语**：解释` 结构提取概念 `cloze` 卡；<br>- `parseDelimitedCards`：兼容 CSV/TSV（支持引号转义、`<br/>` 换行还原与表头跳过）；<br>- `exportDeckToMarkdown` / `exportDeckToTSV` 与备份校验 `validateImportedDatabase`。 |
-| [`src/core/analytics.ts`](../src/core/analytics.ts) | **树形统计、队列编排与看板计算**：<br>- `buildDeckTree`（含 `createsCycle` 环检测防死循环）与 `getDescendantDeckIds`；<br>- `computeDeckStats`（聚合同级与子牌组今日额度与平均保持率）；<br>- `buildStudySession` 返回有序队列及计划外卡片的 ID 集合，`buildStudyQueue` 仅返回队列。今日学习有五个入口，另保留内部的 `new-only` 类型；<br>- `computeStreakSummary`、`computeHeatmapGrid`（24 周）、`computeReviewForecast`（14 天）、`computeMaturityBreakdown`、`buildForgettingCurveSeries`。 |
+| [`src/core/analytics.ts`](../src/core/analytics.ts) | **树形统计、队列编排与看板计算**：<br>- `buildDeckTree`（含 `createsCycle` 环检测防死循环）与 `getDescendantDeckIds`；<br>- `computeDeckStats` / `computeAllDeckStatsMap`（聚合同级与子牌组今日额度、明日预计与平均保持率，默认排除 `studyExcluded` 牌组并保留 `activeTotalByDeckId` 真实卡数）；<br>- `buildStudySession` 返回有序队列及计划外卡片的 ID 集合（支持排除未选牌组与单组临时抽查），`buildStudyQueue` 仅返回队列。今日学习有五个入口，另保留内部的 `new-only` 类型；<br>- `computeStreakSummary`、`computeHeatmapGrid`（24 周）、`computeReviewForecast`（14 天，支持按已选牌组过滤）、`computeMaturityBreakdown`、`buildForgettingCurveSeries`。 |
+| [`src/core/studyScope.ts`](../src/core/studyScope.ts) | **多级学习范围三态引擎**：封装 `computeDeckSelectionMap`（计算 `checked / unchecked / indeterminate` 与子章节统计）、`setDeckSubtreeStudyExcluded`（父子级联并自动同步空容器祖先）、`toggleDeckSubtreeStudyIncluded`、`selectOnlyDueDecks` 与 `shouldNewChildInheritExcluded`。 |
 | [`src/core/seedData.ts`](../src/core/seedData.ts) | `createEmptyDatabase()` 返回纯净空白初始库（默认首次启动状态）；`createSeedDatabase()` 生成含 4 个牌组、11 张覆盖全部 5 题型的示例卡片（含内联 SVG 马尔可夫决策过程图像遮罩卡）与 21 天复习历史的可选演示库。 |
 | [useAppUpdater.ts](../src/core/useAppUpdater.ts) | 启动检查、订阅、同版本提醒去重和更新命令。旧响应不能覆盖实时进度。 |
 | [useDatabasePersistence.ts](../src/core/useDatabasePersistence.ts) | 追踪待保存修改与正在进行的写入。更新重启等待写入成功，失败时保留待重试的数据。 |

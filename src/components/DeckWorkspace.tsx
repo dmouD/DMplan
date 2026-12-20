@@ -1,5 +1,13 @@
 import { memo, useCallback, type Dispatch, type SetStateAction } from 'react';
-import { canReparentDeck, getDescendantDeckIds } from '../core/analytics';
+import {
+  BuildStudySessionOptions,
+  canReparentDeck,
+  getDescendantDeckIds,
+} from '../core/analytics';
+import {
+  countDirectCardsByDeck,
+  shouldNewChildInheritExcluded,
+} from '../core/studyScope';
 import { exportDeckToMarkdown, exportDeckToTSV } from '../core/importer';
 import type { Deck, DMplanDatabase, StudyCard, StudySessionMode } from '../types/models';
 import { DecksView } from './DecksView';
@@ -11,7 +19,13 @@ interface DeckWorkspaceProps {
   setSelectedDeckId: Dispatch<SetStateAction<string | null>>;
   setEditingCard: Dispatch<SetStateAction<StudyCard | null>>;
   setEditorDefaultDeckId: Dispatch<SetStateAction<string | null>>;
-  onStartSession: (deckId: string | null, mode: StudySessionMode) => void;
+  onStartSession: (
+    deckId: string | null,
+    mode: StudySessionMode,
+    options?: BuildStudySessionOptions
+  ) => void;
+  onToggleDeckIncluded?: (deckId: string) => void;
+  onSetDeckStudyIncluded?: (deckId: string, included: boolean) => void;
   onEditCard: (card: StudyCard) => void;
   onNewCard: (deckId?: string) => void;
   onExportText: (name: string, content: string, extension: string) => Promise<void>;
@@ -20,13 +34,19 @@ interface DeckWorkspaceProps {
 
 export const DeckWorkspace = memo(function DeckWorkspace({
   db, setDb, selectedDeckId, setSelectedDeckId, setEditingCard, setEditorDefaultDeckId,
-  onStartSession, onEditCard, onNewCard, onExportText, showToast,
+  onStartSession, onToggleDeckIncluded, onSetDeckStudyIncluded, onEditCard, onNewCard, onExportText, showToast,
 }: DeckWorkspaceProps) {
   const handleCreateDeck = useCallback(
     (deckInput: Omit<Deck, 'id' | 'createdAt' | 'updatedAt'>) => {
       const nowIso = new Date().toISOString();
+      const inheritExcluded = shouldNewChildInheritExcluded(
+        db.decks,
+        deckInput.parentId,
+        countDirectCardsByDeck(db.cards)
+      );
       const created: Deck = {
         ...deckInput,
+        ...(inheritExcluded ? { studyExcluded: true } : {}),
         id: `deck_${Date.now().toString(36)}`,
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -37,7 +57,7 @@ export const DeckWorkspace = memo(function DeckWorkspace({
       setSelectedDeckId(created.id);
       showToast(`已创建牌组「${created.name}」`);
     },
-    [setDb, setSelectedDeckId, showToast]
+    [db.cards, db.decks, setDb, setSelectedDeckId, showToast]
   );
 
   const handleUpdateDeck = useCallback((dId: string, patch: Partial<Deck>) => {
@@ -242,6 +262,8 @@ export const DeckWorkspace = memo(function DeckWorkspace({
       onStartSession={onStartSession}
       onCreateDeck={handleCreateDeck}
       onUpdateDeck={handleUpdateDeck}
+      onToggleDeckIncluded={onToggleDeckIncluded}
+      onSetDeckStudyIncluded={onSetDeckStudyIncluded}
       onReparentDeck={handleReparentDeck}
       onMoveCards={handleMoveCards}
       onDeleteDeck={handleDeleteDeck}
