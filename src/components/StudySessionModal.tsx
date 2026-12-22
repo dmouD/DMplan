@@ -131,9 +131,37 @@ function activeQueueIndex(
   return end;
 }
 
-function emptySessionMessage(db: DMplanDatabase, deckId: string | null, mode: StudySessionMode): [string, string] {
+function emptySessionMessage(
+  db: DMplanDatabase,
+  deckId: string | null,
+  mode: StudySessionMode,
+  allowExcludedSingleDeck = false
+): [string, string] {
   const now = new Date();
-  const scope = getDescendantDeckIds(db.decks, deckId);
+  const excludedIds = new Set<string>();
+  for (const d of db.decks) {
+    if (d.studyExcluded) excludedIds.add(d.id);
+  }
+  const rawScope = getDescendantDeckIds(db.decks, deckId);
+  const includedScope = new Set<string>();
+  for (const id of rawScope) {
+    if (!excludedIds.has(id)) includedScope.add(id);
+  }
+
+  if (deckId === null && db.decks.length > 0 && includedScope.size === 0) {
+    return [
+      '当前未选择任何复习牌组',
+      '请返回「今日学习」点击「学习范围」或勾选至少一个牌组加入复习。',
+    ];
+  }
+  if (deckId !== null && rawScope.size > 0 && includedScope.size === 0 && !allowExcludedSingleDeck) {
+    return [
+      '该牌组尚未纳入复习计划',
+      '请先勾选加入复习，或在「知识牌组」页点击「开始学习」临时抽查。',
+    ];
+  }
+
+  const scope = includedScope.size > 0 ? includedScope : rawScope;
   let nextStep = Infinity;
   for (const { deckId: owner, fsrs, cardType } of db.cards) {
     if (!scope.has(owner) || fsrs.mastered || fsrs.suspended || !isIntradayLearningStep(fsrs)) continue;
@@ -148,7 +176,11 @@ function emptySessionMessage(db: DMplanDatabase, deckId: string | null, mode: St
   if (mode === 'passage') return ['暂无可精读的长文', '可从长文精读工作台导入内容。'];
   if (mode === 'cram' || mode === 'starred') return ['暂无可练习的卡片', '已标熟和暂停的卡片不会加入练习。'];
   if (!db.cards.length) return ['暂无学习卡片', '请先创建卡片或导入笔记。'];
-  if (mode === 'review-only' && computeDeckStats(db, deckId, now).newAvailableCount > 0) {
+  const respectStudyScope = includedScope.size > 0 || !allowExcludedSingleDeck;
+  if (
+    mode === 'review-only' &&
+    computeDeckStats(db, deckId, now, { respectStudyScope }).newAvailableCount > 0
+  ) {
     return ['今日到期复习已完成', '还有计划内的新卡，可以返回「今日学习」选择智能规划。'];
   }
   return ['已完成今日的复习和学习', '今天的计划已完成。想继续练习，可以返回「今日学习」选择「加练」。'];
@@ -159,6 +191,7 @@ interface StudySessionModalProps {
   initialQueue: StudyCard[];
   mode: StudySessionMode;
   sessionDeckId?: string | null;
+  allowExcludedSingleDeck?: boolean;
   practiceIds?: ReadonlySet<string>;
   deckTitle: string;
   pomodoro?: PomodoroController;
@@ -237,6 +270,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   initialQueue,
   mode,
   sessionDeckId = null,
+  allowExcludedSingleDeck = false,
   practiceIds,
   deckTitle,
   pomodoro,
@@ -274,7 +308,9 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   // An empty queue is a snapshot. A clock refresh after an FSRS step
   // unlocks must not reinterpret a waiting screen as a completed plan.
   const [emptyMessage] = useState(() =>
-    initialQueue.length ? null : emptySessionMessage(db, sessionDeckId, mode)
+    initialQueue.length
+      ? null
+      : emptySessionMessage(db, sessionDeckId, mode, allowExcludedSingleDeck)
   );
   const [cursor, setCursor] = useState(0);
   const [masteredIds, setMasteredIds] = useState(() => new Set<string>());

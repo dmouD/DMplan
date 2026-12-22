@@ -1,10 +1,15 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  CalendarDays,
+  ChevronDown,
+  EyeOff,
+  Filter,
   Flame,
   Layers,
   Play,
   Plus,
+  RotateCcw,
   Sparkles,
   Timer,
   Upload,
@@ -18,7 +23,14 @@ import {
 import { toLocalDateKey } from '../core/fsrs';
 import { useStudyClock } from '../core/studyClock';
 import { computeDeckReviewProgress } from '../core/deckReviewProgress';
+import {
+  computeDeckSelectionMap,
+  countDirectCardsByDeck,
+  getExcludedDeckIds,
+  summarizeStudyScope,
+} from '../core/studyScope';
 import { ChildDeckProgress, StudyDeckProgress } from './StudyDeckProgress';
+import { DeckScopeCheckbox, StudyScopeDialog } from './StudyScopeDialog';
 import { AnimatedNumber } from './AnimatedNumber';
 import {
   getPriorityMeta,
@@ -60,6 +72,10 @@ interface TodayHubProps {
   onToggleTask: (taskId: string) => void;
   onOpenCalendar?: () => void;
   onOpenWorkloadRelief?: () => void;
+  onToggleDeckIncluded?: (deckId: string) => void;
+  onSelectAllStudyDecks?: () => void;
+  onClearAllStudyDecks?: () => void;
+  onSelectOnlyDueDecks?: () => void;
 }
 
 export const TodayHub: React.FC<TodayHubProps> = ({
@@ -72,8 +88,14 @@ export const TodayHub: React.FC<TodayHubProps> = ({
   onToggleTask,
   onOpenCalendar,
   onOpenWorkloadRelief,
+  onToggleDeckIncluded,
+  onSelectAllStudyDecks,
+  onClearAllStudyDecks,
+  onSelectOnlyDueDecks,
 }) => {
   const [selectedMode, setSelectedMode] = useState<StudySessionMode>('smart');
+  const [scopeDialogOpen, setScopeDialogOpen] = useState(false);
+  const [excludedSectionOpen, setExcludedSectionOpen] = useState(false);
   const modeBarRef = useRef<HTMLDivElement | null>(null);
   const [modeGlider, setModeGlider] = useState({
     left: 0,
@@ -143,26 +165,53 @@ export const TodayHub: React.FC<TodayHubProps> = ({
     };
   }, [modeGlider.width, gliderAnimated]);
   const liveNow = useStudyClock(db.settings.dayRolloverHour);
-  const { globalStats, deckRoots, rootStatsMap } = useMemo(() => {
-    const snap = computeAllDeckStatsMap(
-      {
-        decks: db.decks,
-        cards: db.cards,
-        reviewLogs: db.reviewLogs,
-        settings: db.settings,
-      },
-      liveNow
-    );
-    return {
-      globalStats: snap.globalStats,
-      deckRoots: snap.deckTree,
-      rootStatsMap: snap.statsByDeckId,
-    };
-  }, [db.decks, db.cards, db.reviewLogs, db.settings, liveNow]);
-  const reviewProgress = useMemo(
-    () => computeDeckReviewProgress(db.cards, db.reviewLogs, deckRoots),
-    [db.cards, db.reviewLogs, deckRoots]
+  const { decks, cards, reviewLogs, settings } = db;
+  const {
+    globalStats,
+    tomorrowPlan,
+    deckTree: deckRoots,
+    statsByDeckId: rootStatsMap,
+    activeTotalByDeckId,
+  } = useMemo(
+    () => computeAllDeckStatsMap({ decks, cards, reviewLogs, settings }, liveNow),
+    [decks, cards, reviewLogs, settings, liveNow]
   );
+  const excludedDeckIds = useMemo(() => getExcludedDeckIds(decks), [decks]);
+  const directCardCounts = useMemo(() => countDirectCardsByDeck(cards), [cards]);
+  const selectionMap = useMemo(
+    () => computeDeckSelectionMap(deckRoots, directCardCounts),
+    [deckRoots, directCardCounts]
+  );
+  const scopeSummary = useMemo(
+    () => summarizeStudyScope(deckRoots, selectionMap),
+    [deckRoots, selectionMap]
+  );
+  const { activeRoots, excludedRoots } = useMemo(() => {
+    const active: typeof deckRoots = [];
+    const excluded: typeof deckRoots = [];
+    for (const root of deckRoots) {
+      const sel = selectionMap.get(root.id);
+      if (sel && sel.state === 'unchecked') {
+        excluded.push(root);
+      } else {
+        active.push(root);
+      }
+    }
+    return { activeRoots: active, excludedRoots: excluded };
+  }, [deckRoots, selectionMap]);
+  const reviewProgress = useMemo(
+    () => computeDeckReviewProgress(cards, reviewLogs, deckRoots, { excludedDeckIds }),
+    [cards, reviewLogs, deckRoots, excludedDeckIds]
+  );
+  const canConfigureScope = Boolean(onToggleDeckIncluded && deckRoots.length > 0);
+  const scopeButtonText = scopeSummary.noneIncluded
+    ? '学习范围：未选牌组'
+    : scopeSummary.allIncluded
+    ? '学习范围：全部牌组'
+    : scopeSummary.partialRoots > 0 && scopeSummary.excludedRoots === 0
+    ? `学习范围：部分章节 (${scopeSummary.includedDecks}/${scopeSummary.totalDecks})`
+    : `学习范围：已选 ${scopeSummary.activeRoots}/${scopeSummary.totalRoots} 组`;
+  const isExcludedPanelOpen = excludedSectionOpen || activeRoots.length === 0;
   const todayKey = toLocalDateKey(liveNow);
   const todayTasks = useMemo(
     () => sortTasksByPriority(db.tasks.filter((t) => t.dueDate === todayKey)),
@@ -245,20 +294,44 @@ export const TodayHub: React.FC<TodayHubProps> = ({
     <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6">
       {/* Hero Overview Card */}
       <Card className="hero-glow grid items-center gap-7 border-primary/35 bg-linear-to-br from-card from-40% to-primary/10 px-6 py-7 shadow-card sm:px-[30px] lg:grid-cols-[1.35fr_1fr]">
-        <div className="min-w-0">
-          <Badge
-            variant="soft"
-            className="mb-2.5 h-auto gap-1.5 px-3 py-1 text-[12.5px] font-semibold whitespace-normal [&>svg]:size-3.5"
-          >
-            <Sparkles />
-            <span>
-              {db.cards.length === 0
-                ? '纯净空白工作区已就绪 · 请新建牌组或导入笔记开启抗遗忘规划'
-                : db.settings.schedulerAlgorithm === 'fsrs'
-                ? `FSRS 抗遗忘动态规划已就绪 · 预计约 ${estMinutes} 分钟完成`
-                : `SSP-MMC 随机最短路径抗遗忘规划已就绪 · 预计约 ${estMinutes} 分钟完成`}
-            </span>
-          </Badge>
+        <div className="@container/summary min-w-0">
+          <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+            <Badge
+              variant="soft"
+              className="h-auto gap-1.5 px-3 py-1 text-[12.5px] font-semibold whitespace-normal [&>svg]:size-3.5"
+            >
+              <Sparkles />
+              <span>
+                {db.cards.length === 0
+                  ? '纯净空白工作区已就绪 · 请新建牌组或导入笔记开启抗遗忘规划'
+                  : scopeSummary.noneIncluded
+                  ? '当前未选中任何复习牌组 · 请通过「学习范围」选择需要学习的牌组'
+                  : db.settings.schedulerAlgorithm === 'fsrs'
+                  ? `FSRS 抗遗忘动态规划已就绪 · 预计约 ${estMinutes} 分钟完成`
+                  : `SSP-MMC 随机最短路径抗遗忘规划已就绪 · 预计约 ${estMinutes} 分钟完成`}
+              </span>
+            </Badge>
+
+            {canConfigureScope && (
+              <button
+                type="button"
+                data-testid="today-study-scope-btn"
+                onClick={() => setScopeDialogOpen(true)}
+                className={cn(
+                  'inline-flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition-all duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring/60 active:scale-95',
+                  scopeSummary.noneIncluded
+                    ? 'border-amber-500/45 bg-amber-500/12 text-amber-700 hover:bg-amber-500/18 dark:text-amber-300'
+                    : !scopeSummary.allIncluded
+                    ? 'border-primary/45 bg-primary/12 text-brand-ink hover:bg-primary/18'
+                    : 'border-border bg-card/85 text-muted-foreground hover:border-primary/40 hover:text-foreground'
+                )}
+                title="勾选参与每日复习与学习的牌组及子章节"
+              >
+                <Filter className="size-3.5" />
+                <span>{scopeButtonText}</span>
+              </button>
+            )}
+          </div>
 
           <h2 className="mb-1.5 text-[26px] leading-tight font-extrabold tracking-tight text-foreground">
             用最少的时间，稳固最核心的知识体系
@@ -267,7 +340,7 @@ export const TodayHub: React.FC<TodayHubProps> = ({
             闪卡快刷与长文公式精读，一键进入专注记忆流。
           </p>
 
-          <div className="stagger-children mt-5 mb-4 grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-3">
+          <div className="stagger-children mt-5 mb-3 grid grid-cols-1 gap-3 @min-[252px]/summary:grid-cols-2 @min-[516px]/summary:grid-cols-4">
             {kpis.map((kpi) => (
               <div
                 key={kpi.label}
@@ -285,6 +358,47 @@ export const TodayHub: React.FC<TodayHubProps> = ({
               </div>
             ))}
           </div>
+
+          <div
+            role="group"
+            aria-label="明日预计"
+            title="按今天完成剩余计划估算。复习包含超出今日额度的积压，新学扣除今日计划。两项按各牌组每日上限计算，随评分更新。"
+            className="mb-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-xl border bg-card/80 px-3.5 py-2 text-sm shadow-xs"
+          >
+            <div className="flex items-center gap-2">
+              <CalendarDays aria-hidden="true" className="size-4 text-primary" />
+              <span className="font-semibold">明日预计</span>
+              <time dateTime={tomorrowPlan.dateKey} className="text-xs text-muted-foreground tabular-nums">
+                {tomorrowPlan.dateKey.slice(5).replace('-', '/')}
+              </time>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-4 text-muted-foreground tabular-nums">
+              <span className="whitespace-nowrap">
+                复习 <strong className="text-base font-extrabold text-again">{tomorrowPlan.reviewCount}</strong> 张
+              </span>
+              <span className="border-l pl-4 whitespace-nowrap">
+                新学 <strong className="text-base font-extrabold text-easy">{tomorrowPlan.newCount}</strong> 张
+              </span>
+            </div>
+          </div>
+
+          {scopeSummary.noneIncluded && canConfigureScope && (
+            <div
+              data-testid="today-no-scope-banner"
+              className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs"
+            >
+              <span className="text-muted-foreground">
+                当前所有牌组均已移出复习计划，待复习、明日预计与学习队列均为 0。
+              </span>
+              <button
+                type="button"
+                onClick={() => setScopeDialogOpen(true)}
+                className="inline-flex shrink-0 cursor-pointer items-center gap-1 font-semibold text-primary hover:underline"
+              >
+                <span>立即选择复习牌组 →</span>
+              </button>
+            </div>
+          )}
 
           {onOpenWorkloadRelief && globalStats.dueCount >= 20 && (
             <div className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/30 bg-amber-500/8 px-3.5 py-2 text-xs">
@@ -454,21 +568,44 @@ export const TodayHub: React.FC<TodayHubProps> = ({
               <strong className="text-foreground tabular-nums">{streak.todayMinutes}</strong> 分钟
             </span>
           </div>
-          <StudyDeckProgress counts={reviewProgress.all} />
+          <StudyDeckProgress
+            counts={reviewProgress.all}
+            scopeLabel={scopeSummary.allIncluded ? undefined : '已选牌组'}
+          />
         </div>
       </Card>
 
       {/* Deck Cards Section */}
       <section className="flex flex-col gap-3.5">
-        <div className="flex items-center justify-between gap-3">
-          <h3 className="flex items-center gap-2 text-[16.5px] font-bold">
-            <Layers className="size-[17px] text-primary" />
-            我的牌组队列
-          </h3>
-          <Button type="button" variant="outline" onClick={() => onOpenNewCard()}>
-            <Plus />
-            <span>新建知识卡片</span>
-          </Button>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h3 className="flex items-center gap-2 text-[16.5px] font-bold">
+              <Layers className="size-[17px] text-primary" />
+              我的牌组队列
+            </h3>
+            {!scopeSummary.allIncluded && deckRoots.length > 0 && (
+              <Badge variant="soft" className="text-[11.5px] font-medium tabular-nums">
+                已纳入 {activeRoots.length} / {deckRoots.length} 组
+              </Badge>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {canConfigureScope && (
+              <Button
+                type="button"
+                variant="outline"
+                data-testid="queue-study-scope-btn"
+                onClick={() => setScopeDialogOpen(true)}
+              >
+                <Filter className="size-3.5" />
+                <span>选择复习牌组</span>
+              </Button>
+            )}
+            <Button type="button" variant="outline" onClick={() => onOpenNewCard()}>
+              <Plus />
+              <span>新建知识卡片</span>
+            </Button>
+          </div>
         </div>
 
         {deckRoots.length === 0 ? (
@@ -496,95 +633,262 @@ export const TodayHub: React.FC<TodayHubProps> = ({
             </Empty>
           </Card>
         ) : (
-          <div className="stagger-children grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4">
-            {deckRoots.map((deck) => {
-              const st = rootStatsMap.get(deck.id) ?? computeDeckStats(db, deck.id);
-              const masteryPct =
-                st.totalCards > 0
-                  ? Math.round((st.masteredCount / st.totalCards) * 100)
-                  : 0;
-              return (
-                <Card
-                  key={deck.id}
-                  className="gap-3.5 px-5 py-[18px] shadow-card transition-[transform,box-shadow,border-color] duration-200 hover:-translate-y-0.5 hover:border-primary/35 hover:shadow-float"
-                >
-                  <div className="flex gap-2.5">
-                    <span
-                      className="mt-[5px] size-3 shrink-0 rounded-[4px]"
-                      style={{ background: deck.accentColor }}
-                    />
-                    <div className="min-w-0">
-                      <div className="text-[15.5px] font-bold">{deck.name}</div>
-                      <div className="mt-[3px] text-[12.5px] leading-[1.45] text-muted-foreground">
-                        {deck.description}
-                      </div>
-                    </div>
-                  </div>
-
-                  <StudyDeckProgress deck={deck} counts={reviewProgress.byDeckId.get(deck.id)!} />
-                  {deck.children.length > 0 && (
-                    <ChildDeckProgress decks={deck.children} byDeckId={reviewProgress.byDeckId} />
-                  )}
-
-                  <div className="mt-auto flex flex-col gap-2 border-t pt-2.5">
-                    <div className="flex items-center gap-3.5 text-[12.5px] text-muted-foreground">
-                      <span>
-                        待复习{' '}
-                        <strong className="text-again tabular-nums">{st.dueCount}</strong>
-                      </span>
-                      <span>
-                        新卡{' '}
-                        <strong className="text-easy tabular-nums">
-                          {st.newAvailableCount}
-                        </strong>
-                      </span>
-                      <span>
-                        长文精读{' '}
-                        <strong className="text-foreground tabular-nums">{st.passageCount}</strong>
-                      </span>
-                      <span className="ml-auto tabular-nums">掌握 {masteryPct}%</span>
-                    </div>
-                    <Progress
-                      value={masteryPct}
-                      className="h-1.5 bg-muted"
-                      aria-label={`${deck.name} 掌握度`}
-                    />
-                  </div>
-
-                  <div className="flex gap-2">
-                    <Button
-                      type="button"
-                      className="flex-1"
-                      onClick={() => onStartSession(deck.id, 'smart')}
-                    >
-                      <Play className="size-3.5" fill="currentColor" />
-                      <span>开始本组</span>
-                    </Button>
-                    {st.passageCount > 0 && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => onStartSession(deck.id, 'passage')}
-                        title="仅打开本组的大段推导/README精读卡"
-                      >
-                        <BookOpen className="size-3.5" />
-                        <span>大段精读</span>
+          <>
+            {activeRoots.length === 0 ? (
+              <Card className="border-dashed py-0">
+                <Empty className="gap-3 md:p-8">
+                  <EmptyHeader className="max-w-[460px]">
+                    <EmptyMedia variant="icon" className="bg-muted text-muted-foreground">
+                      <EyeOff />
+                    </EmptyMedia>
+                    <EmptyTitle className="text-sm font-bold">当前没有纳入复习计划的牌组</EmptyTitle>
+                    <EmptyDescription className="text-xs leading-relaxed">
+                      请在下方「未纳入复习计划」分区点击「加入复习」，或打开「选择复习牌组」按学科与章节勾选。
+                    </EmptyDescription>
+                  </EmptyHeader>
+                  {onSelectAllStudyDecks && (
+                    <EmptyContent className="max-w-none flex-row justify-center gap-2">
+                      <Button type="button" size="sm" onClick={onSelectAllStudyDecks}>
+                        <RotateCcw className="size-3.5" />
+                        <span>恢复全部牌组参与复习</span>
                       </Button>
+                    </EmptyContent>
+                  )}
+                </Empty>
+              </Card>
+            ) : (
+              <div className="stagger-children grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-4">
+                {activeRoots.map((deck) => {
+                  const st = rootStatsMap.get(deck.id) ?? computeDeckStats(db, deck.id);
+                  const sel = selectionMap.get(deck.id);
+                  const selState = sel?.state ?? 'checked';
+                  const masteryPct =
+                    st.totalCards > 0
+                      ? Math.round((st.masteredCount / st.totalCards) * 100)
+                      : 0;
+                  return (
+                    <Card
+                      key={deck.id}
+                      data-testid={`today-deck-card-${deck.id}`}
+                      className="gap-3.5 px-5 py-[18px] shadow-card transition-[transform,box-shadow,border-color] duration-200 hover:-translate-y-0.5 hover:border-primary/35 hover:shadow-float"
+                    >
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="flex min-w-0 gap-2.5">
+                          <span
+                            className="mt-[5px] size-3 shrink-0 rounded-[4px]"
+                            style={{ background: deck.accentColor }}
+                          />
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-[15.5px] font-bold">{deck.name}</span>
+                              {selState === 'indeterminate' && sel && (
+                                <Badge
+                                  variant="soft"
+                                  data-testid={`today-deck-partial-badge-${deck.id}`}
+                                  className="text-[11px] font-semibold tabular-nums"
+                                >
+                                  已选 {sel.selectedLeafCount}/{sel.totalLeafCount} 节
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="mt-[3px] text-[12.5px] leading-[1.45] text-muted-foreground">
+                              {deck.description}
+                            </div>
+                          </div>
+                        </div>
+
+                        {onToggleDeckIncluded && (
+                          <DeckScopeCheckbox
+                            state={selState}
+                            label={deck.name}
+                            testId={`today-deck-checkbox-${deck.id}`}
+                            onToggle={() => onToggleDeckIncluded(deck.id)}
+                            className="mt-0.5"
+                          />
+                        )}
+                      </div>
+
+                      <StudyDeckProgress deck={deck} counts={reviewProgress.byDeckId.get(deck.id)!} />
+                      {deck.children.length > 0 && (
+                        <ChildDeckProgress
+                          decks={deck.children}
+                          byDeckId={reviewProgress.byDeckId}
+                          rawByDeckId={reviewProgress.rawByDeckId}
+                          selectionMap={selectionMap}
+                          onToggleDeckIncluded={onToggleDeckIncluded}
+                        />
+                      )}
+
+                      <div className="mt-auto flex flex-col gap-2 border-t pt-2.5">
+                        <div className="flex items-center gap-3.5 text-[12.5px] text-muted-foreground">
+                          <span>
+                            待复习{' '}
+                            <strong className="text-again tabular-nums">{st.dueCount}</strong>
+                          </span>
+                          <span>
+                            新卡{' '}
+                            <strong className="text-easy tabular-nums">
+                              {st.newAvailableCount}
+                            </strong>
+                          </span>
+                          <span>
+                            长文精读{' '}
+                            <strong className="text-foreground tabular-nums">
+                              {st.passageCount}
+                            </strong>
+                          </span>
+                          <span className="ml-auto tabular-nums">掌握 {masteryPct}%</span>
+                        </div>
+                        <Progress
+                          value={masteryPct}
+                          className="h-1.5 bg-muted"
+                          aria-label={`${deck.name} 掌握度`}
+                        />
+                      </div>
+
+                      <div className="flex gap-2">
+                        <Button
+                          type="button"
+                          className="flex-1"
+                          onClick={() => onStartSession(deck.id, 'smart')}
+                        >
+                          <Play className="size-3.5" fill="currentColor" />
+                          <span>开始本组</span>
+                        </Button>
+                        {st.passageCount > 0 && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            onClick={() => onStartSession(deck.id, 'passage')}
+                            title="仅打开本组的大段推导/README精读卡"
+                          >
+                            <BookOpen className="size-3.5" />
+                            <span>大段精读</span>
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="icon"
+                          onClick={() => onOpenNewCard(deck.id)}
+                          title="向该牌组添加新卡"
+                        >
+                          <Plus />
+                        </Button>
+                      </div>
+                    </Card>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Collapsible Excluded Decks Section */}
+            {excludedRoots.length > 0 && (
+              <div
+                data-testid="excluded-decks-section"
+                className="rounded-xl border border-dashed bg-subtle/60 px-4 py-3"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    data-testid="excluded-decks-toggle"
+                    aria-expanded={isExcludedPanelOpen}
+                    onClick={() => setExcludedSectionOpen((v) => !v)}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-left text-xs font-semibold text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <ChevronDown
+                      className={cn(
+                        'size-4 shrink-0 transition-transform duration-200',
+                        !isExcludedPanelOpen && '-rotate-90'
+                      )}
+                    />
+                    <EyeOff className="size-3.5 shrink-0" />
+                    <span className="shrink-0">
+                      未纳入复习计划（{excludedRoots.length}）
+                    </span>
+                    {!isExcludedPanelOpen && (
+                      <span className="truncate font-normal text-muted-foreground/80">
+                        {excludedRoots.map((d) => d.name).join('、')}
+                      </span>
                     )}
+                  </button>
+
+                  {onSelectAllStudyDecks && (
                     <Button
                       type="button"
-                      variant="outline"
-                      size="icon"
-                      onClick={() => onOpenNewCard(deck.id)}
-                      title="向该牌组添加新卡"
+                      variant="ghost"
+                      size="xs"
+                      data-testid="excluded-decks-restore-all"
+                      onClick={onSelectAllStudyDecks}
+                      className="text-xs text-primary hover:text-primary"
                     >
-                      <Plus />
+                      <RotateCcw className="size-3" />
+                      <span>全部恢复</span>
                     </Button>
+                  )}
+                </div>
+
+                {isExcludedPanelOpen && (
+                  <div className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(260px,1fr))] gap-3">
+                    {excludedRoots.map((deck) => {
+                      const rawTotal = activeTotalByDeckId.get(deck.id) ?? 0;
+                      const rawProg = reviewProgress.rawByDeckId.get(deck.id);
+                      return (
+                        <div
+                          key={deck.id}
+                          data-testid={`excluded-deck-card-${deck.id}`}
+                          className="flex flex-col gap-2.5 rounded-xl border bg-card/65 px-4 py-3.5 opacity-80 transition-opacity hover:opacity-100"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex min-w-0 items-start gap-2">
+                              <span
+                                className="mt-1 size-2.5 shrink-0 rounded-[3px] opacity-65"
+                                style={{ background: deck.accentColor }}
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate text-sm font-bold text-foreground/85">
+                                  {deck.name}
+                                </div>
+                                <div className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                                  共 {rawTotal} 张在学卡片
+                                  {rawProg && rawProg.total > 0
+                                    ? ` · 累计已复习 ${rawProg.reviewed}/${rawProg.total}`
+                                    : ''}
+                                </div>
+                              </div>
+                            </div>
+
+                            {onToggleDeckIncluded && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                data-testid={`today-deck-include-${deck.id}`}
+                                onClick={() => onToggleDeckIncluded(deck.id)}
+                                className="shrink-0 border-primary/40 text-primary hover:bg-primary/10"
+                              >
+                                加入复习
+                              </Button>
+                            )}
+                          </div>
+
+                          {deck.children.length > 0 && (
+                            <ChildDeckProgress
+                              decks={deck.children}
+                              byDeckId={reviewProgress.byDeckId}
+                              rawByDeckId={reviewProgress.rawByDeckId}
+                              selectionMap={selectionMap}
+                              onToggleDeckIncluded={onToggleDeckIncluded}
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
-                </Card>
-              );
-            })}
-          </div>
+                )}
+              </div>
+            )}
+          </>
         )}
       </section>
 
@@ -676,6 +980,18 @@ export const TodayHub: React.FC<TodayHubProps> = ({
           )}
         </CardContent>
       </Card>
+      {canConfigureScope && onToggleDeckIncluded && (
+        <StudyScopeDialog
+          open={scopeDialogOpen}
+          onOpenChange={setScopeDialogOpen}
+          db={db}
+          now={liveNow}
+          onToggleDeckIncluded={onToggleDeckIncluded}
+          onSelectAll={() => onSelectAllStudyDecks?.()}
+          onClearAll={() => onClearAllStudyDecks?.()}
+          onSelectOnlyDue={() => onSelectOnlyDueDecks?.()}
+        />
+      )}
     </div>
   );
 };

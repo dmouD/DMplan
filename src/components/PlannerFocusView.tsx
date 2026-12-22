@@ -20,6 +20,11 @@ import { buildDeckTree, computeDeckStats, DeckNode } from '../core/analytics';
 import { toLocalDateKey } from '../core/fsrs';
 import { planSmartPostpone, PostponePlanOptions } from '../core/postpone';
 import { useStudyClock } from '../core/studyClock';
+import {
+  computeDeckSelectionMap,
+  countDirectCardsByDeck,
+  summarizeStudyScope,
+} from '../core/studyScope';
 import { PomodoroController, usePomodoro } from '../core/usePomodoro';
 import { PlannerDatePicker } from './PlannerDatePicker';
 import {
@@ -140,19 +145,23 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [initialPostponeMode]);
 
-  const flattenedDeckOptions = useMemo(() => {
+  const { flattenedDeckOptions, scopeSummary } = useMemo(() => {
+    const tree = buildDeckTree(db.decks);
+    const selMap = computeDeckSelectionMap(tree, countDirectCardsByDeck(db.cards));
+    const sum = summarizeStudyScope(tree, selMap);
     const out: Array<{ id: string; label: string }> = [];
     const walk = (nodes: DeckNode[]) => {
       for (const n of nodes) {
         const indent = n.depth > 0 ? `${'　'.repeat(n.depth)}└ ` : '';
         const suffix = n.children.length > 0 ? '（含子章节）' : '';
-        out.push({ id: n.id, label: `${indent}${n.name}${suffix}` });
+        const excludedTag = selMap.get(n.id)?.state === 'unchecked' ? ' · 未纳入复习' : '';
+        out.push({ id: n.id, label: `${indent}${n.name}${suffix}${excludedTag}` });
         if (n.children.length > 0) walk(n.children);
       }
     };
-    walk(buildDeckTree(db.decks));
-    return out;
-  }, [db.decks]);
+    walk(tree);
+    return { flattenedDeckOptions: out, scopeSummary: sum };
+  }, [db.decks, db.cards]);
 
   const currentPostponeOptions = useMemo<PostponePlanOptions>(
     () => ({
@@ -673,7 +682,9 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                   onChange={(e) => setPostponeDeckId(e.target.value)}
                 >
                   <NativeSelectOption value="">
-                    全部知识牌组（全局统一调配）
+                    {scopeSummary.allIncluded
+                      ? '全部知识牌组（全局统一调配）'
+                      : `全部已选复习牌组（已排除 ${scopeSummary.excludedDecks} 项）`}
                   </NativeSelectOption>
                   {flattenedDeckOptions.map((opt) => (
                     <NativeSelectOption key={opt.id} value={opt.id}>

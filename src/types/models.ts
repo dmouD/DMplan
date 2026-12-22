@@ -87,6 +87,8 @@ export interface Deck {
   dailyNewLimit: number;
   dailyReviewLimit: number;
   desiredRetention: number; // 0.80 .. 0.97 (default 0.90)
+  /** True when excluded from daily study & review queues/forecasts. */
+  studyExcluded?: boolean;
   createdAt: string;
   updatedAt: string;
 }

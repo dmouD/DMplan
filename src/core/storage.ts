@@ -15,7 +15,7 @@ import { createEmptyDatabase } from './seedData';
 import { sanitizeLegacyPdfDocument } from './pdfTextSanitizer';
 
 const WEB_STORAGE_KEY = 'dmplan_database_v1';
-export const DEFAULT_APP_VERSION = '1.1.6';
+export const DEFAULT_APP_VERSION = '1.1.7';
 export const GITHUB_RELEASES_URL = 'https://github.com/dmouD/DMplan/releases';
 const GITHUB_LATEST_API_URL = 'https://api.github.com/repos/dmouD/DMplan/releases/latest';
 
@@ -282,6 +282,14 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
     survivingDecks = nextDecks;
   }
   const survivingDeckIds = new Set(survivingDecks.map((d) => d.id));
+  const normalizedDecks = survivingDecks.map((d) => {
+    if (d.studyExcluded === true) return d;
+    if ('studyExcluded' in d) {
+      const { studyExcluded: _omit, ...rest } = d;
+      return rest;
+    }
+    return d;
+  });
 
   const normalizedDocs = rawDocs.map((doc) => {
     const rawFolderId = doc.folderId || null;
@@ -355,7 +363,7 @@ export function migrateDatabaseIfNeeded(db: Partial<DMplanDatabase>): DMplanData
       db.schemaVersion > 0
         ? db.schemaVersion
         : 1,
-    decks: survivingDecks,
+    decks: normalizedDecks,
     cards: rawCards,
     documents: normalizedDocs,
     readerFolders: sanitizedFolders,

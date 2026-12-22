@@ -2,7 +2,7 @@
 
 第一次审查可以从一张卡开始。先写下「点忘记，答两张别的卡，退出重开，再答几张会看到它」，再去代码里核对答案。这样能发现「卡还在，但顺序、次数或到期时间错了」这类问题。
 
-本次对应 [1.1.6 审查记录](./reviews/1.1.6.md)，含修复前的复现步骤、代码位置和修复后的测试。建议先看撤回评分、到期卡和旧批注三项。
+审查 1.1.7 时，先用下文的「明日预计」例子手算一次，再对照[自动测试](../tests/tomorrowPlan.test.tsx)。[1.1.6 审查记录](./reviews/1.1.6.md) 保留了回炉、撤回评分和旧批注等问题的复现步骤。
 
 ## 1. 确认要审查的文件
 
@@ -15,12 +15,13 @@ git status --short --branch
 $base = git merge-base main HEAD
 git diff --stat $base
 git diff --check $base
+git diff $base -- src/components/TodayHub.tsx src/core/analytics.ts tests/tomorrowPlan.test.tsx
 git diff $base -- src/core/sspMmc.ts src/core/analytics.ts src/components/StudySessionModal.tsx src/App.tsx
 git diff $base -- src/core/useAppUpdater.ts src/core/useDatabasePersistence.ts src/core/useThemeTransition.ts
 git ls-files --others --exclude-standard
 ```
 
-按 `q` 退出 Git 的分页视图。`git diff main...HEAD` 只比较提交，当前改动尚未提交时可能没有输出。上面的 `git diff` 也不会列出未跟踪文件，因此要单独看最后一条的结果。1.1.6 新增了 [Markdown 测试](../tests/markdown.test.ts)、[跨日与队列恢复测试](../tests/reviewRecovery.test.tsx)和[调度等价性测试](../tests/studyPerformance.test.ts)，提交前请检查它们是否包含在变更中。
+按 `q` 退出 Git 的分页视图。`git diff main...HEAD` 只比较提交，当前改动尚未提交时可能没有输出。上面的 `git diff` 也不会列出未跟踪文件，因此要单独看最后一条的结果。提交前请确认 [明日预计测试](../tests/tomorrowPlan.test.tsx) 已包含在变更中。
 
 ## 2. 沿一次操作读代码
 
@@ -30,6 +31,8 @@ git ls-files --others --exclude-standard
 | --- | --- | --- |
 | 点评分按钮 | [StudySessionModal](../src/components/StudySessionModal.tsx) 的 `handleRate` → [App](../src/App.tsx) 的 `handleRateCard` → [SSP-MMC](../src/core/sspMmc.ts) 或 [FSRS](../src/core/fsrs.ts) | 评分值与键盘数字是否混淆？谁改了到期时间 `due`？谁追加了评分日志？ |
 | 退出再进入 | [App](../src/App.tsx) 的 `handleStartSession` → [analytics](../src/core/analytics.ts) 的 `buildStudySession` → [sspMmc](../src/core/sspMmc.ts) 的 `getTodayReviewProgress` | 用同一批日志恢复后，次数、位置和可复习时间是否与退出前一致？队列空了还会执行什么？ |
+| 明日预计 | [今日学习](../src/components/TodayHub.tsx) → [统计](../src/core/analytics.ts) 的 `computeAllDeckStatsMap` → [学习日边界](../src/core/fsrs.ts) | 今天剩余额度扣了几张？子牌组是否重复计入？明日复习和新学是否分别受限？ |
+| 牌组学习范围 | [学习范围引擎](../src/core/studyScope.ts) → [范围弹窗](../src/components/StudyScopeDialog.tsx) → [队列与统计](../src/core/analytics.ts) | 未选中的牌组和子章节是否从待复习/明日预计/累计进度/14 天预测/全库顺延及 5 种全局学习模式中全部排除？知识牌组是否仍支持临时单学抽查？ |
 | 累计复习进度 | [今日学习](../src/components/TodayHub.tsx) → [统计](../src/core/deckReviewProgress.ts) → [进度条](../src/components/StudyDeckProgress.tsx) | 父牌组是否汇总所有子牌组？暂停、标熟和未到期卡是否仍在分母里？回炉是否重复累计？ |
 | 独立加练 | [选卡](../src/core/analytics.ts) 的 `practiceIds` → [本轮回炉](../src/components/StudySessionModal.tsx) → [评分](../src/App.tsx) 的 `isPractice` | 混合队列中计划内卡是否先完成？计划外卡的 `fsrs` 对象、今日额度和正式回炉是否保持原值？ |
 | 撤回评分 | [StudySessionModal](../src/components/StudySessionModal.tsx) 的 `handleUndo` → [App](../src/App.tsx) 的 `handleUndoRating` | 是否只撤回目标日志、调度字段和插入的那次回炉？后来写的笔记、星标和标熟状态还在吗？ |
@@ -69,6 +72,13 @@ pnpm run dev
 $$\mathrm{CPU}\text{ 执行时间} = {{c1::\frac{\mathrm{IC}\times\mathrm{CPI}}{f}::核心公式}}$$
 ```
 
+**明日预计。** 用测试数据核对「今日学习」四项数字下方的日期和两项张数。可以运行 `pnpm exec vitest run tests/tomorrowPlan.test.tsx` 检查换日、撤回和回炉。
+
+1. 只放一个顶层牌组，复习上限 10 张，已复习 4 张，仍有 9 张到期，另有 5 张明日到期。今天可再复习 6 张，余下 3 张加上明日到期的 5 张，预计复习 8 张。
+2. 新学上限 5 张，已新学 2 张，还有 7 张未学。今天再学 3 张，预计明日新学 4 张。
+3. 再加 5 张明日到期卡和一个空牌组。预计复习最多 10 张，空牌组的空余额度不转给其他牌组。只加练一轮再退出，两项预计都应保持不变。
+4. 当天任务完成后检查两项预计仍可见。调整换日时间，核对日期随学习日切换。复习数只包含已知到期安排和超额积压，实际评分改变到期安排时应同步更新。
+
 **累计复习进度。** 准备 100 张卡，其中 30 张已有评分。打开「今日学习」，看圆环下面的全库进度，展开「我的牌组队列」中的「子牌组进度」。复习 5 张旧卡，退出后仍应显示已复习 30 张、剩余 70 张（70%）。首次复习另外 5 张再返回，应剩 65 张（65%）。试一次撤回首次评分并退出，预期剩 66 张。答题和完成页都不应出现累计进度栏。
 
 **五个入口。** 让今日额度用完，保留至少一张未到期长文和一张星标卡。逐个选择模式并点开始。
@@ -93,7 +103,7 @@ $$\mathrm{CPU}\text{ 执行时间} = {{c1::\frac{\mathrm{IC}\times\mathrm{CPI}}{
 pnpm exec vitest run tests/core.test.ts -t "resumes"
 pnpm exec vitest run tests/markdown.test.ts tests/formulaHighlights.test.ts tests/studyPerformance.test.ts
 pnpm exec vitest run tests/reviewRecovery.test.tsx tests/studyDeckProgress.test.tsx
-pnpm exec vitest run tests/studyModes.test.ts tests/deckReviewProgress.test.ts
+pnpm exec vitest run tests/studyModes.test.ts tests/deckReviewProgress.test.ts tests/studyScope.test.tsx
 pnpm exec vitest run tests/appUpdater.test.tsx tests/updateRelaunch.test.tsx tests/themeTransition.test.tsx
 pnpm exec vitest run tests/ui.test.tsx -t "resumes pending consolidation|keeps later notes|skips mastered cards|retains fractional seconds"
 ```

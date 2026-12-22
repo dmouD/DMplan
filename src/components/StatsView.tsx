@@ -8,6 +8,7 @@ import {
   StreakSummary,
 } from '../core/analytics';
 import { useStudyClock } from '../core/studyClock';
+import { getIncludedDeckIds } from '../core/studyScope';
 import {
   buildDhpCurves,
   computeEmpiricalForgettingPoints,
@@ -76,10 +77,19 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
       ),
     [db.reviewLogs, db.focusSessions, liveNow, db.settings.dayRolloverHour]
   );
+  const includedDeckIds = useMemo(() => getIncludedDeckIds(db.decks), [db.decks]);
+  const hasExcludedDecks = includedDeckIds.size < db.decks.length;
   const forecast = useMemo(
     () =>
-      computeReviewForecast(db.cards, 14, liveNow, db.settings.dayRolloverHour, db.reviewLogs),
-    [db.cards, liveNow, db.settings.dayRolloverHour, db.reviewLogs]
+      computeReviewForecast(
+        db.cards,
+        14,
+        liveNow,
+        db.settings.dayRolloverHour,
+        db.reviewLogs,
+        hasExcludedDecks ? includedDeckIds : undefined
+      ),
+    [db.cards, liveNow, db.settings.dayRolloverHour, db.reviewLogs, hasExcludedDecks, includedDeckIds]
   );
   const persistence = useMemo(
     () => computePersistenceBreakdown(db.cards),
@@ -451,7 +461,9 @@ export const StatsView: React.FC<StatsViewProps> = ({ db, streak }) => {
               未来 14 天待复习负荷预测（智能削峰防雪崩）
             </CardTitle>
             <CardDescription className="text-[12.5px] leading-relaxed">
-              长间隔卡片在最佳临界窗内自动均衡打散，亦可在「计划与专注」开启假期顺延
+              {hasExcludedDecks
+                ? '已按当前学习范围过滤（仅统计已选复习牌组）；长间隔卡片在最佳临界窗内自动均衡打散'
+                : '长间隔卡片在最佳临界窗内自动均衡打散，亦可在「计划与专注」开启假期顺延'}
             </CardDescription>
           </CardHeader>
 
