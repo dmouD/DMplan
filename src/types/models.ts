@@ -1,3 +1,5 @@
+import type { CloudConnectRequest, CloudStatus, CloudSyncRequest, CloudVersion } from '../mygo';
+
 export type CardType = 'basic' | 'cloze' | 'choice' | 'occlusion' | 'passage';
 
 export type MemoryState = 'new' | 'learning' | 'review' | 'relearning';
@@ -422,7 +424,16 @@ export interface LoadMediaChunkResult {
   chunkBase64?: string;
 }
 
-export interface DMplanDesktopAPI {
+export interface CloudAPI {
+  cloudStatus: () => Promise<CloudStatus>;
+  cloudConnect: (request: CloudConnectRequest) => Promise<CloudStatus>;
+  cloudDisconnect: () => Promise<CloudStatus>;
+  cloudSync: (request: CloudSyncRequest, signal?: AbortSignal) => Promise<CloudStatus>;
+  cloudApply: (ticket: string) => Promise<CloudStatus>;
+  cloudHistory: () => Promise<CloudVersion[]>;
+}
+
+export interface DMplanDesktopAPI extends Partial<CloudAPI> {
   getPlatformInfo: () => Promise<PlatformInfo>;
   loadDatabase: () => Promise<string | null>;
   saveDatabase: (jsonString: string) => Promise<{ ok: boolean; path: string }>;

@@ -28,6 +28,41 @@ export interface BeginMediaUploadResult {
   mimeType: string;
 }
 
+export interface CloudConnectRequest {
+  provider: string;
+  url: string;
+  code: string;
+  name: string;
+}
+
+export interface CloudStatus {
+  enabled: boolean;
+  provider: string;
+  url: string;
+  device: string;
+  phase: string;
+  lastSync: string;
+  revision: number;
+  remote: CloudVersion;
+  ticket: string;
+  database: string;
+  message: string;
+}
+
+export interface CloudSyncRequest {
+  action: string;
+  revision: number;
+}
+
+export interface CloudVersion {
+  revision: number;
+  digest: string;
+  device: string;
+  createdAt: string;
+  cards: number;
+  decks: number;
+}
+
 /** DownloadUpdateOptions controls interactive vs silent background downloads. */
 export interface DownloadUpdateOptions {
   silent: boolean;
@@ -206,6 +241,13 @@ export const DMplanAPI = {
    * back to the GitHub Releases API when native self-update is unavailable.
    */
   checkForUpdates: bind<[], UpdateCheckResult>("DMplanAPI.CheckForUpdates", () => []),
+  cloudApply: bind<[string], CloudStatus>("DMplanAPI.CloudApply", (ticket: string) => [ticket]),
+  cloudConnect: bind<[CloudConnectRequest], CloudStatus>("DMplanAPI.CloudConnect", (req: CloudConnectRequest) => [req]),
+  cloudDisconnect: bind<[], CloudStatus>("DMplanAPI.CloudDisconnect", () => []),
+  cloudHistory: bind<[], CloudVersion[]>("DMplanAPI.CloudHistory", () => []),
+  /** CloudStatus reads local configuration only. It never probes a server. */
+  cloudStatus: bind<[], CloudStatus>("DMplanAPI.CloudStatus", () => []),
+  cloudSync: bind<[CloudSyncRequest], CloudStatus>("DMplanAPI.CloudSync", (req: CloudSyncRequest) => [req]),
   /** CommitMediaUpload finalizes an active upload session and returns its content-addressed `dmplan-media://` URI. */
   commitMediaUpload: bind<[string], SaveMediaResult>("DMplanAPI.CommitMediaUpload", (uploadID: string) => [uploadID]),
   /** ConfigureUpdater updates mirror fallback and custom accelerator settings for in-app updates. */

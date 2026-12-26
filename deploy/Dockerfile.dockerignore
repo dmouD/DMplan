@@ -1,0 +1,7 @@
+**
+!go.mod
+!go.sum
+!cmd/dmplan-sync/*.go
+!internal/syncproto/*.go
+!internal/syncserver/*.go
+**/*_test.go

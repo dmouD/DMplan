@@ -615,16 +615,23 @@ func (s *Store) ImportMediaBase64(bundle map[string]string) (int, error) {
 // Load reads dmplan-store.json, falling back to dmplan-store.json.bak if missing or invalid JSON.
 // Returns (nil, nil) when neither exists or contains valid JSON. Does not create directories or files.
 func (s *Store) Load() (*string, error) {
+	raw, _, err := s.LoadWithSource()
+	return raw, err
+}
+
+// LoadWithSource also reports whether the primary was valid. A recovered
+// .bak or a fresh workspace must not automatically overwrite a paired cloud.
+func (s *Store) LoadWithSource() (*string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if raw, ok := readValidJSON(s.FilePath()); ok {
-		return &raw, nil
+		return &raw, true, nil
 	}
 	if raw, ok := readValidJSON(s.BackupFilePath()); ok {
-		return &raw, nil
+		return &raw, false, nil
 	}
-	return nil, nil
+	return nil, false, nil
 }
 
 // Save validates jsonString as a JSON object, writes atomically via .tmp, preserves a valid

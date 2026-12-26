@@ -61,6 +61,8 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Progress } from '@/components/ui/progress';
 import { Switch } from '@/components/ui/switch';
 import { cn } from '@/lib/utils';
+import type { CloudSyncController } from '../core/useCloudSync';
+import { CloudSyncCard } from './CloudSyncCard';
 
 const MIRROR_PREFIX_PRESETS = [
   { label: 'gh-proxy.com', value: 'https://gh-proxy.com/' },
@@ -70,6 +72,7 @@ const MIRROR_PREFIX_PRESETS = [
 
 interface SettingsDataViewProps {
   db: DMplanDatabase;
+  cloud?: CloudSyncController;
   theme?: 'light' | 'dark';
   platformInfo: PlatformInfo | null;
   liveUpdateState?: UpdateState | null;
@@ -89,6 +92,7 @@ interface SettingsDataViewProps {
 
 export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
   db,
+  cloud,
   theme,
   platformInfo,
   liveUpdateState,
@@ -253,6 +257,7 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
 
   return (
     <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6">
+      {cloud && <CloudSyncCard cloud={cloud} db={db} />}
       {/* Appearance & Study Experience */}
       <Card>
         <CardHeader>
@@ -457,9 +462,9 @@ export const SettingsDataView: React.FC<SettingsDataViewProps> = ({
             跨平台离线存储与备份迁移（Windows ⇄ Ubuntu）
           </CardTitle>
           <CardDescription className="leading-relaxed">
-            DMplan 采用本地优先（Offline-First）原子化 JSON 数据文件存储，在 Windows 与 Ubuntu Linux 间可通过导出全量{' '}
+            在 Windows 与 Ubuntu Linux 间可以通过{' '}
             <code className="rounded bg-muted px-1 py-0.5 font-mono text-xs text-brand-ink">.dmplan.json</code>{' '}
-            无损迁移所有牌组、FSRS 记忆参数、长文精读进度与打卡统计。
+            迁移学习数据。桌面版导出会跳过单个超过 50 MiB 的附件，请另行备份 media 文件夹或使用云同步。
           </CardDescription>
         </CardHeader>
 

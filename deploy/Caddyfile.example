@@ -1,0 +1,4 @@
+# Replace this domain and add the site block to the host's Caddyfile.
+sync.example.com {
+    reverse_proxy 127.0.0.1:8787
+}

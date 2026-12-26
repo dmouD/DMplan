@@ -1,0 +1,23 @@
+[Unit]
+Description=DMplan private sync service
+After=network.target
+
+[Service]
+Type=simple
+User=dmplan-sync
+Group=dmplan-sync
+StateDirectory=dmplan-sync
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/local/bin/dmplan-sync serve -data /var/lib/dmplan-sync -listen 127.0.0.1:8787
+Restart=on-failure
+RestartSec=5s
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

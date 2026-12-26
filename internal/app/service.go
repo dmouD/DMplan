@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"dmplan/internal/store"
+	"dmplan/internal/syncclient"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/netproxy"
@@ -211,6 +212,7 @@ type Config struct {
 
 // DMplanAPI exposes typed IPC methods bound via mygo.Bind.
 type DMplanAPI struct {
+	cloud         *syncclient.Client
 	store         *store.Store
 	dialog        DialogProvider
 	openFolder    func(path string) error
@@ -272,6 +274,7 @@ func NewDMplanAPI(cfg Config) (*DMplanAPI, error) {
 		cfg.emitUpdate,
 	)
 	return &DMplanAPI{
+		cloud:         syncclient.New(cfg.Store),
 		store:         cfg.Store,
 		dialog:        dialog,
 		openFolder:    openFolder,
@@ -299,7 +302,11 @@ func (a *DMplanAPI) GetPlatformInfo() PlatformInfo {
 
 // LoadDatabase reads the persisted JSON database string, or returns nil if empty/corrupt.
 func (a *DMplanAPI) LoadDatabase() (*string, error) {
-	return a.store.Load()
+	raw, primary, err := a.store.LoadWithSource()
+	if err == nil && !primary {
+		err = a.cloud.PauseAfterRecovery()
+	}
+	return raw, err
 }
 
 // SaveDatabase validates and atomically persists the JSON database string.

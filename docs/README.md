@@ -4,6 +4,9 @@
 
 ## 文档列表
 
+- **自建云同步** · [管理员部署指南](./sync/deployment.md) · [桌面端配对与恢复](./sync/client.md) · [同步 API](./sync/api.md) · [OpenAPI](./sync/openapi.yaml)
+  默认仅保存在本机。按需在 Windows 本机试用，或将独立服务部署到自己的 Linux 服务器。
+
 - **[人工代码审查指南](./code-review.md)** 和 **[1.1.6 审查记录](./reviews/1.1.6.md)**
   包含查看未提交改动的方法、评分到队列恢复的代码路径、可复制的制卡样例和八项问题的修复验证。
 
