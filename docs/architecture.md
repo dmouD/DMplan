@@ -103,7 +103,7 @@ studyplan_app/
 ├── .gitattributes                      # 换行符规范：*.sh/*.desktop/*.ts/*.tsx/*.json/*.mjs=LF，*.ps1=CRLF
 ├── .gitignore                          # 忽略 node_modules/、dist/、dist-release/、build/{windows-amd64,linux-amd64,smoke-artifacts}、*.apk、mygo-update.key 等
 ├── .npmrc                              # npm/pnpm 国内镜像源（registry.npmmirror.com）
-├── AGENT.md                            # 协作分支策略、Conventional Commits 规范与工具链说明
+├── AGENTS.md                           # 协作分支策略、Conventional Commits 规范与工具链说明
 ├── CHANGELOG.md                        # 版本变更记录（当前为 1.1.7）
 ├── README.md                           # 项目主说明文档
 ├── components.json                     # shadcn/ui 配置（style: new-york, rsc: false, tsx: true, iconLibrary: lucide）
@@ -260,7 +260,7 @@ studyplan_app/
 | [`index.html`](../index.html) | 设置 `lang="zh-CN"`、严格离线 CSP `<meta>`、引用 `./dmplan-icon.svg` 与 `/src/main.tsx` |
 | [`.agents/skills.json`](../.agents/skills.json) | 将本地 AI 技能扫描目录注册为 `docs/skills` |
 | [`CHANGELOG.md`](../CHANGELOG.md) | 维护发版说明（当前记录 `1.1.7` 特性清单） |
-| [`AGENT.md`](../AGENT.md) | 维护分支保护、`rebase` 同步要求与 Conventional Commits 格式约定 |
+| [`AGENTS.md`](../AGENTS.md) | 维护分支保护、`rebase` 同步要求与 Conventional Commits 格式约定 |
 
 ---
 
