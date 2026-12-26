@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
+  CloudAlert,
+  LoaderCircle,
   Pause,
   Play,
   Plus,
@@ -64,6 +66,7 @@ import {
 } from './core/storage';
 import { createEmptyDatabase, createSeedDatabase } from './core/seedData';
 import { useDatabasePersistence } from './core/useDatabasePersistence';
+import { useCloudSync } from './core/useCloudSync';
 import { usePomodoro } from './core/usePomodoro';
 import { useThemeTransition } from './core/useThemeTransition';
 import { NavTab, Sidebar } from './components/Sidebar';
@@ -111,6 +114,7 @@ const TAB_TITLES: Record<NavTab, string> = {
 
 export const App: React.FC = () => {
   const [db, setDb] = useState<DMplanDatabase | null>(null);
+  const [loadWarning, setLoadWarning] = useState('');
   const liveNow = useStudyClock(db?.settings.dayRolloverHour);
   const [platformInfo, setPlatformInfo] = useState<PlatformInfo | null>(null);
   const [activeTab, setActiveTab] = useState<NavTab>('today');
@@ -222,6 +226,25 @@ export const App: React.FC = () => {
   const { theme, setTheme, applyThemeSmoothly, toggleTheme } =
     useThemeTransition({ db, setDb, dbRef, hasPendingSaveRef });
 
+  const switchWorkspace = (next: DMplanDatabase) => {
+    setDb(next);
+    setTheme(next.settings.theme);
+    setSelectedDeckId(null);
+    setReaderDocId(null);
+    setEditingCard(null);
+    setEditorDefaultDeckId(null);
+  };
+  const cloud = useCloudSync({
+    db, dbRef, hasPendingSaveRef, flushPendingSave, loadWarning, notify: showToast,
+    canApply: (activeTab === 'today' || activeTab === 'settings') &&
+      !activeSession && !pomodoro.isActiveSession,
+    onApply(next) {
+      // cloudApply already persisted this version on the desktop.
+      skipAutoSaveDbRef.current = next;
+      switchWorkspace(next);
+    },
+  });
+
   // Reset scroll position on every view switch so the entrance animation starts at top
   useEffect(() => {
     const el = scrollBodyRef.current;
@@ -235,6 +258,7 @@ export const App: React.FC = () => {
       ([{ db: loadedDb, warning }, pInfo]) => {
         if (!mounted) return;
         skipAutoSaveDbRef.current = loadedDb;
+        setLoadWarning(warning ?? '');
         setTheme(loadedDb.settings.theme);
         setDb(loadedDb);
         setPlatformInfo(pInfo);
@@ -264,7 +288,7 @@ export const App: React.FC = () => {
   // Global desktop shortcuts (Ctrl+N new card, Ctrl+I import Markdown)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (activeSession || pomodoroLocked) return;
+      if (activeSession || pomodoroLocked || cloud.applying) return;
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         setEditingCard(null);
@@ -277,7 +301,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeSession, handleOpenImporter, pomodoroLocked]);
+  }, [activeSession, handleOpenImporter, pomodoroLocked, cloud.applying]);
 
   const streak = useMemo(
     () =>
@@ -641,6 +665,7 @@ export const App: React.FC = () => {
   // Global Ctrl+B / Cmd+B shortcut to toggle sidebar expand/collapse (outside text inputs/editors)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (cloud.applying) return;
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'b') {
         const el = document.activeElement as HTMLElement | null;
         const tag = el?.tagName;
@@ -658,7 +683,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleToggleSidebarCollapse]);
+  }, [handleToggleSidebarCollapse, cloud.applying]);
 
   if (!db) {
     return (
@@ -672,7 +697,7 @@ export const App: React.FC = () => {
   }
 
   const workspace = (
-    <div className="flex h-screen overflow-hidden bg-background">
+    <div className="flex h-screen overflow-hidden bg-background" inert={cloud.applying}>
       <Sidebar
         db={db}
         theme={theme}
@@ -704,6 +729,13 @@ export const App: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
+            {!pomodoroLocked && cloud.enabled && activeTab !== 'settings' &&
+              (cloud.error || ['blocked', 'conflict', 'download', 'upload', 'ready'].includes(cloud.status?.phase ?? '')) && (
+                <Button type="button" variant="outline" size="icon" onClick={() => handleSelectTab('settings')}
+                  title="查看云同步状态" aria-label="查看云同步状态">
+                  <CloudAlert className="text-hard" />
+                </Button>
+              )}
             {!pomodoroLocked && <AppUpdateIndicator />}
             {pomodoro.isActiveSession && activeTab !== 'planner' && !pomodoroLocked && (
               <div
@@ -1242,6 +1274,7 @@ export const App: React.FC = () => {
           {activeTab === 'settings' && (
             <SettingsWithUpdater
               db={db}
+              cloud={cloud}
               theme={theme}
               platformInfo={platformInfo}
               onOpenTutorial={() => setActiveTab('tutorial')}
@@ -1283,47 +1316,30 @@ export const App: React.FC = () => {
                     showToast('备份文件结构无效，请检查文件格式');
                     return;
                   }
-                  if (
-                    rawObj &&
-                    typeof rawObj === 'object' &&
-                    rawObj.mediaAssets &&
-                    typeof rawObj.mediaAssets === 'object' &&
-                    !Array.isArray(rawObj.mediaAssets)
-                  ) {
-                    void importMediaBundle(
-                      rawObj.mediaAssets as Record<string, string>
-                    );
-                  }
-                  setDb(parsed);
-                  setTheme(parsed.settings.theme);
-                  setSelectedDeckId(null);
-                  setReaderDocId(null);
-                  setEditingCard(null);
-                  setEditorDefaultDeckId(null);
-                  showToast('已成功从全量备份恢复所有学习数据！');
+                  void cloud.replaceLocal(async () => {
+                    const assets = rawObj.mediaAssets;
+                    if (assets && typeof assets === 'object' && !Array.isArray(assets)) {
+                      const imported = await importMediaBundle(assets as Record<string, string>);
+                      if (imported !== Object.keys(assets).length) throw new Error('部分附件无法导入，已保留当前学习库。');
+                    }
+                    switchWorkspace(parsed);
+                    showToast('已成功从全量备份恢复所有学习数据！');
+                  }).catch(() => showToast('附件导入失败，已保留当前学习库。'));
                 } catch {
                   showToast('JSON 解析失败，请选择有效的 .dmplan.json 备份');
                 }
               }}
               onResetToSeed={() => {
-                const seeded = createSeedDatabase(new Date());
-                setDb(seeded);
-                setTheme(seeded.settings.theme);
-                setSelectedDeckId(null);
-                setReaderDocId(null);
-                setEditingCard(null);
-                setEditorDefaultDeckId(null);
-                showToast('已加载内置演示示例知识库');
+                void cloud.replaceLocal(() => {
+                  switchWorkspace(createSeedDatabase(new Date()));
+                  showToast('已加载内置演示示例知识库');
+                });
               }}
               onClearAllData={() => {
-                const empty = createEmptyDatabase();
-                setDb(empty);
-                setTheme(empty.settings.theme);
-                setSelectedDeckId(null);
-                setReaderDocId(null);
-                setEditingCard(null);
-                setEditorDefaultDeckId(null);
-                showToast('已清空为纯净空白工作区');
+                void cloud.replaceLocal(() => {
+                  switchWorkspace(createEmptyDatabase());
+                  showToast('已清空为纯净空白工作区');
+                });
               }}
             />
           )}
@@ -1653,6 +1669,13 @@ export const App: React.FC = () => {
         }}
       >
         {workspace}
+        {cloud.applying && (
+          <div className="fixed inset-0 z-[150] grid place-items-center bg-background/75" role="status">
+            <p className="flex items-center gap-2 rounded-xl border bg-card px-5 py-3 text-sm shadow-lg">
+              <LoaderCircle className="size-4 animate-spin text-primary" />正在切换本机学习库…
+            </p>
+          </div>
+        )}
       </AppUpdaterProvider>
     </TooltipProvider>
   );

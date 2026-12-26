@@ -298,17 +298,21 @@ studyplan_app/
 
 ### 3.3 类型化 IPC 服务（[`internal/app/service.go`](../internal/app/service.go)）
 
-`DMplanAPI` 是后端唯一绑定至前端的 Go 服务结构体（通过 `mygo.Bind(api)` 暴露），共包含 **17 个导出 RPC 方法**，按职责分为 6 组：
+`DMplanAPI` 通过 `mygo.Bind(api)` 暴露桌面接口。完整签名见自动生成的 [mygo.ts](../src/mygo.ts)。
+
+**可选自建同步**由 [useCloudSync](../src/core/useCloudSync.ts) 调度，使用 [cloud.go](../internal/app/cloud.go) 连接 [Go 客户端](../internal/syncclient/)。前端在未配对时只读取本机状态，普通保存仍走原来的磁盘写入路径。网络传输期间可以继续保存，下载完成后在空闲页面确认内存状态和磁盘内容都未变化才替换学习库。客户端从系统凭据库读取令牌，`sync-profile.json` 只记录设备、地址、共同版本和暂停状态。独立的 [dmplan-sync](../cmd/dmplan-sync/) 服务运行在服务器上，每个数据目录对应一个空间，由单进程管理压缩快照和独立附件。详见[同步接口](./sync/api.md)与[部署文档](./sync/deployment.md)。
 
 | 分组 | RPC 方法 | 职责与实现要点 |
 | :--- | :--- | :--- |
 | **宿主元信息** | `GetPlatformInfo()` | 返回 `PlatformInfo`（`platform`: `win32`/`linux`/`darwin`、`arch`: `x64`/`ia32`/`arm64`、`userDataPath`、`storeFilePath`、`appVersion`、`isElectron: false`） |
-| **数据库与目录** | `LoadDatabase()` | 调用 `store.Load()` 返回 JSON 字符串指针或 `nil` |
+| **数据库与目录** | `LoadDatabase()` | 调用 `store.LoadWithSource()`，主库缺失或损坏时为已配对设备暂停自动覆盖 |
 | | `SaveDatabase(jsonString)` | 调用 `store.Save(jsonString)` 返回 `SaveResult{ok, path}` |
 | | `OpenDataFolder()` | 确保 `BaseDir()` 存在后通过 `mygo.Shell.OpenPath` 在系统文件管理器中打开 |
 | **本地媒体仓库** | `SaveMedia(ctx, req)` | 将 Base64 图片/SVG 原子去重写入 `media/<sha256-128bit>.<ext>` 并返回 `mediaId` |
 | | `LoadMedia(ctx, mediaID)` | 校验 `mediaId` 白名单后读取本地媒体字节与 MIME |
-| | `ExportAllMedia(ctx)` | 导出全部 `media/` 资产映射以随 `.dmplan.json` 全量备份迁移 |
+| | `ExportAllMedia()` | 本地单文件备份仅嵌入可读取且单件不超过 50 MiB 的媒体。云同步单独传输引用的附件 |
+| **云同步** | `CloudStatus`、`CloudConnect`、`CloudDisconnect` | 本机状态、一次性配对和停用 |
+| | `CloudSync`、`CloudHistory`、`CloudApply` | 比较与传输、查询历史、使用一次性凭证提交待恢复的本机版本 |
 | | `ImportMediaBatch(ctx, assets)` | 从全量备份批量恢复本地媒体资产 |
 | **原生文件对话框** | `ExportFile(ctx, opts)` | 弹出系统保存对话框（支持 `.json`/`.md`/`.csv`/`.tsv` 过滤），写入 UTF-8 文本 |
 | | `ImportFile(ctx, opts)` | 弹出系统多选打开对话框（默认过滤 `.md`, `.markdown`, `.json`, `.csv`, `.tsv`, `.txt`），批量读取内容并自动扫描 `.md` 相对路径本地图片入库改写为 `dmplan-media://<mediaId>` |

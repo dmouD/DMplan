@@ -38,6 +38,8 @@ __pycache__/
 *.py[cod]
 
 # Environment & Secrets
+/dmplan-sync
+/dmplan-sync-data/
 .env
 .env.local
 .env.*.local

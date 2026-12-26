@@ -1,0 +1,301 @@
+openapi: 3.0.3
+info:
+  title: DMplan 自建云同步
+  version: 1.0.0
+  description: 一套实例管理一个私人学习库。服务地址为根域名。摘要、上传顺序和恢复策略见同目录 api.md。
+servers:
+  - url: https://sync.example.com
+    description: 替换为自己的 HTTPS 域名
+  - url: http://127.0.0.1:8787
+    description: 仅供本机测试
+security:
+  - deviceToken: []
+paths:
+  /v1/health:
+    get:
+      operationId: health
+      summary: 检查协议版本
+      security: []
+      responses:
+        '200':
+          description: 当前协议
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [protocol]
+                properties:
+                  protocol: {type: integer, enum: [1]}
+  /v1/pair:
+    post:
+      operationId: pairDevice
+      summary: 用一次性配对码授权一台设备
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [code, name]
+              properties:
+                code: {type: string, minLength: 1, description: 由服务器本地 CLI 签发，10 分钟内有效}
+                name: {type: string, minLength: 1, maxLength: 128, description: 最多 128 个 UTF-8 字节}
+      responses:
+        '200':
+          description: 授权成功，客户端应保管令牌
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, deviceId, spaceId]
+                properties:
+                  token: {type: string, minLength: 1}
+                  deviceId: {type: string}
+                  spaceId: {type: string}
+        '401': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/head:
+    get:
+      operationId: getHead
+      summary: 读取当前快照信息，空库版本为 0
+      responses:
+        '200': {$ref: '#/components/responses/Head'}
+        default: {$ref: '#/components/responses/Error'}
+    put:
+      operationId: commitSnapshot
+      summary: 创建或有条件地更新快照
+      description: 二选一提供版本条件。内容等于当前快照时不增加版本。请求体最多 72 MiB。
+      parameters:
+        - name: If-None-Match
+          in: header
+          description: 仅用于首次创建
+          schema: {type: string, enum: ['*']}
+        - name: If-Match
+          in: header
+          description: 更新时提供当前 ETag
+          schema: {type: string, example: '"rev-12"'}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Snapshot'}
+      responses:
+        '200': {$ref: '#/components/responses/Head'}
+        '409': {$ref: '#/components/responses/Error'}
+        '412': {$ref: '#/components/responses/Error'}
+        '428': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/versions:
+    get:
+      operationId: listVersions
+      summary: 从新到旧读取全部保留版本
+      responses:
+        '200':
+          description: 最近 50 版和近 30 个 UTC 自然日每天最后一版
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: '#/components/schemas/Head'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/versions/{revision}:
+    get:
+      operationId: getVersion
+      summary: 下载指定的学习库和附件清单
+      parameters:
+        - name: revision
+          in: path
+          required: true
+          schema: {type: integer, format: int64, minimum: 1}
+      responses:
+        '200':
+          description: 验证快照摘要及文件完整性后再应用
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Snapshot'}
+        '404': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/media/missing:
+    post:
+      operationId: missingMedia
+      summary: 核对需要上传的附件
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Manifest'}
+      responses:
+        '200':
+          description: 请求中缺失或大小不符的附件子集
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Manifest'}
+        default: {$ref: '#/components/responses/Error'}
+  /v1/media/{sha256}:
+    parameters:
+      - name: sha256
+        in: path
+        required: true
+        schema: {$ref: '#/components/schemas/Digest'}
+    head:
+      operationId: getUploadOffset
+      summary: 检查文件上传进度
+      responses:
+        '200':
+          description: 未开始上传时偏移为 0
+          headers:
+            Upload-Offset: {$ref: '#/components/headers/Offset'}
+        default:
+          description: 请求或设备授权错误，HEAD 无响应体
+    put:
+      operationId: uploadChunk
+      summary: 顺序上传一个非空分块，最多 4 MiB
+      parameters:
+        - name: size
+          in: query
+          required: true
+          schema: {$ref: '#/components/schemas/FileSize'}
+        - name: offset
+          in: query
+          required: true
+          schema: {type: integer, format: int64, minimum: 0, maximum: 524287999}
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '204':
+          description: 已持久化并返回当前偏移量
+          headers:
+            Upload-Offset: {$ref: '#/components/headers/Offset'}
+        '409': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error'}
+        default: {$ref: '#/components/responses/Error'}
+    get:
+      operationId: downloadMedia
+      summary: 下载已完成且校验通过的附件
+      parameters:
+        - name: Range
+          in: header
+          schema: {type: string, example: 'bytes=4096-'}
+      responses:
+        '200':
+          description: 完整文件
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '206':
+          description: 单段续传
+          headers:
+            Content-Range:
+              description: 返回的范围和文件总字节数
+              schema: {type: string, example: 'bytes 4096-8191/8192'}
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+        '416':
+          description: 请求的范围无效
+        default: {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    deviceToken:
+      type: http
+      scheme: bearer
+      description: 配对成功后签发的单设备令牌
+  headers:
+    Offset:
+      description: 已持久化的字节数
+      schema: {type: integer, format: int64, minimum: 0, maximum: 524288000}
+  responses:
+    Error:
+      description: 依据状态码处理失败，代理返回的错误格式可能不同
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
+    Head:
+      description: 当前版本的元数据
+      headers:
+        ETag:
+          description: 版本条件
+          schema: {type: string, example: '"rev-12"'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Head'}
+  schemas:
+    Digest:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+    FileSize:
+      type: integer
+      format: int64
+      minimum: 1
+      maximum: 524288000
+    Asset:
+      type: object
+      required: [id, sha256, size]
+      additionalProperties: false
+      properties:
+        id:
+          type: string
+          description: 文件名主干必须为对应摘要的前缀
+          pattern: '^[0-9a-f]{16,64}\.(svg|png|jpg|gif|webp|bmp|avif|pdf)$'
+        sha256: {$ref: '#/components/schemas/Digest'}
+        size: {$ref: '#/components/schemas/FileSize'}
+    Manifest:
+      type: array
+      description: 按 ID 升序且去重
+      items: {$ref: '#/components/schemas/Asset'}
+    Head:
+      type: object
+      required: [revision, digest, device, createdAt, cards, decks]
+      properties:
+        revision: {type: integer, format: int64, minimum: 0}
+        digest: {type: string, pattern: '^([0-9a-f]{64})?$'}
+        device: {type: string}
+        createdAt: {type: string, description: UTC RFC3339 时间，空库返回空字符串}
+        cards: {type: integer, minimum: 0}
+        decks: {type: integer, minimum: 0}
+    Records:
+      type: array
+      description: 表内 ID 必须唯一，完整业务记录见 src/types/models.ts
+      items:
+        type: object
+        required: [id]
+        properties:
+          id: {type: string, minLength: 1}
+    Snapshot:
+      type: object
+      required: [database, media]
+      additionalProperties: false
+      properties:
+        database:
+          type: object
+          description: 最多 64 MiB。卡片还需 fsrs 对象及 tags 数组，文档需 sections 数组。
+          required: [schemaVersion, decks, cards, documents, reviewLogs, tasks, focusSessions, settings]
+          additionalProperties: false
+          properties:
+            schemaVersion: {type: integer, enum: [1]}
+            decks: {$ref: '#/components/schemas/Records'}
+            cards: {$ref: '#/components/schemas/Records'}
+            documents: {$ref: '#/components/schemas/Records'}
+            readerFolders: {$ref: '#/components/schemas/Records'}
+            reviewLogs: {$ref: '#/components/schemas/Records'}
+            tasks: {$ref: '#/components/schemas/Records'}
+            focusSessions: {$ref: '#/components/schemas/Records'}
+            lastPostponeSnapshot: {type: object}
+            settings:
+              type: object
+              additionalProperties: false
+              properties:
+                schedulerAlgorithm: {type: string, enum: [ssp-mmc, fsrs]}
+                dayRolloverHour: {type: integer, minimum: 0, maximum: 12}
+                vacationPostponeDays: {type: integer}
+        media: {$ref: '#/components/schemas/Manifest'}

@@ -21,6 +21,18 @@
 
 ---
 
+## 可选的自建云同步
+
+桌面端默认仅在本机保存学习数据，无需登录。要在两台电脑上继续学习，可在自己的服务器上运行独立的 `dmplan-sync`，然后从「数据与设置 → 云同步 → 连接自建服务器」逐台配对。启用后仍可离线使用。第一次传输需确认方向，出现冲突时由用户选择整库版本。历史版本可恢复到本机。
+
+| 要做的事 | 从这里开始 |
+| --- | --- |
+| 在 Windows 本机试用，或在 Linux 上用 Docker Compose / systemd 部署 | [管理员部署、HTTPS、设备撤销和备份指南](./docs/sync/deployment.md) |
+| 连接第一台和第二台电脑，处理冲突和恢复旧版本 | [客户端接入与使用指南](./docs/sync/client.md) |
+| 开发兼容服务或客户端 | [同步协议说明](./docs/sync/api.md) · [OpenAPI 描述](./docs/sync/openapi.yaml) |
+
+一套服务对应一个私人学习库。所有配对设备都可读写全库，请仅与自己的设备配对。服务器管理员可读取上传的内容。当前没有官方托管、公开注册或自动合并两份离线修改的功能。浏览器预览仍只使用本机存储。
+
 ## 一、 文档导航与快速运行指南
 
 开发、审查和打包说明见 `docs/` 目录。
@@ -96,8 +108,13 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 ├── go.mod                        # Go 1.27.4 模块配置（github.com/egoist/mygo v0.10.0）
 ├── mygo.config.ts                # MyGo 0.10.0 构建与 Ed25519 自动更新公钥配置
 ├── cmd/
+│   ├── dmplan-sync/              # 可独立部署的私人同步服务器及设备管理 CLI
 │   └── resign-update/main.go     # 跨平台权限修复后的归档 Ed25519 重签名与验签 CLI 工具
+├── deploy/                       # 自建同步的 Docker Compose、systemd 和 Caddy 示例
 ├── internal/
+│   ├── syncclient/               # 设备授权、同步决策、附件续传及分阶段恢复
+│   ├── syncproto/                # v1 协议、学习库投影和媒体清单校验
+│   ├── syncserver/               # 服务端设备认证、版本和附件存储
 │   ├── store/store.go            # 纯 Go 本地原子化存储（dmplan-store.json / .bak / .tmp / backups/）
 │   └── app/
 │       ├── service.go            # mygo.Bind 强类型 IPC 服务（DMplanAPI 13 个方法与协议深链白名单）
