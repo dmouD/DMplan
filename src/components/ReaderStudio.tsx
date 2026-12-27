@@ -95,6 +95,7 @@ interface ReaderStudioProps {
   initialDocId?: string | null;
   onSelectDoc?: (docId: string) => void;
   onToggleSectionDone: (docId: string, sectionId: string) => void;
+  onPdfPageViewed?: (docId: string, lastVisiblePage: number) => void;
   onAddHighlightCard: (params: {
     docId: string;
     sectionId: string;
@@ -200,6 +201,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   initialDocId,
   onSelectDoc,
   onToggleSectionDone,
+  onPdfPageViewed,
   onAddHighlightCard,
   onUpdateHighlight,
   onDeleteHighlight,
@@ -351,29 +353,40 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
   // One-time background outline repair for pre-imported legacy PDFs (`pdfOutlineVersion !== 2`):
   // restores same-page `1.1 / 2.1 / 3.1` sub-sections & L2/L3 hierarchy from the local PDF's real `/Outlines` tree (<50ms via 256 KB range transport).
-  const repairedPdfDocIdsRef = useRef<Set<string>>(new Set());
+  const outlineRepairs = useRef(new Map<string, {
+    source: ReadingDocument;
+    pending: ReturnType<typeof repairLegacyPdfOutlineFromMedia>;
+  }>());
   useEffect(() => {
     const candidates = allDocuments.filter(
       (d) =>
         inferBookFormat(d) === 'pdf' &&
         Boolean(d.sourceMediaUri) &&
-        d.pdfOutlineVersion !== 2 &&
-        !repairedPdfDocIdsRef.current.has(d.id)
+        d.pdfOutlineVersion !== 2
     );
+    const jobs = outlineRepairs.current;
+    const needed = new Set(candidates.map(doc => doc.id));
+    for (const id of jobs.keys()) if (!needed.has(id)) jobs.delete(id);
     if (candidates.length === 0) return;
 
     let cancelled = false;
-    for (const cand of candidates) {
-      repairedPdfDocIdsRef.current.add(cand.id);
-    }
-
     void (async () => {
       for (const cand of candidates) {
-        if (cancelled) break;
-        const patch = await repairLegacyPdfOutlineFromMedia(cand);
-        if (!cancelled && patch) {
-          updateDocMetaInternal(cand.id, patch);
+        // Page turns may update the bookmark before the outline has loaded.
+        // Share that work unless the inputs to the repair itself have changed.
+        let job = jobs.get(cand.id);
+        const old = job?.source;
+        if (!job || !old || old.sourceMediaUri !== cand.sourceMediaUri ||
+            old.sections !== cand.sections || old.markdown !== cand.markdown ||
+            old.title !== cand.title || old.author !== cand.author || old.pageCount !== cand.pageCount) {
+          job = { source: cand, pending: repairLegacyPdfOutlineFromMedia(cand) };
+          jobs.set(cand.id, job);
         }
+        const patch = await job.pending;
+        if (cancelled) return;
+        if (!patch) continue;
+        const keepBookmark = cand.lastSectionId && patch.sections?.some(s => s.id === cand.lastSectionId);
+        updateDocMetaInternal(cand.id, keepBookmark ? { ...patch, lastSectionId: cand.lastSectionId } : patch);
       }
     })();
 
@@ -2765,6 +2778,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
               initialSpreadCoverSolo={Boolean(activeDoc.pdfSpreadCoverSolo)}
               jumpRequest={pdfJumpRequest}
               fallbackPageCount={activeDoc.pageCount || 1}
+              onPageViewed={(page) => onPdfPageViewed?.(activeDoc.id, page)}
               onLayoutMetaChange={(patch) =>
                 updateDocMetaInternal(activeDoc.id, patch)
               }

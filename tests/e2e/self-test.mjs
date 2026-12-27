@@ -509,6 +509,7 @@ export function getSelfTests() {
           const backupsDir = path.join(userData, 'backups');
           fs.mkdirSync(backupsDir, { recursive: true });
           fs.mkdirSync(path.join(repoDir, 'dist'), { recursive: true });
+          fs.writeFileSync(path.join(repoDir, 'package.json'), JSON.stringify({ version: '1.0.2' }));
           fs.writeFileSync(path.join(userData, 'dmplan-store.json'), '{}');
           fs.writeFileSync(path.join(backupsDir, 'dmplan-2026-12-01.json'), '{}');
           fs.writeFileSync(path.join(repoDir, 'dist', 'index.html'), `<!doctype html><html><script src="./assets/app.js"></script>${' '.repeat(200)}</html>`);

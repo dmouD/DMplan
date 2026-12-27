@@ -1,5 +1,7 @@
 # DMplan — 跨平台抗遗忘学习与长文精读复习软件（Windows & Ubuntu）
 
+**1.2.0 新增[长期计划与习惯打卡](./docs/plans.md)**。可安排区间目标、每日任务和每周重复任务，通过打卡、数量、子任务或已有的牌组、番茄钟、阅读记录跟踪进度。默认离线，沿用原有学习上限。
+
 **DMplan** 是一款离线优先（Offline-First）、基于 **MyGo (`0.10.0`)** 纯 Go 宿主与系统原生 WebView（Windows **WebView2** / Ubuntu **WebKitGTK**）构建的现代化学习规划、闪卡记忆与长文渐进精读工作台（纯 Go `CGO_ENABLED=0`）。
 
 - **清爽现代双主题视觉设计**：基于 **shadcn/ui (`new-york`) + Tailwind CSS v4** 构建薄荷青绿主色调与高留白卡片排版，支持**清爽白昼模式**与**夜间护眼深色模式**丝滑过渡切换，配备人体工学四档直觉反馈底栏（`认识 / 模糊 / 忘记 / 熟知`）、答案解析分隔线、一键标熟与 `Ctrl+Z` 评分撤回。
@@ -60,8 +62,8 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 ```
 
 - **发版归档目录（`dist-release/`）**：
-  - Windows（`dist-release/windows/`）：`dmplan-setup-1.1.7-amd64.exe`（NSIS 安装向导版）、`dmplan-portable-1.1.7-amd64.exe`（单文件便携版）、`dmplan-1.1.7-windows-amd64.tar.gz` 与 `update-windows-amd64.json`（Ed25519 签名自动更新归档、清单及可选 `.delta` 增量包）。
-  - Ubuntu / Linux（`dist-release/linux/`）：`dmplan_1.1.7_amd64.deb`、`dmplan-1.1.7-linux-amd64.tar.gz`、`update-linux-amd64.json` 与 `install.sh`。
+  - Windows（`dist-release/windows/`）：`dmplan-setup-1.2.0-amd64.exe`（NSIS 安装向导版）、`dmplan-portable-1.2.0-amd64.exe`（单文件便携版）、`dmplan-1.2.0-windows-amd64.tar.gz` 与 `update-windows-amd64.json`（Ed25519 签名自动更新归档、清单及可选 `.delta` 增量包）。
+  - Ubuntu / Linux（`dist-release/linux/`）：`dmplan_1.2.0_amd64.deb`、`dmplan-1.2.0-linux-amd64.tar.gz`、`update-linux-amd64.json` 与 `install.sh`。
 - **MyGo 编译输出目录**：`build/windows-amd64/DMplan.exe`、`build/linux-amd64/`。
 - **Windows 本地数据目录**：`%APPDATA%\DMplan\dmplan-store.json`（自动维护 `.bak` 滚动备份、`.tmp` 原子写入与每日 UTC 快照至 `backups/dmplan-YYYY-MM-DD.json`）。
 
@@ -69,7 +71,7 @@ pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-windows.ps1  # 全
 
 - **安装已生成的 `.deb` 软件包**（支持在 Windows 或 Linux 上执行 `pnpm run build:linux` 生成）：
   ```bash
-  sudo apt install ./build/linux-amd64/dmplan_1.1.7_amd64.deb
+  sudo apt install ./build/linux-amd64/dmplan_1.2.0_amd64.deb
   # 安装后可直接在系统应用启动器点击 DMplan 图标，或在终端执行：
   dmplan
   ```

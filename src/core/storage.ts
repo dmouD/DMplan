@@ -11,11 +11,12 @@ import {
   UpdateConfigOptions,
   UpdateState,
 } from '../types/models';
+import { validPlanData } from './planValidation';
 import { createEmptyDatabase } from './seedData';
 import { sanitizeLegacyPdfDocument } from './pdfTextSanitizer';
 
 const WEB_STORAGE_KEY = 'dmplan_database_v1';
-export const DEFAULT_APP_VERSION = '1.1.7';
+export const DEFAULT_APP_VERSION = '1.2.0';
 export const GITHUB_RELEASES_URL = 'https://github.com/dmouD/DMplan/releases';
 const GITHUB_LATEST_API_URL = 'https://api.github.com/repos/dmouD/DMplan/releases/latest';
 
@@ -102,12 +103,12 @@ export interface LoadDatabaseResult {
   warning?: string;
 }
 
-function isPersistedDatabaseShape(value: unknown): value is DMplanDatabase {
+export function isPersistedDatabaseShape(value: unknown): value is DMplanDatabase {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false;
   }
   const parsed = value as Partial<DMplanDatabase>;
-  return Array.isArray(parsed.decks) && Array.isArray(parsed.cards);
+  return Array.isArray(parsed.decks) && Array.isArray(parsed.cards) && validPlanData(parsed.tasks, parsed.documents);
 }
 
 export async function loadDMplanDatabaseWithStatus(): Promise<LoadDatabaseResult> {

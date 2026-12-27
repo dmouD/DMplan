@@ -2,8 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BookOpen,
-  CalendarPlus,
-  ClipboardList,
   Coffee,
   Lock,
   Pause,
@@ -11,7 +9,6 @@ import {
   RotateCcw,
   ShieldCheck,
   Sparkles,
-  Trash2,
   Undo2,
   Unlock,
 } from 'lucide-react';
@@ -26,23 +23,11 @@ import {
   summarizeStudyScope,
 } from '../core/studyScope';
 import { PomodoroController, usePomodoro } from '../core/usePomodoro';
-import { PlannerDatePicker } from './PlannerDatePicker';
-import {
-  getPriorityMeta,
-  sortTasksByPriority,
-  TaskCheckIcon,
-  TaskPriority,
-  TaskPriorityBadge,
-  TaskPriorityPicker,
-  TaskPriorityStripe,
-  TaskTitleText,
-  useTaskListFlip,
-} from './TaskPriority';
+import { PlanBoard } from './PlanBoard';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   Card,
-  CardAction,
   CardContent,
   CardDescription,
   CardHeader,
@@ -56,12 +41,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-} from '@/components/ui/empty';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select';
@@ -75,6 +54,9 @@ interface PlannerFocusViewProps {
   onAddTask: (task: Omit<PlanTask, 'id' | 'createdAt'>) => void;
   onToggleTask: (taskId: string) => void;
   onDeleteTask: (taskId: string) => void;
+  onUpdateTask?: (task: PlanTask) => void;
+  onOpenReaderDoc?: (docId: string) => void;
+  onFocusPlan?: (task: PlanTask) => void;
   onRecordFocusSession?: (params: {
     minutes: number;
     mode: 'pomodoro' | 'immersive' | 'reading';
@@ -94,6 +76,9 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
   onAddTask,
   onToggleTask,
   onDeleteTask,
+  onUpdateTask,
+  onOpenReaderDoc,
+  onFocusPlan,
   onRecordFocusSession,
   onPostponeAllDue,
   onApplySmartPostpone,
@@ -110,13 +95,6 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
     onComplete: (params) => onRecordFocusSession?.(params),
   });
   const pomodoro = externalPomodoro ?? fallbackPomodoro;
-
-  // Task creation state
-  const [title, setTitle] = useState('');
-  const [dueDate, setDueDate] = useState(todayKey);
-  const [priority, setPriority] = useState<TaskPriority>('medium');
-  const [estimatedMinutes] = useState(25);
-  const [linkedDeckId, setLinkedDeckId] = useState('');
 
   // Local UI state for emergency exit dialog & smart workload relief controls
   const [abandonDialogOpen, setAbandonDialogOpen] = useState(false);
@@ -215,27 +193,6 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
     [db.decks, focusDeckId]
   );
 
-  const taskSummaryByDate = useMemo(() => {
-    const map: Record<string, { total: number; pending: number }> = {};
-    for (const t of db.tasks) {
-      const entry = (map[t.dueDate] ??= { total: 0, pending: 0 });
-      entry.total += 1;
-      if (!t.completed) entry.pending += 1;
-    }
-    return map;
-  }, [db.tasks]);
-
-  const sortedTasks = useMemo(
-    () => sortTasksByPriority(db.tasks.filter((t) => t.dueDate === dueDate)),
-    [db.tasks, dueDate]
-  );
-  const completedDayTaskCount = useMemo(
-    () => sortedTasks.filter((t) => t.completed).length,
-    [sortedTasks]
-  );
-  const { containerRef: plannerTasksRef, getRowAnimClass: getPlannerRowAnimClass } =
-    useTaskListFlip(sortedTasks);
-
   const selectedFocusDeckStats = useMemo(() => {
     if (!selectedFocusDeck) return null;
     return computeDeckStats(db, selectedFocusDeck.id);
@@ -244,20 +201,6 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
   const handleConfirmAbandon = () => {
     setAbandonDialogOpen(false);
     abandon();
-  };
-
-  const handleCreateTask = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!title.trim()) return;
-    onAddTask({
-      title: title.trim(),
-      dueDate,
-      priority,
-      completed: false,
-      estimatedMinutes,
-      linkedDeckId: linkedDeckId || undefined,
-    });
-    setTitle('');
   };
 
   const totalSeconds = Math.max(1, presetMinutes * 60);
@@ -271,148 +214,22 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
 
   return (
     <div className="mx-auto flex w-full max-w-[1180px] flex-col gap-6">
-      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
-        {/* Left: Study Plan Manager */}
-        <Card className="gap-5">
-          <CardHeader>
-            <CardTitle className="text-[17px] font-bold">阶段学习与复习日程规划</CardTitle>
-            <CardAction className="flex items-center gap-1.5">
-              {dueDate !== todayKey && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  data-testid="planner-back-today-btn"
-                  onClick={() => setDueDate(todayKey)}
-                  className="h-6 px-2 text-xs text-primary hover:text-primary"
-                >
-                  回到今天
-                </Button>
-              )}
-              <Badge variant="soft" className="tabular-nums">
-                {dueDate === todayKey ? '今日' : dueDate} · {completedDayTaskCount}/{sortedTasks.length}
-              </Badge>
-            </CardAction>
-          </CardHeader>
-
-          <CardContent className="flex flex-col gap-5">
-            <form
-              onSubmit={handleCreateTask}
-              className="flex flex-col gap-2.5 rounded-xl border bg-subtle p-3.5"
-            >
-              <Input
-                className="input-field bg-card"
-                placeholder="新增学习计划，例如：精读 EKF 状态协方差推导并刷完 20 张卡片..."
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-              />
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(184px,1fr)_minmax(184px,1.05fr)]">
-                <PlannerDatePicker
-                  value={dueDate}
-                  onChange={setDueDate}
-                  todayKey={todayKey}
-                  taskSummaryByDate={taskSummaryByDate}
-                />
-                <TaskPriorityPicker value={priority} onChange={setPriority} />
-              </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-[minmax(0,1fr)_auto]">
-                <NativeSelect
-                  className="select-field bg-card"
-                  value={linkedDeckId}
-                  onChange={(e) => setLinkedDeckId(e.target.value)}
-                >
-                  <NativeSelectOption value="">关联学科牌组（可选）</NativeSelectOption>
-                  {db.decks.map((d) => (
-                    <NativeSelectOption key={d.id} value={d.id}>
-                      {d.name}
-                    </NativeSelectOption>
-                  ))}
-                </NativeSelect>
-                <Button type="submit" className="shrink-0">
-                  <CalendarPlus />
-                  <span>添加计划</span>
-                </Button>
-              </div>
-            </form>
-
-            {sortedTasks.length === 0 ? (
-              <Empty className="border p-6 md:p-8">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <ClipboardList />
-                  </EmptyMedia>
-                  <EmptyDescription>
-                    {dueDate === todayKey
-                      ? '今日暂无学习计划，在上方添加第一条吧'
-                      : `${dueDate} 当天暂无学习计划，可在上方直接添加`}
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : (
-              <div ref={plannerTasksRef} className="flex flex-col gap-2">
-                {sortedTasks.map((task) => {
-                  const deckName = db.decks.find((d) => d.id === task.linkedDeckId)?.name;
-                  return (
-                    <div
-                      key={task.id}
-                      data-testid="planner-task-row"
-                      data-task-flip-id={task.id}
-                      data-completed={task.completed ? 'true' : 'false'}
-                      data-priority={task.priority}
-                      className={cn(
-                        getPlannerRowAnimClass(task.id),
-                        'relative flex items-center justify-between gap-2.5 overflow-hidden rounded-lg border bg-subtle py-2.5 pr-2 pl-4 transition-[background-color,border-color,opacity] duration-300 ease-smooth hover:bg-muted',
-                        !task.completed && getPriorityMeta(task.priority).rowClass
-                      )}
-                    >
-                      <TaskPriorityStripe priority={task.priority} muted={task.completed} />
-                      <button
-                        type="button"
-                        onClick={() => onToggleTask(task.id)}
-                        className="group/task flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                      >
-                        <TaskCheckIcon completed={task.completed} />
-                        <div className="min-w-0 flex-1">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <TaskTitleText title={task.title} completed={task.completed} />
-                            <TaskPriorityBadge
-                              priority={task.priority}
-                              className={task.completed ? 'opacity-50' : undefined}
-                            />
-                          </div>
-                          <div
-                            className={cn(
-                              'mt-0.5 text-xs text-muted-foreground transition-opacity duration-300',
-                              task.completed && 'opacity-75'
-                            )}
-                          >
-                            截止：{task.dueDate}
-                            {deckName ? ` · 联动牌组：${deckName}` : ''}
-                          </div>
-                        </div>
-                      </button>
-
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        className="shrink-0 text-again hover:bg-again-soft hover:text-again"
-                        onClick={() => onDeleteTask(task.id)}
-                        title="删除任务"
-                      >
-                        <Trash2 className="size-3.5" />
-                      </Button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </CardContent>
-        </Card>
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1.35fr)_minmax(330px,1fr)]">
+        <PlanBoard
+          db={db}
+          today={todayKey}
+          onAddTask={onAddTask}
+          onToggleTask={onToggleTask}
+          onUpdateTask={onUpdateTask}
+          onDeleteTask={onDeleteTask}
+          onStartDeckStudy={isStrictlyLocked ? undefined : onStartDeckStudy}
+          onOpenReaderDoc={isStrictlyLocked ? undefined : onOpenReaderDoc}
+          onFocusPlan={onFocusPlan}
+        />
 
         {/* Right: Pomodoro Timer + Vacation Workload Balancer */}
         <div className="flex flex-col gap-6">
-          <Card className="hero-glow items-center text-center">
+          <Card id="plan-pomodoro" className="hero-glow items-center text-center">
             <CardContent className="flex w-full flex-col items-center">
               <div className="flex items-center gap-2">
                 <Badge variant="soft">沉浸番茄专注钟</Badge>

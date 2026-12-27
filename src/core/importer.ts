@@ -8,7 +8,7 @@ import {
 } from '../types/models';
 import { createInitialFSRSState, toLocalDateKey } from './fsrs';
 import { inferBookFormat, normalizeMdxToMarkdown } from './bookParsers';
-import { migrateDatabaseIfNeeded } from './storage';
+import { isPersistedDatabaseShape, migrateDatabaseIfNeeded } from './storage';
 
 const IMPORT_DECK_COLORS = ['#14B886', '#3B82F6', '#8B5CF6', '#F59E0B', '#F43F5E'];
 
@@ -1036,10 +1036,5 @@ export function exportDocumentNotesToMarkdown(
 }
 
 export function validateImportedDatabase(raw: unknown): DMplanDatabase | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const obj = raw as Partial<DMplanDatabase>;
-  if (!Array.isArray(obj.decks) || !Array.isArray(obj.cards)) {
-    return null;
-  }
-  return migrateDatabaseIfNeeded(obj);
+  return isPersistedDatabaseShape(raw) ? migrateDatabaseIfNeeded(raw) : null;
 }

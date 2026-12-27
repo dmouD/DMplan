@@ -1,3 +1,4 @@
+import { getPlanIndex } from '../core/planView';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
@@ -229,9 +230,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       id: 'planner',
       label: '计划与专注',
       icon: <CalendarCheck2 className="size-[17px]" />,
-      badge:
-        db.tasks.filter((t) => t.dueDate === todayKey && !t.completed).length ||
-        undefined,
+      badge: getPlanIndex(db).summary(todayKey).pending || undefined,
     },
     ...(!db.settings.hideTutorialInSidebar
       ? [

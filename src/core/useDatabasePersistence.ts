@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef } from 'react';
 import type { DMplanDatabase } from '../types/models';
 import { saveDMplanDatabase } from './storage';
 
-export function useDatabasePersistence(db: DMplanDatabase | null, showToast: (message: string) => void) {
+export function useDatabasePersistence(
+  db: DMplanDatabase | null, showToast: (message: string) => void, readOnly = false
+) {
   const dbRef = useRef<DMplanDatabase | null>(null);
   const skipAutoSaveDbRef = useRef<DMplanDatabase | null>(null);
   const hasPendingSaveRef = useRef(false);
@@ -20,6 +22,9 @@ export function useDatabasePersistence(db: DMplanDatabase | null, showToast: (me
   // wait for a previous IPC response before handing its last edit to the host.
   const flushPendingSave = useCallback((exiting = false): Promise<boolean> => {
     clearTimer();
+    // A failed load opens an in-memory workspace. Even direct theme/pagehide
+    // writes must leave the original and its backup untouched until recovery.
+    if (readOnly) return Promise.resolve(false);
     if (inFlight.current && !exiting) return inFlight.current;
     if (!hasPendingSaveRef.current || !dbRef.current) {
       return inFlight.current ?? Promise.resolve(true);
@@ -48,11 +53,16 @@ export function useDatabasePersistence(db: DMplanDatabase | null, showToast: (me
     const operation = savePendingChanges();
     inFlight.current = operation;
     return operation;
-  }, [clearTimer, showToast]);
+  }, [clearTimer, showToast, readOnly]);
 
   useEffect(() => {
     dbRef.current = db;
     if (!db) return;
+    if (readOnly) {
+      hasPendingSaveRef.current = false;
+      skipAutoSaveDbRef.current = null;
+      return;
+    }
     if (skipAutoSaveDbRef.current === db) {
       skipAutoSaveDbRef.current = null;
       return;
@@ -61,7 +71,7 @@ export function useDatabasePersistence(db: DMplanDatabase | null, showToast: (me
     hasPendingSaveRef.current = true;
     timer.current = window.setTimeout(flushPendingSave, 180);
     return clearTimer;
-  }, [db, clearTimer, flushPendingSave]);
+  }, [db, clearTimer, flushPendingSave, readOnly]);
 
   useEffect(() => {
     const onVisibilityChange = () => {

@@ -58,17 +58,18 @@ func validRow(kind string, row map[string]any) bool {
 			objects(row["highlights"], "id", "quote")
 	case "documents":
 		sections, ok := row["sections"].([]any)
-		if !ok || !textFields(row, "title", "markdown") {
+		if !ok || !textFields(row, "title", "markdown") || !validPDFProgress(row) {
 			return false
 		}
 		for _, section := range sections {
 			s, _ := section.(map[string]any)
-			if !textFields(s, "id", "heading", "content") || !objects(s["highlights"], "id", "quote") || (s["note"] != nil && !textFields(s, "note")) {
+			if !textFields(s, "id", "heading", "content") || !objects(s["highlights"], "id", "quote") ||
+				(s["note"] != nil && !textFields(s, "note")) || (s["completedAt"] != nil && !textFields(s, "completedAt")) {
 				return false
 			}
 		}
 	case "tasks":
-		return textFields(row, "title", "dueDate")
+		return textFields(row, "title", "dueDate") && (row["plan"] == nil || validPlan(row))
 	case "focusSessions":
 		return textFields(row, "startedAt", "dateKey")
 	case "reviewLogs":

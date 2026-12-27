@@ -4,7 +4,7 @@ export default defineConfig({
   name: "DMplan",
   slug: "dmplan",
   identifier: "com.dmplan.studyapp",
-  version: "1.1.7",
+  version: "1.2.0",
   copyright: "Copyright © 2026 DMplan Studio",
   publisher: "DMplan Studio",
   license: "MIT",

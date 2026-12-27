@@ -7,6 +7,7 @@ import {
   assertVitestClean,
   extractMarkdownLinks,
   findDebDeliverable,
+  releaseVersion,
   findElectronPackagesInLockfile,
   goEnv,
   isApkPath,
@@ -400,7 +401,7 @@ export function getTests() {
         assert.ok(fs.existsSync(mainGoPath), 'main.go missing');
         const mainGo = fs.readFileSync(mainGoPath, 'utf8');
         assert.ok(mainGo.includes('"DMplan"'), 'main.go must configure app/window name "DMplan"');
-        assert.ok(mainGo.includes('1.0.2'), 'main.go must configure version 1.0.2');
+        assert.ok(mainGo.includes(`"${releaseVersion(ctx.repoRoot)}"`), 'main.go must configure the current package version');
         assert.ok(mainGo.includes('1380') && mainGo.includes('880'), 'Window default size 1380x880 missing');
         assert.ok(mainGo.includes('980') && mainGo.includes('660'), 'Window min size 980x660 missing');
         assert.ok(mainGo.toUpperCase().includes('#F6F8FA'), 'Window background #F6F8FA missing');
@@ -848,7 +849,7 @@ export function getTests() {
       async run(ctx) {
         const debPath = findDebDeliverable(path.join(ctx.repoRoot, 'build', 'linux-amd64'));
         assert.ok(debPath, 'Missing build/linux-amd64/dmplan_*_amd64.deb');
-        const { control } = validateDebDeliverable(fs.readFileSync(debPath), '1.0.2');
+        const { control } = validateDebDeliverable(fs.readFileSync(debPath), releaseVersion(ctx.repoRoot));
         assert.equal(control.Package, 'dmplan');
       },
     },

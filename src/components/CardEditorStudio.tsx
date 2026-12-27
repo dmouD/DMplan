@@ -473,6 +473,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
       checkpoints: cardType === 'passage' ? checkpoints : undefined,
       tags,
       starred: editingCard?.starred,
+      masteredAt: editingCard?.masteredAt,
       sourceDocId: editingCard?.sourceDocId,
       createdAt: editingCard?.createdAt || nowIso,
       updatedAt: nowIso,

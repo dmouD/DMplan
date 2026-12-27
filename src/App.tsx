@@ -187,7 +187,7 @@ export const App: React.FC = () => {
                   dateKey: toStudyDateKey(now, prev.settings.dayRolloverHour),
                   minutes,
                   mode,
-                  linkedDeckId,
+                  linkedDeckId: prev.decks.some(deck => deck.id === linkedDeckId) ? linkedDeckId : undefined,
                   note,
                 },
                 ...prev.focusSessions,
@@ -222,11 +222,16 @@ export const App: React.FC = () => {
   );
 
   const { dbRef, skipAutoSaveDbRef, hasPendingSaveRef, flushPendingSave } =
-    useDatabasePersistence(db, showToast);
+    useDatabasePersistence(db, showToast, Boolean(loadWarning));
   const { theme, setTheme, applyThemeSmoothly, toggleTheme } =
     useThemeTransition({ db, setDb, dbRef, hasPendingSaveRef });
 
   const switchWorkspace = (next: DMplanDatabase) => {
+    // A replacement can point at an unrelated library, even with matching IDs.
+    if (pomodoro.isActiveSession) pomodoro.abandon();
+    pomodoro.setFocusDeckId('');
+    pomodoro.setFocusNote('');
+    pomodoro.clearCompletedSummary();
     setDb(next);
     setTheme(next.settings.theme);
     setSelectedDeckId(null);
@@ -648,6 +653,32 @@ export const App: React.FC = () => {
     setActiveTab('editor');
   }, []);
 
+  const handleUpdateTask = (task: PlanTask) => {
+    setDb(prev => prev ? { ...prev, tasks: prev.tasks.map(t => t.id === task.id ? task : t) } : prev);
+  };
+
+  const handleToggleTask = (taskId: string) => {
+    setDb(prev => prev ? {
+      ...prev,
+      tasks: prev.tasks.map(t =>
+        t.id === taskId && !t.plan ? { ...t, completed: !t.completed } : t
+      ),
+    } : prev);
+  };
+
+  const handleFocusPlan = (task: PlanTask) => {
+    if (!pomodoro.isActiveSession) {
+      pomodoro.setFocusDeckId(task.linkedDeckId ?? '');
+      pomodoro.setFocusNote(task.title);
+    } else {
+      showToast('当前番茄钟已在进行中，保留原来的牌组和备注');
+    }
+    handleSelectTab('planner');
+    window.requestAnimationFrame(() => {
+      document.getElementById('plan-pomodoro')?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    });
+  };
+
   const handleToggleSidebarCollapse = useCallback(() => {
     setDb((prev) =>
       prev
@@ -841,6 +872,11 @@ export const App: React.FC = () => {
             </Button>
           </div>
         </header>
+        {loadWarning && (
+          <div role="alert" className="shrink-0 border-b border-hard/30 bg-hard-soft px-7 py-2 text-sm text-hard">
+            {loadWarning}。当前更改仅保留在内存中，请到「数据与设置」从有效备份恢复。
+          </div>
+        )}
 
         <main
           className={`flex-1 overflow-y-auto px-8 pt-6 ${
@@ -855,6 +891,7 @@ export const App: React.FC = () => {
               db={db}
               streak={streak}
               onStartSession={handleStartSession}
+              onOpenPlanner={() => handleSelectTab('planner')}
               onOpenCalendar={() => setActiveTab('calendar')}
               onOpenWorkloadRelief={() => {
                 setPlannerPostponeMode('mercy');
@@ -875,18 +912,9 @@ export const App: React.FC = () => {
               onSelectAllStudyDecks={handleSelectAllStudyDecks}
               onClearAllStudyDecks={handleClearAllStudyDecks}
               onSelectOnlyDueDecks={handleSelectOnlyDueDecks}
-              onToggleTask={(taskId) =>
-                setDb((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        tasks: prev.tasks.map((t) =>
-                          t.id === taskId ? { ...t, completed: !t.completed } : t
-                        ),
-                      }
-                    : prev
-                )
-              }
+              onToggleTask={handleToggleTask}
+              onUpdateTask={handleUpdateTask}
+              onFocusPlan={handleFocusPlan}
             />
           )}
 
@@ -1173,11 +1201,15 @@ export const App: React.FC = () => {
               db={db}
               pomodoro={pomodoro}
               initialPostponeMode={plannerPostponeMode}
+              onOpenReaderDoc={docId => {
+                setReaderDocId(docId);
+                handleSelectTab('reader');
+              }}
               onStartDeckStudy={(dId) => handleStartSession(dId, 'smart')}
               onAddTask={(taskInput: Omit<PlanTask, 'id' | 'createdAt'>) => {
                 const task: PlanTask = {
                   ...taskInput,
-                  id: `task_${Date.now().toString(36)}`,
+                  id: `task_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`,
                   createdAt: new Date().toISOString(),
                 };
                 setDb((prev) =>
@@ -1185,18 +1217,9 @@ export const App: React.FC = () => {
                 );
                 showToast('已添加学习日程任务');
               }}
-              onToggleTask={(taskId) =>
-                setDb((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        tasks: prev.tasks.map((t) =>
-                          t.id === taskId ? { ...t, completed: !t.completed } : t
-                        ),
-                      }
-                    : prev
-                )
-              }
+              onToggleTask={handleToggleTask}
+              onUpdateTask={handleUpdateTask}
+              onFocusPlan={handleFocusPlan}
               onDeleteTask={(taskId) =>
                 setDb((prev) =>
                   prev
@@ -1322,6 +1345,7 @@ export const App: React.FC = () => {
                       const imported = await importMediaBundle(assets as Record<string, string>);
                       if (imported !== Object.keys(assets).length) throw new Error('部分附件无法导入，已保留当前学习库。');
                     }
+                    setLoadWarning('');
                     switchWorkspace(parsed);
                     showToast('已成功从全量备份恢复所有学习数据！');
                   }).catch(() => showToast('附件导入失败，已保留当前学习库。'));
@@ -1383,13 +1407,14 @@ export const App: React.FC = () => {
             )
           }
           onMasterCard={(cId) => {
+            const masteredAt = new Date().toISOString();
             setDb((prev) =>
               prev
                 ? {
                     ...prev,
                     cards: prev.cards.map((c) =>
                       c.id === cId
-                        ? { ...c, fsrs: { ...c.fsrs, mastered: true } }
+                        ? { ...c, masteredAt: c.masteredAt ?? masteredAt, fsrs: { ...c.fsrs, mastered: true } }
                         : c
                     ),
                   }

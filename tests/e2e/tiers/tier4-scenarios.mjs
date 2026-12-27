@@ -7,6 +7,7 @@ import {
   assertVitestClean,
   extractMarkdownLinks,
   findDebDeliverable,
+  releaseVersion,
   findLinuxTarGz,
   goEnv,
   isApkPath,
@@ -94,7 +95,7 @@ export function getTests() {
 
         const debPath = findDebDeliverable(path.join(ctx.repoRoot, 'build', 'linux-amd64'));
         assert.ok(debPath, 'Missing build/linux-amd64/dmplan_*_amd64.deb');
-        validateDebDeliverable(fs.readFileSync(debPath), '1.0.2');
+        validateDebDeliverable(fs.readFileSync(debPath), releaseVersion(ctx.repoRoot));
 
         const tgzPath = findLinuxTarGz(path.join(ctx.repoRoot, 'build', 'linux-amd64'));
         assert.ok(tgzPath, 'Missing build/linux-amd64/dmplan-*-linux-amd64.tar.gz');
