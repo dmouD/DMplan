@@ -37,7 +37,7 @@ describe('Scheduled study, voluntary practice and recovery', () => {
 
   const mount = async (
     now: Date, algorithm: 'ssp-mmc' | 'fsrs', fsrs = createInitialFSRSState(now),
-    options: Partial<Pick<StudyCard, 'cardType' | 'starred'>> = {},
+    { cardCount = 1, ...options }: Partial<Pick<StudyCard, 'cardType' | 'starred'>> & { cardCount?: number } = {},
     includeFuture = false
   ) => {
     vi.setSystemTime(now);
@@ -46,10 +46,10 @@ describe('Scheduled study, voluntary practice and recovery', () => {
     db.settings.schedulerAlgorithm = algorithm;
     db.settings.autoCheckUpdates = false;
     db.decks = [{ ...createSeedDatabase(now).decks[0], dailyReviewLimit: 1 }];
-    db.cards = [{
-      id: 'card', deckId: db.decks[0].id, cardType: 'basic', front: question, back: '答案',
+    db.cards = Array.from({ length: cardCount }, (_, index) => ({
+      id: index ? `card-${index}` : 'card', deckId: db.decks[0].id, cardType: 'basic', front: question, back: '答案',
       tags: [], createdAt: now.toISOString(), updatedAt: now.toISOString(), fsrs, ...options,
-    }];
+    }));
     if (includeFuture) {
       db.cards.push({
         ...db.cards[0], id: 'extra', front: '计划外测试题',
@@ -96,6 +96,42 @@ describe('Scheduled study, voluntary practice and recovery', () => {
     });
     expect(container.querySelector('.study-overlay')).toBeNull();
   };
+
+  it.each(['ssp-mmc', 'fsrs'] as const)('saves each rating only once across rapid inputs, consolidation and undo (%s)', async (algorithm) => {
+    await mount(at(11), algorithm, undefined, { cardCount: 8 });
+    await start();
+    const press = (key: string) => window.dispatchEvent(new KeyboardEvent('keydown', { key, cancelable: true }));
+    const progress = () => container.querySelector('[data-testid="study-session-progress-count"]')?.textContent;
+    const pending = () => container.querySelector('[data-testid="study-session-consolidating-badge"]')?.textContent;
+    const passKey = algorithm === 'ssp-mmc' ? '1' : '3';
+    const burst = async (key: string) => {
+      await act(async () => { press(' '); });
+      const button = container.querySelectorAll<HTMLButtonElement>('.rating-btn')[Number(key) - 1];
+      await act(async () => {
+        button.click();
+        press(key);
+        button.click();
+      });
+    };
+    for (let i = 0; i < 8; i++) await burst(i < 4 ? passKey : '2');
+    expect(progress()).toBe('4 / 8');
+    expect(pending()).toBe('待回炉 4');
+    await act(async () => { vi.advanceTimersByTime(250); });
+    const first = saved().reviewLogs;
+    expect(first).toHaveLength(8);
+    expect(new Set(first.map((log) => log.cardId)).size).toBe(8);
+
+    for (let i = 0; i < 4; i++) await burst(passKey);
+    expect(container.querySelector('.study-overlay')?.textContent).toContain('全部完成');
+    await act(async () => { press('z'); press('z'); });
+    expect(progress()).toBe('7 / 8');
+    expect(pending()).toBe('待回炉 1');
+    await burst(passKey);
+    await exit();
+    const final = saved().reviewLogs;
+    expect(final).toHaveLength(12);
+    expect(final.filter((log) => log.isSameDayConsolidation)).toHaveLength(4);
+  });
 
   it('advances the first scheduled SSP review after voluntary practice', async () => {
     const now = at(10);
@@ -228,7 +264,9 @@ describe('Scheduled study, voluntary practice and recovery', () => {
     await start();
     await grade('忘记');
     expect(container.textContent).toContain('还需答出 2 次');
+    expect(container.querySelector('[data-testid="study-session-consolidating-badge"]')?.textContent).toBe('待回炉 1');
     await advanceTo(at(4, 1));
+    expect(container.querySelector('[data-testid="study-session-consolidating-badge"]')).toBeNull();
     expect(saved().cards[0].fsrs.due).toBe(at(4).toISOString());
     await grade('认识');
     expect(container.textContent).toContain('短时回炉巩固全部完成');
