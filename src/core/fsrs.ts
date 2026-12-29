@@ -97,7 +97,8 @@ export function getNextStudyDayStart(
     start.getFullYear(),
     start.getMonth(),
     start.getDate() + step,
-    start.getHours(),
+    // A skipped DST hour can normalize today's 02:00 to 03:00. Only that day shifts.
+    normalizeRolloverHour(rolloverHour),
     0,
     0,
     0

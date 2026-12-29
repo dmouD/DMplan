@@ -12,7 +12,7 @@ import {
   Trophy,
 } from 'lucide-react';
 import { DMplanDatabase } from '../types/models';
-import { StreakSummary } from '../core/analytics';
+import { activityDayResolver, StreakSummary } from '../core/analytics';
 import { getStudyDayStart, toLocalDateKey, toStudyDateKey } from '../core/fsrs';
 import { useStudyClock } from '../core/studyClock';
 import { AnimatedNumber } from './AnimatedNumber';
@@ -109,9 +109,10 @@ export const CheckInCalendarView: React.FC<CheckInCalendarViewProps> = ({
     };
 
     const reviewMsByDate = new Map<string, number>();
+    const dayOf = activityDayResolver(db.settings.dayRolloverHour);
 
     for (const log of db.reviewLogs) {
-      const rec = ensure(log.dateKey);
+      const rec = ensure(dayOf(log));
       rec.totalReviews += 1;
       if (log.stateBefore === 'new') {
         rec.newCards += 1;
@@ -119,11 +120,11 @@ export const CheckInCalendarView: React.FC<CheckInCalendarViewProps> = ({
         rec.reviewCards += 1;
       }
       if (log.deckId) rec.deckIds.add(log.deckId);
-      reviewMsByDate.set(log.dateKey, (reviewMsByDate.get(log.dateKey) || 0) + log.durationMs);
+      reviewMsByDate.set(rec.dateKey, (reviewMsByDate.get(rec.dateKey) || 0) + log.durationMs);
     }
 
     for (const fs of db.focusSessions) {
-      const rec = ensure(fs.dateKey);
+      const rec = ensure(dayOf(fs));
       rec.focusMinutes += fs.minutes;
       if (fs.linkedDeckId) rec.deckIds.add(fs.linkedDeckId);
       if (fs.note) rec.focusNotes.push(fs.note);
@@ -138,7 +139,7 @@ export const CheckInCalendarView: React.FC<CheckInCalendarViewProps> = ({
     }
 
     return map;
-  }, [db.reviewLogs, db.focusSessions]);
+  }, [db.reviewLogs, db.focusSessions, db.settings.dayRolloverHour]);
 
   const deckNameById = useMemo(() => {
     const m = new Map<string, string>();

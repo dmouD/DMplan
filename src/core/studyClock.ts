@@ -6,7 +6,7 @@ import { getNextStudyDayStart } from './fsrs';
  * check-in streak, and study-day boundaries fresh when the app stays open:
  * - Refreshes immediately on window `focus` and document `visibilitychange` (tab/window wake-up)
  * - Ticks every 30 seconds so sub-day learning steps (e.g. 5m / 15m FSRS steps) unlock automatically
- * - Schedules an exact timer right after the upcoming `rolloverHour` study-day boundary
+ * - Refreshes at local midnight for plans and at `rolloverHour` for the study queue
  */
 export function useStudyClock(rolloverHour?: number): Date {
   const [now, setNow] = useState<Date>(() => new Date());
@@ -14,8 +14,18 @@ export function useStudyClock(rolloverHour?: number): Date {
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
+    let timerId: number;
+    const scheduleNextRefresh = (current: Date) => {
+      const midnight = getNextStudyDayStart(current, 1, 0);
+      const rollover = getNextStudyDayStart(current, 1, rolloverHour);
+      const boundary = Math.min(midnight.getTime(), rollover.getTime());
+      timerId = window.setTimeout(refresh, Math.min(30_000, boundary - current.getTime() + 100));
+    };
     const refresh = () => {
-      setNow(new Date());
+      const current = new Date();
+      setNow(current);
+      window.clearTimeout(timerId);
+      scheduleNextRefresh(current);
     };
 
     const onVisibilityChange = () => {
@@ -29,29 +39,14 @@ export function useStudyClock(rolloverHour?: number): Date {
       document.addEventListener('visibilitychange', onVisibilityChange);
     }
 
-    const intervalId = window.setInterval(refresh, 30_000);
-
-    let rolloverTimerId: number | null = null;
-    const scheduleNextRollover = () => {
-      const current = new Date();
-      const nextBoundaryMs = getNextStudyDayStart(current, 1, rolloverHour).getTime();
-      const delayMs = Math.max(1_000, nextBoundaryMs - current.getTime() + 100);
-      rolloverTimerId = window.setTimeout(() => {
-        refresh();
-        scheduleNextRollover();
-      }, delayMs);
-    };
-    scheduleNextRollover();
+    scheduleNextRefresh(new Date());
 
     return () => {
       window.removeEventListener('focus', refresh);
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }
-      window.clearInterval(intervalId);
-      if (rolloverTimerId !== null) {
-        window.clearTimeout(rolloverTimerId);
-      }
+      window.clearTimeout(timerId);
     };
   }, [rolloverHour]);
 

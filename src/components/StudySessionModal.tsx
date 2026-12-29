@@ -29,6 +29,7 @@ import {
   StudySessionMode,
 } from '../types/models';
 import { computeDeckStats, getDescendantDeckIds } from '../core/analytics';
+import { getStudyBalanceCards } from '../core/studyScope';
 import { getStudyDayStart, isCardDue, isIntradayLearningStep, previewAllRatings, RATING_META } from '../core/fsrs';
 import { resolveLinkedSectionForCard } from '../core/importer';
 import {
@@ -296,7 +297,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     const rollover = db.settings.dayRolloverHour;
     const studyDay = getStudyDayStart(now, rollover).getTime();
     const { consolidationsLeft, firstReviews } = getTodayReviewProgress(
-      mode === 'cram' ? [] : db.reviewLogs, now, rollover
+      mode === 'cram' ? [] : db.reviewLogs, now, rollover, initialQueue
     );
     const scheduled = new Set(firstReviews.map((log) => log.cardId));
     return initialQueue.map((card) => {
@@ -522,7 +523,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
 
   // Button previews: Left-to-Right (认识 · 模糊 · 忘记 · 熟知) vs FSRS
   const dockButtons = useMemo(() => {
-    if (!currentCard) return [];
+    if (!currentCard || !revealed) return [];
     if (isPractice) {
       const ratings: Rating[] = useSspMmc ? [3, 2, 1, 4] : [1, 2, 3, 4];
       return ratings.map((rating, i) => ({
@@ -541,6 +542,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         desiredRetention,
         personalFactor,
         isSameDayRepeat,
+        allCardsForBalance: getStudyBalanceCards(db.decks, db.cards),
         now: new Date(),
         rolloverHour,
       });
@@ -561,12 +563,16 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     }));
   }, [
     currentCard,
+    revealed,
     useSspMmc,
     desiredRetention,
     personalFactor,
     isPractice,
     remaining,
     isSameDayRepeat,
+    studyDay,
+    db.decks,
+    db.cards,
     db.settings.dayRolloverHour,
   ]);
 

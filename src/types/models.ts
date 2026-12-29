@@ -19,6 +19,8 @@ export interface FSRSCardState {
   lapses: number;
   due: string;              // ISO timestamp
   lastReview: string | null;
+  /** Vacation pauses only the pending intraday repeat, without editing rating history. */
+  consolidationPausedUntil?: string;
   mastered?: boolean;       // Marked "标熟" (100% persistence, permanently mastered)
   suspended?: boolean;      // Temporarily paused
 }
@@ -256,6 +258,7 @@ export interface PostponeUndoEntry {
   cardId: string;
   previousDue: string;
   appliedDue: string;
+  consolidationPausedUntil?: string;
 }
 
 export interface PostponeUndoSnapshot {

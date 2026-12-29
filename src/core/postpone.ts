@@ -9,10 +9,11 @@ import {
   getNextStudyDayStart,
   getStudyDayStart,
   isCardDue,
+  isIntradayLearningStep,
   normalizeRolloverHour,
   toLocalDateKey,
 } from './fsrs';
-import { computeDhpRecallProb, getCardHalflife } from './sspMmc';
+import { computeDhpRecallProb, getCardHalflife, getTodayReviewProgress } from './sspMmc';
 import { buildDeckTree, getDescendantDeckIds } from './analytics';
 
 export interface PostponePlanOptions {
@@ -32,6 +33,7 @@ export interface PostponeCardUpdate {
   previousDue: string;
   nextDue: string;
   targetDayOffset: number;
+  consolidationPausedUntil?: string;
 }
 
 export interface PostponeDayBucket {
@@ -199,6 +201,7 @@ function computeScopeReviewCapacity(
 export function planSmartPostpone(
   db: Pick<DMplanDatabase, 'decks' | 'cards'> & {
     settings?: Partial<DMplanDatabase['settings']>;
+    reviewLogs?: DMplanDatabase['reviewLogs'];
   },
   options: PostponePlanOptions,
   now: Date = new Date()
@@ -276,21 +279,26 @@ export function planSmartPostpone(
     return Math.max(1, Math.round((dueUtc - todayUtc) / 86_400_000));
   };
 
+  const pending = mode === 'vacation' && db.reviewLogs
+    ? getTodayReviewProgress(db.reviewLogs, now, rolloverHour, eligible).consolidationPositions
+    : undefined;
+  const pauseUntil = getNextStudyDayStart(now, vacationDays, rolloverHour);
+  const pauseIds = new Set<string>();
   const beforeByOffset = new Map<number, number>();
   let dueTodayBefore = 0;
   for (const c of eligible) {
     const dueMs = Date.parse(c.fsrs.due);
     const offset = getStudyDayOffsetFromDueMs(dueMs);
-    if (offset === 0) {
-      if (isCardDue(c.fsrs, now, rolloverHour)) {
+    beforeByOffset.set(offset, (beforeByOffset.get(offset) || 0) + 1);
+    if (offset === 0 && isCardDue(c.fsrs, now, rolloverHour)) dueTodayBefore += 1;
+    if (pending?.has(c.id) && !(isIntradayLearningStep(c.fsrs) && dueMs > nowMs)) {
+      pauseIds.add(c.id);
+      // A pending repeat and a later scheduled review are separate loads.
+      // If both are today, the card only appears once in today's queue.
+      if (offset > 0) {
         dueTodayBefore += 1;
         beforeByOffset.set(0, (beforeByOffset.get(0) || 0) + 1);
-      } else {
-        // Intraday learning step later today still sits in day 0
-        beforeByOffset.set(0, (beforeByOffset.get(0) || 0) + 1);
       }
-    } else {
-      beforeByOffset.set(offset, (beforeByOffset.get(offset) || 0) + 1);
     }
   }
 
@@ -300,11 +308,7 @@ export function planSmartPostpone(
   let protectedFutureCount = 0;
 
   if (mode === 'vacation') {
-    const resumeStartMs = getNextStudyDayStart(
-      now,
-      vacationDays,
-      rolloverHour
-    ).getTime();
+    const resumeStartMs = pauseUntil.getTime();
     const inVacationWindow = eligible.filter(
       (c) => Date.parse(c.fsrs.due) < resumeStartMs
     );
@@ -370,8 +374,23 @@ export function planSmartPostpone(
       previousDue: card.fsrs.due,
       nextDue,
       targetDayOffset: dayOffset,
+      ...(pauseIds.has(card.id) && { consolidationPausedUntil: pauseUntil.toISOString() }),
     };
   });
+  // An SSP card can already be scheduled outside the vacation. Only pause
+  // today's outstanding repeat for it, leaving the future date untouched.
+  if (pauseIds.size) {
+    for (const card of eligible) {
+      if (!pauseIds.has(card.id) || movingIdSet.has(card.id)) continue;
+      updates.push({
+        cardId: card.id,
+        previousDue: card.fsrs.due,
+        nextDue: card.fsrs.due,
+        targetDayOffset: getStudyDayOffsetFromDueMs(Date.parse(card.fsrs.due)),
+        consolidationPausedUntil: pauseUntil.toISOString(),
+      });
+    }
+  }
 
   const previewSpan = Math.max(
     7,
@@ -445,15 +464,22 @@ export function applyPostponePlan(
       fsrs: {
         ...c.fsrs,
         due: u.nextDue,
+        ...(u.consolidationPausedUntil && { consolidationPausedUntil: u.consolidationPausedUntil }),
       },
     };
   });
 
+  const paused = plan.updates.filter((u) => u.consolidationPausedUntil).length;
+  const shifted = plan.updates.filter((u) => u.nextDue !== u.previousDue).length;
+  const vacationActions = [
+    paused && `暂停今日回炉 ${paused} 张`,
+    shifted && (plan.returnSpreadDays > 1
+      ? `${shifted} 张卡片平摊至复工后 ${plan.returnSpreadDays} 天`
+      : `${shifted} 张卡片顺延至复工日`),
+  ].filter(Boolean).join('，');
   const summary =
     plan.mode === 'vacation'
-      ? plan.returnSpreadDays > 1
-        ? `已开启 ${plan.vacationDays} 天休眠（${plan.deckLabel}）：${plan.updates.length} 张卡片已柔和平摊至复工后 ${plan.returnSpreadDays} 天`
-        : `已开启 ${plan.vacationDays} 天休眠（${plan.deckLabel}）：${plan.updates.length} 张卡片已顺延至复工日`
+      ? `已开启 ${plan.vacationDays} 天休眠（${plan.deckLabel}），${vacationActions}`
       : `已完成智能削峰（${plan.deckLabel}）：今日保留 ${plan.dueTodayAfter} 张急需巩固卡，${plan.updates.length} 张稳固卡已平摊至未来 ${plan.spreadDays} 天`;
 
   const snapshot: PostponeUndoSnapshot = {
@@ -467,6 +493,7 @@ export function applyPostponePlan(
       cardId: u.cardId,
       previousDue: u.previousDue,
       appliedDue: u.nextDue,
+      ...(u.consolidationPausedUntil && { consolidationPausedUntil: u.consolidationPausedUntil }),
     })),
   };
 
@@ -505,24 +532,24 @@ export function undoLastPostpone(db: DMplanDatabase): {
   }
 
   const entryMap = new Map(snap.entries.map((e) => [e.cardId, e]));
+  const appliedAt = Date.parse(snap.createdAt);
   let restoredCount = 0;
   let skippedReviewedCount = 0;
 
   const nextCards = db.cards.map((c) => {
     const entry = entryMap.get(c.id);
     if (!entry) return c;
-    if (c.fsrs.due !== entry.appliedDue) {
+    // An SSP-MMC same-day repeat updates lastReview but preserves the due date.
+    if (c.fsrs.due !== entry.appliedDue ||
+        (entry.consolidationPausedUntil && c.fsrs.consolidationPausedUntil !== entry.consolidationPausedUntil) ||
+        (c.fsrs.lastReview && Date.parse(c.fsrs.lastReview) > appliedAt)) {
       skippedReviewedCount += 1;
       return c;
     }
     restoredCount += 1;
-    return {
-      ...c,
-      fsrs: {
-        ...c.fsrs,
-        due: entry.previousDue,
-      },
-    };
+    const fsrs = { ...c.fsrs, due: entry.previousDue };
+    if (entry.consolidationPausedUntil) delete fsrs.consolidationPausedUntil;
+    return { ...c, fsrs };
   });
 
   const { lastPostponeSnapshot: _removed, ...restDb } = db;
