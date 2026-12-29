@@ -61,6 +61,31 @@ describe('Math groups and hidden answers', () => {
     expect(render(md, { revealAllCloze: true }).root.querySelector('.katex-error')).toBeNull();
   });
 
+  it('keeps adjacent inline equations from swallowing a later table and display equation', () => {
+    const md = [
+      '相邻两项 $x_1$$x_2$ 相乘。', '',
+      '| 模式 | 结果 |', '| --- | --- |', '| 比值 | $x_1/x_2$ |', '',
+      '$$R=\\frac{8}{{c1::11::总长}}$$',
+    ].join('\n');
+    for (const revealAllCloze of [false, true]) {
+      const { root, clozes } = render(md, { revealAllCloze });
+      expect(root.querySelector('.katex-error')).toBeNull();
+      expect(root.querySelectorAll('p .dmplan-math-inline')).toHaveLength(2);
+      expect(root.querySelector('td .dmplan-math-inline')).toBeTruthy();
+      expect(root.querySelector('.dmplan-math-block .mfrac')).toBeTruthy();
+      expect(clozes.map((item) => item.answer)).toEqual(['11']);
+    }
+  });
+
+  it('handles runs of inline equations without stealing a display opener after a price', () => {
+    const { root } = render('价格 $5，计算式$$x=5$$。另有 $a$$b$$\\text{\\$5}$。');
+    expect(root.textContent).toContain('价格 $5，计算式');
+    expect(root.querySelector('.dmplan-math-block')?.getAttribute('data-dmplan-tex')).toBe('x=5');
+    expect([...root.querySelectorAll('.dmplan-math-inline')].map((el) => el.getAttribute('data-dmplan-tex')))
+      .toEqual(['a', 'b', '\\text{\\$5}']);
+    expect(root.querySelector('.katex-error')).toBeNull();
+  });
+
   it('uses a separate clickable target for each blank even when a fraction reverses DOM order', () => {
     const md = String.raw`$$\frac{{{c1::314::分子}}}{{{c2::256::分母}}}$$`;
     const onToggleClozeKey = vi.fn();
@@ -92,6 +117,69 @@ describe('Math groups and hidden answers', () => {
 });
 
 describe('Markdown blocks in cards and books', () => {
+  it.each([
+    ['$$\\frac{8}{{c1::11::总长}}$$', '.dmplan-math-block .mfrac'],
+    ['\\[\na=b\n\\]', '.dmplan-math-block .katex'],
+    ['```js\nconst a = 1;\n```', '.dmplan-codeblock pre code'],
+  ])('ends a table before a standalone block without a blank line (%s)', (block, selector) => {
+    const md = ['| 参数 | 数值 |', '| --- | --- |', '| 速率 | $$a=b$$ |', block, '后续正文'].join('\n');
+    for (const revealAllCloze of [false, true]) {
+      const { root } = render(md, { revealAllCloze });
+      expect(root.querySelectorAll('tbody tr')).toHaveLength(1);
+      expect(root.querySelector('td .dmplan-math-block')).toBeTruthy();
+      expect(root.querySelector(':scope > ' + selector)).toBeTruthy();
+      expect(root.lastElementChild?.outerHTML).toBe('<p>后续正文</p>');
+      expect(root.querySelector('.katex-error, p:empty')).toBeNull();
+    }
+  });
+
+  it('keeps standalone equations before horizontal rules in the imported card body', () => {
+    const body = ['推导', '$$', 'R=\\frac{8}{{c1::11::总长}}', '$$', '---', '解析'].join('\n');
+    const md = ['## 速率', '', body, '', '补充 $x$', '---', '后续正文'].join('\n');
+    const { document, generatedCards } = parseMarkdownToStudyPack({ markdown: md, deckId: '通信' });
+    expect(document.markdown).toBe(md);
+    expect(document.sections.map((sec) => [sec.heading, sec.content])).toEqual([
+      ['速率', body], ['补充 $x$', '后续正文'],
+    ]);
+    expect(generatedCards.map((card) => card.cardType)).toEqual(['cloze']);
+    expect(generatedCards[0].front).toContain(body);
+    const { root, toc } = render(md);
+    expect(toc.map((item) => item.text)).toEqual(['速率', '补充 x']);
+    expect(root.querySelector('.dmplan-math-block + hr')).toBeTruthy();
+    expect(root.querySelector('.mfrac .boxpad')?.textContent).toContain('总长');
+  });
+
+  it('keeps block boundaries in a quoted table, without exposing comments or parsing code examples', () => {
+    const md = [
+      '<!--', '$$hidden$$', '-->', '',
+      '> [!NOTE]', '> | 项 | 数值 |', '> | --- | --- |', '> | a | $1$ |',
+      '> $$', '> a=1', '> $$', '> 说明', '',
+      '```md', '$$example$$', '---', '```',
+    ].join('\n');
+    const { root } = render(md);
+    const note = root.querySelector('.dmplan-callout-note')!;
+    expect(note.querySelectorAll('tbody tr')).toHaveLength(1);
+    expect(note.querySelector('.dmplan-table-scroll + .dmplan-math-block')?.getAttribute('data-dmplan-tex')).toBe('a=1');
+    expect(note.lastElementChild?.lastElementChild?.textContent).toBe('说明');
+    expect(root.textContent).not.toContain('hidden');
+    expect(root.textContent).not.toContain('-->');
+    expect(root.querySelector('pre code')?.textContent).toBe('$$example$$\n---');
+  });
+
+  it('ignores draft clozes and unmatched math markers in hidden comments', () => {
+    const md = [
+      '<!-- {{c8::旧答案}} 移除前的公式起始符 $$ -->', '',
+      '## 新题', '', '$$R=\\frac{8}{{c1::11::总长}}$$', '', '正文 {{c2::80}}',
+      '', '`<!-- {{c3::示例}} -->`',
+    ].join('\n');
+    const { root, clozes } = render(md);
+    expect(clozes.map((item) => item.answer)).toEqual(['11', '80']);
+    expect(extractClozeItems(md)).toEqual(clozes);
+    expect(root.querySelector('.mfrac .boxpad')?.textContent).toContain('总长');
+    expect(root.querySelector('code')?.textContent).toBe('<!-- {{c3::示例}} -->');
+    for (const { key } of clozes) expect(root.querySelector('[data-cloze-key="' + key + '"]')).toBeTruthy();
+  });
+
   it('keeps pipes, formulas and clozes in the intended table row in both states', () => {
     const md = [
       '| 参数 | 表达式 | 数据 |',

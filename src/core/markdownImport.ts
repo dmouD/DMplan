@@ -1,5 +1,11 @@
 import { Lexer, Tokenizer, type Token, type Tokens } from 'marked';
-import { markdownCodeRanges, markdownImageTag, replaceRanges } from './markdownSyntax';
+import {
+  markdownCodeRanges,
+  markdownImageTag,
+  markdownMathRanges,
+  maskMarkdownCodeAndComments,
+  replaceRanges,
+} from './markdownSyntax';
 
 /** Removing leading spaces here changes an indented code block into a paragraph. */
 export function trimMarkdownEdges(source: string): string {
@@ -95,11 +101,23 @@ interface MarkdownSectionSlice {
   enclosingH2: string | null;
 }
 
+// Marked can read an equation followed by "---" as a Setext title, hiding
+// its clozes from card generation. Model standalone equations as thematic
+// breaks for the layout pass only, preserving every subsequent source offset.
+function layoutSource(source: string): string {
+  if (!source.includes('$$') && !source.includes('\\[')) return source;
+  const blocks = markdownMathRanges(maskMarkdownCodeAndComments(source)).filter(({ display, start, end }) =>
+    display && /^ {0,3}$/.test(source.slice(source.lastIndexOf('\n', start) + 1, start)) &&
+    /^[ \t]*(?:\r?\n|$)/.test(source.slice(end))
+  );
+  return replaceRanges(source, blocks, (_, raw) => '\n***'.padEnd(raw.length));
+}
+
 /** Only top-level headings start chapters. Never split examples, lists or quotes. */
 export function readMarkdownLayout(source: string) {
   const tokenizer = new ImportTokenizer(source.length);
   const lexer = new Lexer({ gfm: true, tokenizer });
-  const blocks = lexer.blockTokens(source);
+  const blocks = lexer.blockTokens(layoutSource(source));
   const sections: MarkdownSectionSlice[] = [];
   let firstH1: string | undefined;
   let hasH2 = false;

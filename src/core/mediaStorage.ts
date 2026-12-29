@@ -1,6 +1,6 @@
 import DOMPurify from 'dompurify';
 import { rewriteCompanionImages } from './markdownImport';
-import { DMplanDesktopAPI, SaveMediaResult } from '../types/models';
+import { DMplanDesktopAPI, LoadMediaChunkRequest, SaveMediaResult } from '../types/models';
 import { getDesktopAPI } from './storage';
 
 const MEDIA_ID_REGEX = /^[a-f0-9]{16,64}\.(svg|png|jpe?g|gif|webp|bmp|avif|pdf)$/i;
@@ -253,67 +253,69 @@ async function computeContentHashHex(bytes: Uint8Array): Promise<string> {
 
 function openMediaIdb(): Promise<IDBDatabase | null> {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
-  return new Promise((resolve) => {
-    try {
-      const req = indexedDB.open(IDB_NAME, 1);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(IDB_STORE)) {
-          db.createObjectStore(IDB_STORE);
-        }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-    } catch {
-      resolve(null);
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function saveBrowserMedia(
+  entries: [string, string | Uint8Array][],
+  insertOnly = false
+): Promise<void> {
+  if (!entries.length) return;
+  const db = await openMediaIdb();
+  if (!db) {
+    for (const [id, value] of entries) {
+      if (typeof value === 'string') memoryDataUrlFallback.set(id, value);
+      else memoryBinaryFallback.set(id, value);
     }
-  });
-}
-
-async function idbPutDataUrl(mediaId: string, dataUrl: string): Promise<void> {
-  const db = await openMediaIdb();
-  if (!db) {
-    memoryDataUrlFallback.set(mediaId, dataUrl);
     return;
   }
-  await new Promise<void>((resolve) => {
-    const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.objectStore(IDB_STORE).put(dataUrl, mediaId);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => resolve();
-  });
-}
-
-async function idbPutBinary(mediaId: string, bytes: Uint8Array): Promise<void> {
-  const db = await openMediaIdb();
-  if (!db) {
-    memoryBinaryFallback.set(mediaId, bytes);
-    return;
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.oncomplete = () => resolve();
+      tx.onabort = () => reject(tx.error ?? new Error('附件写入失败'));
+      const store = tx.objectStore(IDB_STORE);
+      try {
+        for (const [id, value] of entries) {
+          if (insertOnly) store.add(value, id);
+          else store.put(value, id);
+        }
+      } catch (err) {
+        tx.abort();
+        reject(err);
+      }
+    });
+  } finally {
+    db.close();
   }
-  await new Promise<void>((resolve) => {
-    const tx = db.transaction(IDB_STORE, 'readwrite');
-    tx.objectStore(IDB_STORE).put(bytes, mediaId);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => resolve();
-  });
 }
 
 async function idbGetBytes(mediaId: string): Promise<Uint8Array | null> {
-  if (memoryBinaryFallback.has(mediaId)) {
-    return memoryBinaryFallback.get(mediaId) ?? null;
-  }
+  // PDF.js can transfer the returned buffer to its worker. Keep the stored copy usable.
+  const binary = memoryBinaryFallback.get(mediaId);
+  if (binary) return binary.slice();
   if (memoryDataUrlFallback.has(mediaId)) {
     const raw = memoryDataUrlFallback.get(mediaId);
     return raw ? base64ToUint8(raw) : null;
   }
   const db = await openMediaIdb();
   if (!db) return null;
-  const val = await new Promise<unknown>((resolve) => {
+  const val = await new Promise<unknown>((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, 'readonly');
     const req = tx.objectStore(IDB_STORE).get(mediaId);
     req.onsuccess = () => resolve(req.result ?? null);
-    req.onerror = () => resolve(null);
-  });
+    tx.onabort = () => reject(tx.error ?? new Error('附件读取失败'));
+  }).finally(() => db.close());
   if (!val) return null;
   if (val instanceof Uint8Array) return val;
   if (val instanceof ArrayBuffer) return new Uint8Array(val);
@@ -341,17 +343,14 @@ async function idbExportAll(): Promise<Record<string, string>> {
   }
   const db = await openMediaIdb();
   if (!db) return out;
-  return await new Promise<Record<string, string>>((resolve) => {
+  return await new Promise<Record<string, string>>((resolve, reject) => {
     const tx = db.transaction(IDB_STORE, 'readonly');
+    tx.onabort = () => reject(tx.error ?? new Error('附件导出失败'));
+    tx.oncomplete = () => resolve(out);
     const store = tx.objectStore(IDB_STORE);
     const keysReq = store.getAllKeys();
     keysReq.onsuccess = () => {
       const keys = keysReq.result || [];
-      let pending = keys.length;
-      if (pending === 0) {
-        resolve(out);
-        return;
-      }
       for (const k of keys) {
         const keyStr = String(k);
         const valReq = store.get(k);
@@ -378,17 +377,10 @@ async function idbExportAll(): Promise<Record<string, string>> {
               out[keyStr] = `data:${mime};base64,${uint8ToBase64(new Uint8Array(res))}`;
             }
           }
-          pending -= 1;
-          if (pending === 0) resolve(out);
-        };
-        valReq.onerror = () => {
-          pending -= 1;
-          if (pending === 0) resolve(out);
         };
       }
     };
-    keysReq.onerror = () => resolve(out);
-  });
+  }).finally(() => db.close());
 }
 
 function cacheBytesAsDisplayUrl(
@@ -610,17 +602,28 @@ export async function storeMediaBytes(
   const hashHex = await computeContentHashHex(rawBytes);
   const mediaId = `${hashHex}${meta.ext}`;
   if (meta.mime === 'application/pdf' || rawBytes.length > MEDIA_STREAM_CHUNK_BYTES) {
-    await idbPutBinary(mediaId, rawBytes);
+    await saveBrowserMedia([[mediaId, rawBytes]]);
     notifyMediaHydrated();
     return { mediaId, uri: `dmplan-media://${mediaId}`, displayUrl: '' };
   }
 
   const b64 = uint8ToBase64(rawBytes);
   const dataUrl = `data:${meta.mime};base64,${b64}`;
-  await idbPutDataUrl(mediaId, dataUrl);
+  await saveBrowserMedia([[mediaId, dataUrl]]);
   const displayUrl = cacheBytesAsDisplayUrl(mediaId, rawBytes, meta.mime) || dataUrl;
   notifyMediaHydrated();
   return { mediaId, uri: `dmplan-media://${mediaId}`, displayUrl };
+}
+
+/** Both callers clamp the request to EOF and stay below the desktop IPC limit. */
+export async function readExactMediaChunk(
+  api: DMplanDesktopAPI, request: LoadMediaChunkRequest, totalSize: number
+): Promise<Uint8Array | null> {
+  const res = await api.loadMediaChunk?.(request);
+  if (!res?.found || !res.chunkBase64 || res.mediaId !== request.mediaId ||
+      res.offset !== request.offset || res.totalSize !== totalSize) return null;
+  const bytes = base64ToUint8(res.chunkBase64);
+  return bytes.length === request.length ? bytes : null;
 }
 
 /**
@@ -647,20 +650,14 @@ export async function loadMediaBytes(uriOrMediaId: string): Promise<Uint8Array |
         let offset = 0;
         while (offset < meta.size) {
           const length = Math.min(MEDIA_STREAM_CHUNK_BYTES, meta.size - offset);
-          const chunkRes = await desktopAPI.loadMediaChunk({
-            mediaId: cleanId,
-            offset,
-            length,
-          });
-          if (!chunkRes.found || !chunkRes.chunkBase64) {
-            return null;
-          }
-          const decoded = base64ToUint8(chunkRes.chunkBase64);
-          if (decoded.length === 0) break;
+          const decoded = await readExactMediaChunk(
+            desktopAPI, { mediaId: cleanId, offset, length }, meta.size
+          );
+          if (!decoded) return null;
           out.set(decoded, offset);
           offset += decoded.length;
         }
-        return offset === meta.size ? out : out.subarray(0, offset);
+        return out;
       }
     }
 
@@ -712,42 +709,46 @@ export async function resolveMediaUrl(mediaId: string): Promise<string | null> {
 
 export async function exportAllMediaBundle(): Promise<Record<string, string>> {
   const desktopAPI = getDesktopAPI();
-  if (desktopAPI?.exportAllMedia) {
-    try {
-      return await desktopAPI.exportAllMedia();
-    } catch {
-      return {};
-    }
-  }
-  return await idbExportAll();
+  return desktopAPI?.exportAllMedia ? desktopAPI.exportAllMedia() : idbExportAll();
 }
 
 export async function importMediaBundle(
   bundle: Record<string, string> | undefined | null
 ): Promise<number> {
-  if (!bundle || typeof bundle !== 'object') return 0;
-  const entries = Object.entries(bundle).filter(
-    ([k, v]) => isValidMediaId(k) && typeof v === 'string' && v.length > 0
-  );
+  if (!bundle) return 0;
+  const cleanBundle: Record<string, string> = {};
+  for (const [key, value] of Object.entries(bundle)) {
+    const id = key.trim().toLowerCase();
+    if (!isValidMediaId(id) || Object.hasOwn(cleanBundle, id) || typeof value !== 'string' || !value.trim()) {
+      throw new Error('备份中的附件无效或重复');
+    }
+    cleanBundle[id] = value;
+  }
+  const entries = Object.entries(cleanBundle);
   if (entries.length === 0) return 0;
 
-  const cleanBundle = Object.fromEntries(
-    entries.map(([k, v]) => [k.trim().toLowerCase(), v])
-  );
-
   const desktopAPI = getDesktopAPI();
-  let count = 0;
   if (desktopAPI?.importMediaBatch) {
-    count = await desktopAPI.importMediaBatch(cleanBundle);
+    const count = await desktopAPI.importMediaBatch(cleanBundle);
+    if (count !== entries.length) throw new Error('部分附件无法导入，已保留当前学习库。');
   } else {
-    for (const [k, v] of Object.entries(cleanBundle)) {
-      await idbPutDataUrl(k, v);
-      count += 1;
+    const additions: [string, string][] = [];
+    for (const [id, value] of entries) {
+      const bytes = base64ToUint8(value);
+      if (!bytes.length) throw new Error('备份中的附件为空');
+      const previous = await idbGetBytes(id);
+      if (!previous) additions.push([id, value]);
+      else if (previous.length !== bytes.length || !previous.every((b, i) => b === bytes[i])) {
+        throw new Error('备份中的附件与本机同名文件内容不同');
+      }
     }
+    // One transaction, with add() so a parallel write cannot be overwritten.
+    await saveBrowserMedia(additions, true);
   }
 
   // Hydrate memory cache immediately so restored cards render images without waiting
-  for (const [k, v] of Object.entries(cleanBundle)) {
+  for (const [k, v] of entries) {
+    if (k.endsWith('.pdf') || memoryMediaUrlCache.has(k)) continue;
     try {
       const bytes = base64ToUint8(v);
       const mime = normalizeMediaExtAndMime(k)?.mime || 'image/png';
@@ -757,7 +758,7 @@ export async function importMediaBundle(
     }
   }
   notifyMediaHydrated();
-  return count;
+  return entries.length;
 }
 
 /**

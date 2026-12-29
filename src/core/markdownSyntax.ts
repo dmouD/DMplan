@@ -22,6 +22,7 @@ export interface ClozeTokenInfo {
 
 // Keep quoted comparison signs in alt text and match src independently of data-src.
 export const markdownImageTag = /<(?:img|Image)\b((?:[^<>"']|"[^"]*"|'[^']*')*)>/g;
+export const markdownComment = /(?<!\\)<!--[\s\S]*?(?:-->|$)/g;
 
 export function parseJsxAttr(attrs: string, name: string): string | null {
   const attributes = /(?:^|\s)([\w:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|\{\s*(["'`])([\s\S]*?)\4\s*\})/g;
@@ -238,7 +239,7 @@ export function replaceClozeTokens(
 /** Extract without loading KaTeX, DOMPurify or the HTML renderer on import. */
 export function extractClozeItems(source: string): ClozeTokenInfo[] {
   if (!source.includes('{{')) return [];
-  const codeSafe = maskMarkdownCode(source);
+  const codeSafe = maskMarkdownCodeAndComments(source);
   const math = markdownMathRanges(codeSafe);
   const items: (ClozeTokenInfo & { offset: number })[] = [];
   const collect = (input: string, base: number, formula: boolean) => {
@@ -275,6 +276,10 @@ export function maskMarkdownCode(source: string): string {
   return replaceRanges(source, markdownCodeRanges(source), (_, raw) => raw.replace(/[^\n\r]/g, ' '));
 }
 
+export function maskMarkdownCodeAndComments(source: string): string {
+  return maskMarkdownCode(source).replace(markdownComment, (raw) => raw.replace(/[^\n\r]/g, ' '));
+}
+
 function quoteLines(prefix: string, spaces = 0): RegExp {
   const depth = prefix.split('>').length - 1;
   return new RegExp(`^(?: {0,3}>[ \\t]?){${depth}} {0,${spaces}}`, 'gm');
@@ -302,6 +307,31 @@ export function codeParts(range: MarkdownCodeRange, raw: string) {
   return { prefix, language: info.trim().split(/\s+/)[0], body: body.join('\n') };
 }
 
+function mathClose(source: string, close: string, from: number): number {
+  let at = source.indexOf(close, from);
+  while (at >= 0 && isEscapedAt(source, at)) at = source.indexOf(close, at + close.length);
+  return at;
+}
+
+// In $a$$b$ the middle dollars end one expression and begin the next.
+// Accept the run together so an unmatched currency sign before $$...$$
+// cannot consume the opening dollar of a display equation.
+function inlineDollarRun(source: string, start: number, ranges: MarkdownMathRange[]): number {
+  const before = ranges.length;
+  let open = start;
+  while (!/\s/.test(source[open + 1] ?? '')) {
+    const at = mathClose(source, '$', open + 1);
+    if (at <= open + 1 || /\s/.test(source[at - 1])) break;
+    const tex = source.slice(open + 1, at);
+    if (tex.includes('\n')) break;
+    ranges.push({ start: open, end: at + 1, tex, display: false });
+    if (source[at + 1] !== '$') return at + 1;
+    open = at + 1;
+  }
+  ranges.length = before;
+  return start + 1;
+}
+
 // Run after protecting code spans. Leave escaped currency and unmatched markers
 // in the prose. Display math may span lines, inline dollar math may not.
 export function markdownMathRanges(source: string): MarkdownMathRange[] {
@@ -312,14 +342,15 @@ export function markdownMathRanges(source: string): MarkdownMathRange[] {
     const token = match[0];
     const start = match.index;
     if (isEscapedAt(source, start)) continue;
+    if (token === '$') {
+      starts.lastIndex = inlineDollarRun(source, start, ranges);
+      continue;
+    }
     const from = starts.lastIndex;
-    if (token === '$' && /\s/.test(source[from] ?? '')) continue;
     const close = token === '\\(' ? '\\)' : token === '\\[' ? '\\]' : token;
-    let at = source.indexOf(close, from);
-    while (at >= 0 && isEscapedAt(source, at)) at = source.indexOf(close, at + close.length);
+    const at = mathClose(source, close, from);
     if (at <= from) continue;
     let tex = source.slice(from, at);
-    if (token === '$' && (tex.includes('\n') || /\s$/.test(tex) || source[at + 1] === '$')) continue;
     const display = token === '$$' || token === '\\[';
     if (tex.includes('\n')) {
       const line = source.slice(source.lastIndexOf('\n', start) + 1, start);

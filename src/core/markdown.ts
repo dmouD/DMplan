@@ -14,6 +14,7 @@ import {
   codeParts,
   extractClozeItems,
   markdownCodeRanges,
+  markdownComment,
   markdownImageTag,
   markdownMathRanges,
   parseJsxAttr,
@@ -202,6 +203,10 @@ export function renderRichMarkdown(
     return `${prefix}@@DMPLAN_CODE_${idx}@@`;
   });
 
+  // Retain the comment's Markdown block boundary while ignoring its draft
+  // formulas and clozes. Code examples are already protected above.
+  working = working.replace(markdownComment, '<!---->');
+
   // Protect raw SVG outside fences from Markdown line breaks.
   working = working.replace(/<svg[\s>][\s\S]*?<\/svg>/gi, (rawSvgMatch) => {
     const vaulted = vaultSafeSvgFigure(rawSvgMatch);
@@ -352,6 +357,17 @@ export function renderRichMarkdown(
     return `@@DMPLAN_CLOZE_${idx}@@`;
   });
 
+  // A plain placeholder can become a table row or a Setext heading. Only
+  // standalone blocks need a block-level marker. A one-line HTML comment
+  // ends at its own line and preserves surrounding quotes and list items.
+  working = working.replace(
+    /^((?: {0,3}>[ \t]?)*[ \t]*)(@@DMPLAN_(MATH|CODE)_(\d+)@@)[ \t]*$/gm,
+    (line, prefix, token, type, i) => {
+      const content = (type === 'MATH' ? mathVault : codeVault)[Number(i)];
+      return content?.startsWith('<div') ? prefix + '<!--dmplan-block:' + token + '-->' : line;
+    }
+  );
+
   const toc: TocItem[] = [];
   const renderer = new marked.Renderer();
   const defaultImage = renderer.image.bind(renderer);
@@ -417,6 +433,8 @@ export function renderRichMarkdown(
     tokenizer,
     renderer,
   }) as string;
+
+  html = html.replace(/<!--dmplan-block:(@@DMPLAN_(?:MATH|CODE)_\d+@@)-->/g, '$1');
 
   // A block restored inside a paragraph would leave empty paragraphs on
   // both sides. Keep paragraph wrappers for ordinary inline code and math.

@@ -267,7 +267,7 @@ export const ReaderWorkspace = memo(function ReaderWorkspace({
                           s.id === sectionId
                             ? {
                                 ...s,
-                                note: nextNote,
+                                note: typeof nextNote === 'function' ? nextNote(s.note ?? '') : nextNote,
                                 noteUpdatedAt: nowIso,
                               }
                             : s
@@ -289,7 +289,7 @@ export const ReaderWorkspace = memo(function ReaderWorkspace({
                   d.id === docId
                     ? {
                         ...d,
-                        docNote: nextDocNote,
+                        docNote: typeof nextDocNote === 'function' ? nextDocNote(d.docNote ?? '') : nextDocNote,
                         docNoteUpdatedAt: nowIso,
                         updatedAt: nowIso,
                       }
