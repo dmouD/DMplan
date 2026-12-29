@@ -173,6 +173,66 @@ func bDeviceID(t *testing.T, c *Client) string {
 	return p.DeviceID
 }
 
+func TestCloudChangesDuringPlanDownload(t *testing.T) {
+	for _, action := range []string{"auto", "pull", "restore"} {
+		t.Run(action, func(t *testing.T) {
+			keyring.MockInit()
+			dir := t.TempDir()
+			h, err := syncserver.New(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var advance atomic.Bool
+			var a *Client
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/v1/versions/2" && advance.Swap(false) {
+					// The other device adds a check-in after the head was read.
+					st, err := a.Sync(r.Context(), CloudSyncRequest{Action: "auto"})
+					if err != nil || st.Revision != 3 {
+						t.Errorf("concurrent update: %+v %v", st, err)
+					}
+				}
+				h.ServeHTTP(w, r)
+			}))
+			defer srv.Close()
+			original := testDB("初始", "light", "")
+			a = newDevice(t, dir, srv.URL, "A", original)
+			b := newDevice(t, dir, srv.URL, "B", original)
+			step(t, a, "push", 0, "synced")
+			step(t, b, "auto", 0, "synced")
+			withPlan := strings.Replace(original, `"tasks":[]`, `"tasks":[{"id":"t","title":"每日练习","dueDate":"2026-12-27","plan":{"schedule":"daily","tracking":"check","missed":"skip","startDate":"2026-12-27","records":{}}}]`, 1)
+			if _, err := a.store.Save(withPlan); err != nil {
+				t.Fatal(err)
+			}
+			step(t, a, "auto", 0, "synced")
+			withRecord := strings.Replace(withPlan, `"records":{}`, `"records":{"2026-12-27":{"amount":1}}`, 1)
+			if _, err := a.store.Save(withRecord); err != nil {
+				t.Fatal(err)
+			}
+			advance.Store(true)
+			st, err := b.Sync(t.Context(), CloudSyncRequest{Action: action, Revision: 2})
+			if action == "restore" {
+				if err != nil || st.Phase != "ready" || st.Remote.Revision != 3 {
+					t.Fatalf("historical restore should compare against the new head: %+v %v", st, err)
+				}
+				apply(t, b, st, "conflict")
+				step(t, New(b.store), "auto", 0, "conflict")
+				return
+			}
+			if !errors.Is(err, errConflict) || st.Ticket != "" {
+				t.Fatalf("staged a superseded download: %s %v", st.Phase, err)
+			}
+			if raw, err := b.store.ReadSyncSource(); err != nil || raw != original {
+				t.Fatal("stale download changed the local library", err)
+			}
+			apply(t, b, step(t, b, "auto", 0, "ready"), "synced")
+			if raw, err := b.store.ReadSyncSource(); err != nil || !strings.Contains(raw, `"2026-12-27":{"amount":1}`) {
+				t.Fatal("missing check-in after retry", err)
+			}
+		})
+	}
+}
+
 func TestMediaInterruptResumeAndVerifiedRestore(t *testing.T) {
 	keyring.MockInit()
 	dir := t.TempDir()
@@ -250,6 +310,44 @@ func TestMediaInterruptResumeAndVerifiedRestore(t *testing.T) {
 	if raw, _ := b.store.ReadSyncSource(); !strings.Contains(raw, "local") {
 		t.Fatal("corrupt transfer replaced local data")
 	}
+}
+
+func TestApplyRejectsChangedStagedMedia(t *testing.T) {
+	keyring.MockInit()
+	dir := t.TempDir()
+	h, err := syncserver.New(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	a := newDevice(t, dir, srv.URL, "A", testDB("A", "light", ""))
+	original := testDB("本机独有", "dark", "")
+	b := newDevice(t, dir, srv.URL, "B", original)
+	id, _, err := a.store.SaveMedia(".pdf", []byte("sample textbook"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.store.Save(testDB("教材", "light", "dmplan-media://"+id)); err != nil {
+		t.Fatal(err)
+	}
+	step(t, a, "push", 0, "synced")
+	for _, change := range []func(string) error{os.Remove, func(path string) error { return os.Truncate(path, 2) }} {
+		st := step(t, b, "pull", 1, "ready")
+		if err = change(filepath.Join(b.store.MediaDir(), id)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = b.Apply(st.Ticket); err == nil {
+			t.Fatal("applied an incomplete library")
+		}
+		if raw, err := b.store.ReadSyncSource(); err != nil || raw != original {
+			t.Fatal("incomplete local media replaced the original library", err)
+		}
+		if p, err := b.load(); err != nil || p.Base.Revision != 0 {
+			t.Fatal("incomplete library advanced the sync baseline", err)
+		}
+	}
+	apply(t, b, step(t, b, "pull", 1, "ready"), "synced")
 }
 
 func TestOfflineAndInvalidAddresses(t *testing.T) {

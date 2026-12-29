@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"dmplan/internal/store"
+	"dmplan/internal/syncproto"
 
 	"github.com/zalando/go-keyring"
 )
@@ -66,6 +67,7 @@ type prepared struct {
 	ticket   string
 	original string
 	database string
+	media    []syncproto.Asset
 	profile  profile
 	head     CloudVersion
 	digest   string

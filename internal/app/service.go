@@ -299,11 +299,11 @@ func (a *DMplanAPI) GetPlatformInfo() PlatformInfo {
 	}
 }
 
-// LoadDatabase reads the persisted JSON database string, or returns nil if empty/corrupt.
+// LoadDatabase reads the persisted JSON database string. Only a new workspace returns nil without an error.
 func (a *DMplanAPI) LoadDatabase() (*string, error) {
 	raw, primary, err := a.store.LoadWithSource()
-	if err == nil && !primary {
-		err = a.cloud.PauseAfterRecovery()
+	if !primary {
+		err = errors.Join(err, a.cloud.PauseAfterRecovery())
 	}
 	return raw, err
 }

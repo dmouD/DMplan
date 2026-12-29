@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -38,6 +39,7 @@ type mediaUploadSession struct {
 	ext       string
 	mimeType  string
 	written   int64
+	expected  int64
 	createdAt time.Time
 }
 
@@ -345,6 +347,7 @@ func (s *Store) BeginMediaUpload(extOrMime string, expectedBytes int64) (uploadI
 		ext:       ext,
 		mimeType:  mimeType,
 		written:   0,
+		expected:  expectedBytes,
 		createdAt: now,
 	}
 	s.uploadMu.Unlock()
@@ -407,6 +410,9 @@ func (s *Store) CommitMediaUpload(uploadID string) (mediaID string, mimeType str
 	}
 	if sess.written <= 0 {
 		return "", "", errors.New("empty media payload")
+	}
+	if sess.expected > 0 && sess.written != sess.expected {
+		return "", "", fmt.Errorf("media upload size mismatch: received %d bytes, expected %d", sess.written, sess.expected)
 	}
 
 	sum := sess.hasher.Sum(nil)
@@ -564,12 +570,21 @@ func (s *Store) ExportAllMediaBase64() (map[string]string, error) {
 			continue
 		}
 		info, infoErr := entry.Info()
-		if infoErr != nil || info.Size() <= 0 || info.Size() > maxInlineBackupMediaBytes {
+		if infoErr != nil {
+			return nil, infoErr
+		}
+		if info.Size() > maxInlineBackupMediaBytes {
 			continue
 		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return nil, fmt.Errorf("附件无法读取或为空：%s", name)
+		}
 		raw, readErr := os.ReadFile(filepath.Join(s.MediaDir(), name))
-		if readErr != nil || len(raw) == 0 || len(raw) > maxInlineBackupMediaBytes {
-			continue
+		if readErr != nil {
+			return nil, readErr
+		}
+		if int64(len(raw)) != info.Size() {
+			return nil, fmt.Errorf("导出时附件大小发生变化：%s", name)
 		}
 		out[name] = "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(raw)
 	}
@@ -589,49 +604,96 @@ func (s *Store) ImportMediaBase64(bundle map[string]string) (int, error) {
 		return 0, err
 	}
 
-	imported := 0
+	// Validate the entire bundle before exposing any files to the current library.
+	// Stage one decoded attachment at a time to bound peak memory for large backups.
+	stage, err := os.MkdirTemp(mediaDir, ".restore-")
+	if err != nil {
+		return 0, err
+	}
+	defer os.RemoveAll(stage)
+	seen := make(map[string]bool, len(bundle))
+	var pending []string
 	for rawID, encoded := range bundle {
 		cleanID := strings.ToLower(strings.TrimSpace(rawID))
-		if !IsValidMediaID(cleanID) {
-			continue
+		if !IsValidMediaID(cleanID) || seen[cleanID] {
+			return 0, errors.New("备份中的附件 ID 无效或重复")
 		}
+		seen[cleanID] = true
 		b64 := strings.TrimSpace(encoded)
 		if comma := strings.IndexByte(b64, ','); comma >= 0 && strings.HasPrefix(strings.ToLower(b64[:comma]), "data:") {
 			b64 = b64[comma+1:]
 		}
 		raw, decErr := base64.StdEncoding.DecodeString(b64)
 		if decErr != nil || len(raw) == 0 || len(raw) > maxMediaBytes {
-			continue
+			return 0, fmt.Errorf("备份附件内容无效：%s", cleanID)
 		}
 		targetPath := filepath.Join(mediaDir, cleanID)
-		if err := s.writeFileAtomic(targetPath, raw, 0o644); err != nil {
-			return imported, err
+		// Old browser backups can have non-SHA media IDs. Compare the bytes
+		// instead of assuming a particular hash format for existing attachments.
+		if info, err := os.Lstat(targetPath); err == nil {
+			if info.Mode().IsRegular() && info.Size() == int64(len(raw)) {
+				existing, err := os.ReadFile(targetPath)
+				if err != nil {
+					return 0, err
+				}
+				if bytes.Equal(existing, raw) {
+					continue
+				}
+			}
+			return 0, fmt.Errorf("同名附件内容不同，未覆盖本机文件：%s", cleanID)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return 0, err
 		}
-		imported++
+		if err := os.WriteFile(filepath.Join(stage, cleanID), raw, 0o644); err != nil {
+			return 0, err
+		}
+		pending = append(pending, cleanID)
 	}
-	return imported, nil
+	for i, id := range pending {
+		if err := s.rename(filepath.Join(stage, id), filepath.Join(mediaDir, id)); err != nil {
+			for _, added := range pending[:i] {
+				_ = os.Remove(filepath.Join(mediaDir, added))
+			}
+			return 0, err
+		}
+	}
+	return len(bundle), nil
 }
+
+var errInvalidStore = errors.New("本地学习库文件内容损坏")
 
 // Load reads dmplan-store.json, falling back to dmplan-store.json.bak if missing or invalid JSON.
 // Returns (nil, nil) when neither exists or contains valid JSON. Does not create directories or files.
 func (s *Store) Load() (*string, error) {
 	raw, _, err := s.LoadWithSource()
+	if errors.Is(err, errInvalidStore) {
+		return nil, nil
+	}
 	return raw, err
 }
 
-// LoadWithSource also reports whether the primary was valid. A recovered
-// .bak or a fresh workspace must not automatically overwrite a paired cloud.
+// LoadWithSource reports a fresh workspace only when both files are missing.
+// A read error must not trigger initialization or replace a temporarily
+// inaccessible primary with an older backup.
 func (s *Store) LoadWithSource() (*string, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if raw, ok := readValidJSON(s.FilePath()); ok {
-		return &raw, true, nil
+	primary, err := readValidJSON(s.FilePath())
+	if err != nil && !errors.Is(err, errInvalidStore) {
+		return nil, false, err
 	}
-	if raw, ok := readValidJSON(s.BackupFilePath()); ok {
-		return &raw, false, nil
+	if primary != "" {
+		return &primary, true, nil
 	}
-	return nil, false, nil
+	backup, backupErr := readValidJSON(s.BackupFilePath())
+	if backupErr != nil {
+		return nil, false, backupErr
+	}
+	if backup != "" {
+		return &backup, false, nil
+	}
+	return nil, false, err
 }
 
 // Save validates jsonString as a JSON object, writes atomically via .tmp, preserves a valid
@@ -665,17 +727,12 @@ func (s *Store) Save(jsonString string) (SaveResult, error) {
 		}
 	}()
 
-	if existingValid, ok := readValidJSON(storePath); ok {
-		if err := s.writeFileAtomic(backupPath, []byte(existingValid), 0o644); err != nil {
-			return SaveResult{}, err
-		}
-	}
-
-	if err := s.renameWithFallback(tmpPath, storePath, 0o644); err != nil {
+	existingValid, err := readValidJSON(storePath)
+	if err != nil && !errors.Is(err, errInvalidStore) {
 		return SaveResult{}, err
 	}
-	tmpMoved = true
-
+	// An error returned to the UI must not leave a restored database active
+	// on disk while the user is still looking at the previous library.
 	backupsDir := s.BackupsDir()
 	if err := os.MkdirAll(backupsDir, 0o755); err != nil {
 		return SaveResult{}, err
@@ -683,11 +740,42 @@ func (s *Store) Save(jsonString string) (SaveResult, error) {
 
 	todayKey := s.now().UTC().Format("2006-01-02")
 	dailySnap := filepath.Join(backupsDir, fmt.Sprintf("dmplan-%s.json", todayKey))
-	if _, ok := readValidJSON(dailySnap); !ok {
+	snapshot, err := os.ReadFile(dailySnap)
+	missing := errors.Is(err, os.ErrNotExist)
+	if err != nil && !missing {
+		return SaveResult{}, err
+	}
+	wroteSnapshot := missing || !isValidJSONObject(snapshot)
+	if wroteSnapshot {
 		if err := s.writeFileAtomic(dailySnap, payload, 0o644); err != nil {
 			return SaveResult{}, err
 		}
 	}
+
+	// The daily file belongs to the first successful save. If a later step
+	// fails, roll back only our own write, preserving any pre-existing file.
+	failSave := func(cause error) (SaveResult, error) {
+		if !wroteSnapshot {
+			return SaveResult{}, cause
+		}
+		current, readErr := os.ReadFile(dailySnap)
+		if readErr != nil || !bytes.Equal(current, payload) {
+			return SaveResult{}, errors.Join(cause, readErr)
+		}
+		if missing {
+			return SaveResult{}, errors.Join(cause, os.Remove(dailySnap))
+		}
+		return SaveResult{}, errors.Join(cause, s.writeFileAtomic(dailySnap, snapshot, 0o644))
+	}
+	if existingValid != "" {
+		if err := s.writeFileAtomic(backupPath, []byte(existingValid), 0o644); err != nil {
+			return failSave(err)
+		}
+	}
+	if err := s.renameWithFallback(tmpPath, storePath, 0o644); err != nil {
+		return failSave(err)
+	}
+	tmpMoved = true
 
 	return SaveResult{
 		Ok:   true,
@@ -730,15 +818,19 @@ func isValidJSONObject(data []byte) bool {
 	return obj != nil
 }
 
-func readValidJSON(path string) (string, bool) {
+// Only a missing file returns an empty string without an error.
+func readValidJSON(path string) (string, error) {
 	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
 	if err != nil {
-		return "", false
+		return "", err
 	}
 	if !isValidJSONObject(data) {
-		return "", false
+		return "", errInvalidStore
 	}
-	return string(data), true
+	return string(data), nil
 }
 
 func copyFile(src, dst string, perm os.FileMode) error {
