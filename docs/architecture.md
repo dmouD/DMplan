@@ -1,6 +1,6 @@
 # DMplan 仓库架构与模块职责指南
 
-本文档面向 **DMplan (`v1.1.7`)** 开发者与维护者，基于当前仓库源码梳理整体系统架构、双模运行拓扑、目录布局、Go 桌面宿主与后端模块、React/TypeScript 前端核心引擎与 UI 组件边界、样式与安全策略，以及测试与打包基础设施的职责分工。
+本文档面向 **DMplan (`v1.2.0`)** 开发者与维护者，基于当前仓库源码梳理整体系统架构、双模运行拓扑、目录布局、Go 桌面宿主与后端模块、React/TypeScript 前端核心引擎与 UI 组件边界、样式与安全策略，以及测试与打包基础设施的职责分工。
 
 > 相关文档：
 > - 构建、交叉编译、签名与安装说明：[`build-and-packaging.md`](./build-and-packaging.md)
@@ -104,7 +104,7 @@ studyplan_app/
 ├── .gitignore                          # 忽略 node_modules/、dist/、dist-release/、build/{windows-amd64,linux-amd64,smoke-artifacts}、*.apk、mygo-update.key 等
 ├── .npmrc                              # npm/pnpm 国内镜像源（registry.npmmirror.com）
 ├── AGENTS.md                           # 协作分支策略、Conventional Commits 规范与工具链说明
-├── CHANGELOG.md                        # 版本变更记录（当前为 1.1.7）
+├── CHANGELOG.md                        # 版本变更记录（当前为 1.2.0）
 ├── README.md                           # 项目主说明文档
 ├── components.json                     # shadcn/ui 配置（style: new-york, rsc: false, tsx: true, iconLibrary: lucide）
 ├── go.mod                              # Go 1.27.4 模块声明（module dmplan, require github.com/egoist/mygo v0.10.0）
@@ -112,7 +112,7 @@ studyplan_app/
 ├── index.html                          # 前端 HTML 入口，配置严格离线 CSP 与挂载节点 #root
 ├── main.go                             # Go 桌面宿主入口：fallback FS、--smoke-test、单实例锁、窗口与 URL 守卫
 ├── main_test.go                        # main.go 导航守卫单元测试（TestHandleWillNavigate_SchemeGuard）
-├── mygo.config.ts                      # MyGo v0.10.0 配置（版本 1.1.7、输出目录、绑定目标 src/mygo.ts、Ed25519 公钥与 GitHub 仓库）
+├── mygo.config.ts                      # MyGo v0.10.0 配置（版本 1.2.0、输出目录、绑定目标 src/mygo.ts、Ed25519 公钥与 GitHub 仓库）
 ├── package.json                        # 前端依赖与脚本清单（dev/build/generate/dist/test/typecheck）
 ├── pnpm-lock.yaml                      # pnpm 依赖锁定文件
 ├── pnpm-workspace.yaml                 # pnpm 工作区与 allowBuilds（esbuild）白名单
@@ -200,7 +200,10 @@ studyplan_app/
 │       ├── PassageResizableSplit.tsx   # 长文左读右记可拖拽调宽分隔条与宽度记忆 Hook
 │       ├── PdfCanvasReader.tsx         # 离线高清原版 PDF 页面画布与可选文字层阅读器
 │       ├── PlannerDatePicker.tsx       # 视口自适应悬浮完整月历选择器（含快捷日期与当日计划状态点）
-│       ├── PlannerFocusView.tsx        # 当日学习任务清单、番茄钟严格锁全屏遮罩与假期顺延
+│       ├── PlanBoard.tsx               # 按日、区间、习惯与月历视图，保留单次任务快捷入口
+│       ├── PlanEditorDialog.tsx        # 创建与编辑计划，校验排期并预览建议量
+│       ├── PlanTaskRow.tsx             # 今日学习和计划页共享进度与联动操作
+│       ├── PlannerFocusView.tsx        # 学习计划、番茄钟严格锁全屏遮罩与假期顺延
 │       ├── ReaderWorkspace.tsx         # 书架整理、摘录制卡、批注与笔记写入
 │       ├── ReaderStudio.tsx            # 渐进精读工作台（书架收纳、4 色荧光染色、对开分屏笔记本与 .md 笔记导出）
 │       ├── RichContent.tsx             # 封装 renderRichMarkdown、非侵入式高亮染色与 Lightbox 放大预览
@@ -251,15 +254,15 @@ studyplan_app/
 
 | 文件 | 关键配置与职责 |
 | :--- | :--- |
-| [`package.json`](../package.json) | 声明包名 `dmplan`、版本 `1.1.7`、全部脚本（`dev`, `dev:desktop`, `generate`, `build:web`, `build:win`, `build:linux`, `dist:stage`, `dist:all`, `preview`, `test`, `test:watch`, `typecheck`）及前后端 JS 依赖 |
+| [`package.json`](../package.json) | 声明包名 `dmplan`、版本 `1.2.0`、全部脚本（`dev`, `dev:desktop`, `generate`, `build:web`, `build:win`, `build:linux`, `dist:stage`, `dist:all`, `preview`, `test`, `test:watch`, `typecheck`）及前后端 JS 依赖 |
 | [`go.mod`](../go.mod) | 声明 `module dmplan`、`go 1.27.4` 与 `github.com/egoist/mygo v0.10.0`（间接依赖含 `ebitengine/purego`、`golang.org/x/net`、`golang.org/x/text`） |
-| [`mygo.config.ts`](../mygo.config.ts) | 配置 MyGo 应用标识 `com.dmplan.studyapp`、版本 `1.1.7`、产物目录 `build/`、前端目录 `dist/`、绑定生成路径 `src/mygo.ts`、开发地址 `http://127.0.0.1:5178`、Ed25519 `updates.publicKey`、GitHub 仓库 `dmouD/DMplan` 及 `deltas: 3` |
+| [`mygo.config.ts`](../mygo.config.ts) | 配置 MyGo 应用标识 `com.dmplan.studyapp`、版本 `1.2.0`、产物目录 `build/`、前端目录 `dist/`、绑定生成路径 `src/mygo.ts`、开发地址 `http://127.0.0.1:5178`、Ed25519 `updates.publicKey`、GitHub 仓库 `dmouD/DMplan` 及 `deltas: 3` |
 | [`tsconfig.json`](../tsconfig.json) | 启用 `strict: true`、`jsx: "react-jsx"`、`noEmit: true`，包含 `src` 与 `tests`，定义路径别名 `@/* -> ./src/*` |
 | [`vite.config.ts`](../vite.config.ts) | 设置 `base: './'`、React 与 `@tailwindcss/vite` 插件、`@` 别名、开发端口 `5178`、预览端口 `4178`、构建输出 `dist/`，以及 Vitest `jsdom` 测试配置 |
 | [`components.json`](../components.json) | shadcn/ui CLI 元数据（`style: "new-york"`、`rsc: false`、`tsx: true`、`css: "src/styles/globals.css"`、`iconLibrary: "lucide"`） |
 | [`index.html`](../index.html) | 设置 `lang="zh-CN"`、严格离线 CSP `<meta>`、引用 `./dmplan-icon.svg` 与 `/src/main.tsx` |
 | [`.agents/skills.json`](../.agents/skills.json) | 将本地 AI 技能扫描目录注册为 `docs/skills` |
-| [`CHANGELOG.md`](../CHANGELOG.md) | 维护发版说明（当前记录 `1.1.7` 特性清单） |
+| [`CHANGELOG.md`](../CHANGELOG.md) | 维护发版说明（当前记录 `1.2.0` 特性清单） |
 | [`AGENTS.md`](../AGENTS.md) | 维护分支保护、`rebase` 同步要求与 Conventional Commits 格式约定 |
 
 ---
@@ -379,7 +382,7 @@ DMplanDatabase (schemaVersion = 1)
  ├── documents: ReadingDocument[]  # 精读文档（markdown 原文 + sections: ReadingSection[] + lastSectionId + folderId）
  ├── readerFolders?: ReaderFolder[] # 精读工作台书架文件夹（name, color, collapsed, createdAt）
  ├── reviewLogs: ReviewLogEntry[]  # 复习日志（rating 1..4、前后稳定性、dateKey、isSameDayConsolidation、isPractice）
- ├── tasks: PlanTask[]             # 学习任务（dueDate, priority, estimatedMinutes, linkedDeckId/linkedDocId）
+ ├── tasks: PlanTask[]             # 单次任务和可选 plan 定义，records 按本地自然日保存
  ├── focusSessions: FocusSession[] # 专注记录（pomodoro | immersive | reading）
  └── settings: AppSettings         # 外观（theme/fontScale/readerWidth）、算法（ssp-mmc | fsrs）、专注、教程与更新器配置
 ```
@@ -389,6 +392,15 @@ DMplanDatabase (schemaVersion = 1)
 ---
 
 ## 5. 前端核心领域引擎（`src/core/`）
+
+### 计划排期、进度与兼容性
+
+普通单次任务继续用 `dueDate` 和 `completed`。新计划在同一条 `PlanTask` 中保存 `plan`，包含执行频率、起止日期、ISO 星期、完成方式、漏做策略和手动记录。每个日期只存实际数量或已勾选的步骤 ID，无截止日期时也无需生成未来任务。备份与自建云同步继续使用现有的 `tasks` 数组与版本 1 的学习库结构。
+
+- [planSchedule.ts](../src/core/planSchedule.ts) 将自然日转为日期序号，按执行日计算剩余天数和建议量，按有记录的日期建立累计值。日历可复用同一份记录索引。
+- [planLinks.ts](../src/core/planLinks.ts) 从首次评分、标熟时间、已结束的番茄钟、章节完成时间和 PDF 每日最远页读取实际进度。学习上限仍由原调度逻辑管理。
+- [planView.ts](../src/core/planView.ts) 为今日清单、侧栏和计划面板提供同一日期的任务及完成数。展示对象单独保留原始任务，避免把某一天的达标状态保存为整个计划的完成状态。
+- [planValidation.ts](../src/core/planValidation.ts) 与 [plans.go](../internal/syncproto/plans.go) 检查导入和同步的日期、步骤、记录及进度字段。初始读取异常时，自动保存、退出写入及同步暂停，显式恢复有效备份后可继续保存。
 
 `src/core/` 包含 TypeScript 领域逻辑和 React Hook。桌面功能由 [storage.ts](../src/core/storage.ts) 适配，可在浏览器或 `jsdom` 中使用替身验证。
 

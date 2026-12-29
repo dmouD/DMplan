@@ -1,6 +1,7 @@
 import { memo, type Dispatch, type SetStateAction } from 'react';
-import { createInitialFSRSState } from '../core/fsrs';
+import { createInitialFSRSState, toLocalDateKey } from '../core/fsrs';
 import { exportDocumentNotesToMarkdown } from '../core/importer';
+import { getPdfProgressBaseline, recordPdfProgress, toggleSectionCompletion } from '../core/planLinks';
 import type {
   DMplanDatabase,
   HighlightColor,
@@ -30,7 +31,23 @@ export const ReaderWorkspace = memo(function ReaderWorkspace({
       db={db}
       initialDocId={initialDocId}
       onSelectDoc={onSelectDoc}
-      onToggleSectionDone={(docId, secId) =>
+      onPdfPageViewed={(docId, page) => {
+        const now = new Date();
+        setDb((prev) => {
+          const current = prev?.documents.find(doc => doc.id === docId);
+          if (!prev || !current) return prev;
+          const next = recordPdfProgress(current, page, toLocalDateKey(now));
+          if (next === current) return prev;
+          return {
+            ...prev,
+            documents: prev.documents.map(doc =>
+              doc === current ? { ...next, updatedAt: now.toISOString() } : doc
+            ),
+          };
+        });
+      }}
+      onToggleSectionDone={(docId, secId) => {
+        const timestamp = new Date().toISOString();
         setDb((prev) =>
           prev
             ? {
@@ -39,10 +56,11 @@ export const ReaderWorkspace = memo(function ReaderWorkspace({
                   doc.id === docId
                     ? {
                         ...doc,
+                        updatedAt: timestamp,
                         lastSectionId: secId,
                         sections: doc.sections.map((s) =>
                           s.id === secId
-                            ? { ...s, completed: !s.completed }
+                            ? toggleSectionCompletion(s, timestamp)
                             : s
                         ),
                       }
@@ -50,13 +68,14 @@ export const ReaderWorkspace = memo(function ReaderWorkspace({
                 ),
               }
             : prev
-        )
-      }
+        );
+      }}
       onAddHighlightCard={({
         docId,
         sectionId,
         deckId,
         quote,
+        cardMarkdown,
         note,
         color = 'emerald',
         prefix,
@@ -112,12 +131,13 @@ export const ReaderWorkspace = memo(function ReaderWorkspace({
               }
             }
 
+            const answer = cardMarkdown ?? quote;
             createdCard = {
               id: newCardId,
               deckId: resolvedDeckId,
               cardType: 'cloze',
-              title: `精读摘录 · ${quote.slice(0, 22)}`,
-              front: `{{c1::${quote}::核心要点}}`,
+              title: `精读摘录 · ${answer.slice(0, 22)}`,
+              front: `{{c1::${answer}::核心要点}}`,
               back: note || '源自长文精读工作台重点摘录',
               tags: ['精读摘录'],
               sourceDocId: docId,
@@ -503,7 +523,13 @@ export const ReaderWorkspace = memo(function ReaderWorkspace({
                 ...prev,
                 documents: prev.documents.map((d) =>
                   d.id === docId
-                    ? { ...d, ...patch, updatedAt: nowIso }
+                    ? {
+                        ...d,
+                        // A table-of-contents jump can precede the first loaded PDF frame.
+                        ...(patch.lastPdfPage == null ? {} : { pdfProgressBaseline: getPdfProgressBaseline(d) }),
+                        ...patch,
+                        updatedAt: nowIso,
+                      }
                     : d
                 ),
               }

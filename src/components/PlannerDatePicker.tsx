@@ -7,6 +7,7 @@ interface PlannerDatePickerProps {
   value: string;
   onChange: (nextDate: string) => void;
   todayKey: string;
+  summaryForDate?: (date: string) => { total: number; pending: number };
   taskSummaryByDate?: Record<string, { total: number; pending: number }>;
   className?: string;
 }
@@ -35,7 +36,7 @@ function formatDateKey(year: number, month: number, day: number): string {
   ).padStart(2, '0')}`;
 }
 
-function addDaysToKey(baseKey: string, offsetDays: number): string {
+export function addDaysToKey(baseKey: string, offsetDays: number): string {
   const { year, month, day } = parseDateKey(baseKey);
   return formatDateKey(year, month, day + offsetDays);
 }
@@ -59,7 +60,7 @@ interface CalendarCell {
   inCurrentMonth: boolean;
 }
 
-function buildMonthGrid(year: number, month: number): CalendarCell[] {
+export function buildMonthGrid(year: number, month: number): CalendarCell[] {
   // Monday-first index: Mon=0 ... Sun=6
   const firstOfMonth = new Date(year, month - 1, 1);
   const leadingCount = (firstOfMonth.getDay() + 6) % 7;
@@ -86,6 +87,7 @@ export const PlannerDatePicker: React.FC<PlannerDatePickerProps> = ({
   onChange,
   todayKey,
   taskSummaryByDate,
+  summaryForDate,
   className,
 }) => {
   const parsedValue = useMemo(() => parseDateKey(value || todayKey), [value, todayKey]);
@@ -177,6 +179,7 @@ export const PlannerDatePicker: React.FC<PlannerDatePickerProps> = ({
   const handleSelectDate = (nextKey: string) => {
     onChange(nextKey);
     setOpen(false);
+    triggerRef.current?.focus({ preventScroll: true });
   };
 
   const quickPresets = [
@@ -193,7 +196,7 @@ export const PlannerDatePicker: React.FC<PlannerDatePickerProps> = ({
         type="button"
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={`截止日期 ${value || todayKey}`}
+        aria-label={`查看日期 ${value || todayKey}`}
         data-testid="planner-due-date-trigger"
         onClick={() => setOpen((prev) => !prev)}
         className={cn(
@@ -230,7 +233,7 @@ export const PlannerDatePicker: React.FC<PlannerDatePickerProps> = ({
           <div
             ref={popoverRef}
             role="dialog"
-            aria-label="选择计划截止日期"
+            aria-label="选择计划日期"
             data-testid="planner-calendar-popover"
             style={{ top: coords.top, left: coords.left }}
             className="fixed z-50 w-[296px] rounded-xl border bg-popover p-3.5 text-popover-foreground shadow-float animate-modal-in select-none"
@@ -280,13 +283,16 @@ export const PlannerDatePicker: React.FC<PlannerDatePickerProps> = ({
               {cells.map((cell) => {
                 const isSelected = cell.key === value;
                 const isToday = cell.key === todayKey;
-                const summary = taskSummaryByDate?.[cell.key];
+                const summary = summaryForDate?.(cell.key) ?? taskSummaryByDate?.[cell.key];
                 const hasTasks = Boolean(summary && summary.total > 0);
                 return (
                   <button
                     key={cell.key}
                     type="button"
                     data-date-key={cell.key}
+                    aria-pressed={isSelected}
+                    aria-current={isToday ? 'date' : undefined}
+                    aria-label={`${cell.key}，${summary?.total ? `已完成 ${summary.total - summary.pending} / ${summary.total} 项` : '暂无任务'}`}
                     onClick={() => handleSelectDate(cell.key)}
                     className={cn(
                       'relative inline-flex h-8 w-full cursor-pointer items-center justify-center rounded-lg text-xs font-semibold tabular-nums transition-all duration-150 outline-none focus-visible:ring-2 focus-visible:ring-ring',

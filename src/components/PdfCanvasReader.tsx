@@ -50,6 +50,7 @@ interface PdfCanvasReaderProps {
   noteTitleHint?: string;
   onChangeNote?: (nextNote: string) => void;
   onPageChange?: (page: number) => void;
+  onPageViewed?: (lastVisiblePage: number) => void;
   onLayoutMetaChange?: (patch: {
     pdfPageLayout?: PdfPageLayout;
     pdfSpreadCoverSolo?: boolean;
@@ -299,6 +300,7 @@ export const PdfCanvasReader: React.FC<PdfCanvasReaderProps> = ({
   noteTitleHint = '本章随手记',
   onChangeNote,
   onPageChange,
+  onPageViewed,
   onLayoutMetaChange,
   onSwitchToReflow,
   onAppendQuoteToNote,
@@ -517,8 +519,19 @@ export const PdfCanvasReader: React.FC<PdfCanvasReaderProps> = ({
     }
   }, [jumpRequest, docId, numPages, onPageChange, pageLayout, scrollStageToPage]);
 
-  // Reset initial page & per-book layout preferences ONLY when switching to a different document ID!
   const prevDocIdRef = useRef<string>(docId);
+  // Reading progress includes the opening spread and its right-hand page.
+  // Keep it separate from the navigation anchor so a spread never jumps ahead.
+  const lastViewed = useRef<{ docId: string; page: number } | null>(null);
+  useEffect(() => {
+    if (!onPageViewed || loading || loadError || prevDocIdRef.current !== docId) return;
+    const page = spreadPages[spreadPages.length - 1];
+    if (lastViewed.current?.docId === docId && lastViewed.current.page === page) return;
+    lastViewed.current = { docId, page };
+    onPageViewed(page);
+  }, [docId, loading, loadError, spreadPages, onPageViewed]);
+
+  // Reset initial page & per-book layout preferences ONLY when switching to a different document ID!
   useEffect(() => {
     if (prevDocIdRef.current !== docId) {
       prevDocIdRef.current = docId;

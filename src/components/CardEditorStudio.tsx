@@ -27,6 +27,7 @@ import {
 } from '../types/models';
 import { buildDeckTree, DeckNode } from '../core/analytics';
 import { createInitialFSRSState } from '../core/fsrs';
+import { extractClozeItems, markdownCodeRanges } from '../core/markdownSyntax';
 import {
   ImportSourceItem,
   planHierarchicalImport,
@@ -181,6 +182,11 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
     editingCard?.masks || []
   );
   const [previewReveal, setPreviewReveal] = useState(false);
+  const [revealedPreviewKeys, setRevealedPreviewKeys] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    setRevealedPreviewKeys((prev) => (prev.size ? new Set() : prev));
+  }, [front, editingCard?.id, previewReveal]);
 
   // Dragging occlusion rectangle state
   const imgWrapRef = useRef<HTMLDivElement | null>(null);
@@ -256,17 +262,25 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
     prevEditingCardRef.current = editingCard;
   }, [editingCard, defaultDeckId, db.decks]);
 
-  const insertAroundSelection = (prefix: string, suffix: string, fallback: string) => {
+  const insertAroundSelection = (
+    prefix: string,
+    suffix: string,
+    fallback: string,
+    validate?: (updated: string, selected: string) => boolean
+  ) => {
     const el = frontTextareaRef.current;
     if (!el) {
       setFront((prev) => `${prev}${prefix}${fallback}${suffix}`);
-      return;
+      return true;
     }
     const start = el.selectionStart;
     const end = el.selectionEnd;
-    const selected = front.slice(start, end) || fallback;
+    // Textarea offsets refer to its LF-normalized value even for pasted CRLF text.
+    const source = el.value;
+    const selected = source.slice(start, end) || fallback;
     const updated =
-      front.slice(0, start) + prefix + selected + suffix + front.slice(end);
+      source.slice(0, start) + prefix + selected + suffix + source.slice(end);
+    if (validate && !validate(updated, selected)) return false;
     setFront(updated);
     requestAnimationFrame(() => {
       el.focus();
@@ -275,16 +289,49 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
         start + prefix.length + selected.length
       );
     });
+    return true;
   };
 
   const handleInsertCloze = () => {
-    const existingNums = Array.from(front.matchAll(/\{\{c(\d+)::/g)).map((m) =>
-      Number(m[1])
+    const el = frontTextareaRef.current;
+    if (!el) return;
+    setInlineError(null);
+    const source = el.value;
+    let { selectionStart: start, selectionEnd: end } = el;
+    const code = markdownCodeRanges(source);
+    for (const span of code) {
+      if (end <= span.start || start >= span.end) continue;
+      if (span.kind !== 'inline') {
+        reportError('代码块会原样显示。请将要挖空的内容放到代码块外。');
+        return;
+      }
+      if (start <= span.start && end >= span.end) continue;
+      const ticks = /^`+/.exec(source.slice(span.start))?.[0].length ?? 1;
+      if (start !== span.start + ticks || end !== span.end - ticks) {
+        reportError('请选择整段行内代码后再挖空，避免破坏反引号。');
+        return;
+      }
+      // Keep inline code inside the answer, never insert visible cloze syntax into code.
+      start = span.start;
+      end = span.end;
+      el.setSelectionRange(start, end);
+    }
+    const existing = extractClozeItems(source);
+    const nextIdx = existing.reduce(
+      (next, item) => Math.max(next, item.groupIndex + 1), 1
     );
-    const nextIdx =
-      existingNums.length > 0 ? Math.max(...existingNums) + 1 : 1;
-    if (cardType === 'basic') setCardType('cloze');
-    insertAroundSelection(`{{c${nextIdx}::`, '}}', '关键概念');
+    // A final empty hint keeps the last "::" in std::vector part of the answer.
+    const suffix = source.slice(start, end).includes('::') ? '::}}' : '}}';
+    const inserted = insertAroundSelection(`{{c${nextIdx}::`, suffix, '关键概念', (updated, selected) => {
+      const items = extractClozeItems(updated);
+      const added = items.find((item) => item.groupIndex === nextIdx);
+      if (items.length !== existing.length + 1 || added?.answer !== selected.trim()) {
+        reportError('请完整选中答案，避免跨越公式边界或在已有挖空中重复挖空。');
+        return false;
+      }
+      return true;
+    });
+    if (inserted && cardType === 'basic') setCardType('cloze');
   };
 
   const insertSnippetAtCursor = (field: 'front' | 'back', snippet: string) => {
@@ -458,22 +505,21 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
       .filter(Boolean);
 
     const card: StudyCard = {
+      ...editingCard,
       id:
         editingCard?.id ||
         `card_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
       deckId: deckId || db.decks[0]?.id || 'deck_default',
       cardType,
       title: title.trim() || undefined,
-      front: front.trim() || title.trim() || '图片遮罩卡',
-      back: back.trim(),
+      front: front.trim() ? front : title.trim() || '图片遮罩卡',
+      back,
       mnemonic: mnemonic.trim() || undefined,
       options: cardType === 'choice' ? options : undefined,
       imageDataUrl: cardType === 'occlusion' ? imageDataUrl : undefined,
       masks: cardType === 'occlusion' ? masks : undefined,
       checkpoints: cardType === 'passage' ? checkpoints : undefined,
       tags,
-      starred: editingCard?.starred,
-      sourceDocId: editingCard?.sourceDocId,
       createdAt: editingCard?.createdAt || nowIso,
       updatedAt: nowIso,
       fsrs: editingCard?.fsrs || createInitialFSRSState(now),
@@ -954,6 +1000,11 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                     value={front}
                     onChange={(e) => setFront(e.target.value)}
                   />
+                  {inlineError && (
+                    <Alert variant="destructive" role="alert">
+                      <AlertDescription>{inlineError}</AlertDescription>
+                    </Alert>
+                  )}
                 </div>
 
                 {/* Image Occlusion Interactive Drawer */}
@@ -1217,7 +1268,19 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
             <Separator />
             <CardContent className="px-5">
               {front.trim() ? (
-                <RichContent markdown={front} revealAllCloze={previewReveal} />
+                <RichContent
+                  markdown={front}
+                  revealAllCloze={previewReveal}
+                  revealedClozeKeys={revealedPreviewKeys}
+                  onToggleClozeKey={previewReveal ? undefined : (key) => {
+                    setRevealedPreviewKeys((prev) => {
+                      const next = new Set(prev);
+                      if (next.has(key)) next.delete(key);
+                      else next.add(key);
+                      return next;
+                    });
+                  }}
+                />
               ) : (
                 <Empty className="border border-dashed p-6 md:p-8">
                   <EmptyHeader>

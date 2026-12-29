@@ -72,6 +72,7 @@ export interface StudyCard {
   checkpoints?: string[];           // Self-check bullet points for long-form passages
   tags: string[];
   starred?: boolean;
+  masteredAt?: string; // ISO timestamp of manual mastery, independent of later card edits
   sourceDocId?: string;
   sourceSectionId?: string;
   createdAt: string;
@@ -101,6 +102,7 @@ export interface ReadingSection {
   level: number;
   content: string;
   completed: boolean;
+  completedAt?: string; // ISO timestamp, absent on older imported sections
   highlights: PassageHighlight[];
   note?: string;
   noteUpdatedAt?: string;
@@ -146,6 +148,8 @@ export interface ReadingDocument {
   sourceMediaUri?: string;
   pageCount?: number;
   lastPdfPage?: number;
+  pdfProgressBaseline?: number; // furthest page known before dated progress was available
+  pdfProgressByDate?: Record<string, number>;
   preferredPdfMode?: 'canvas' | 'reflow';
   pdfPageLayout?: PdfPageLayout;
   pdfSpreadCoverSolo?: boolean;
@@ -182,6 +186,44 @@ export interface ReviewLogEntry {
   isPractice?: boolean; // Voluntary practice, excluded from scheduled reviews and repeats
 }
 
+export type PlanSchedule = 'once' | 'range' | 'daily' | 'weekly';
+export type PlanTracking = 'check' | 'quantity' | 'subtasks' | 'deck' | 'focus' | 'reading';
+export type MissedPolicy = 'skip' | 'carry' | 'redistribute';
+
+export interface PlanStep {
+  id: string;
+  title: string;
+}
+
+/** Sparse records keyed by the local calendar date. No generated task instances. */
+export interface PlanRecord {
+  amount?: number;
+  stepIds?: string[];
+}
+
+export interface PlanDefinition {
+  schedule: PlanSchedule;
+  startDate: string;
+  endDate?: string;
+  weekdays?: number[]; // Monday = 1 … Sunday = 7
+  tracking: PlanTracking;
+  missed: MissedPolicy;
+  target?: number; // per scheduled day for daily/weekly, otherwise the total
+  unit?: string;
+  steps?: PlanStep[];
+  records?: Record<string, PlanRecord>;
+}
+
+/** Computed from the existing library, never persisted alongside the task. */
+export interface PlanMetrics {
+  amounts: Record<string, number>;
+  target?: number;
+  initial?: number;
+  unit: string;
+  unavailable?: string;
+  sourceName?: string;
+}
+
 export interface PlanTask {
   id: string;
   title: string;
@@ -193,6 +235,7 @@ export interface PlanTask {
   linkedDocId?: string;
   note?: string;
   createdAt: string;
+  plan?: PlanDefinition;
 }
 
 export interface FocusSession {

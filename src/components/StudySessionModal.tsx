@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   BookOpen,
@@ -32,7 +32,10 @@ import { computeDeckStats, getDescendantDeckIds } from '../core/analytics';
 import { getStudyDayStart, isCardDue, isIntradayLearningStep, previewAllRatings, RATING_META } from '../core/fsrs';
 import { resolveLinkedSectionForCard } from '../core/importer';
 import {
+  cardMarkdownFromHighlight,
+  cardMarkdownFromRange,
   extractSelectionAnchorFromRoot,
+  INCOMPLETE_CARD_SELECTION,
   scrollAndPulseHighlight,
   SelectionAnchorPayload,
 } from '../core/domHighlighter';
@@ -218,6 +221,7 @@ interface StudySessionModalProps {
   onAddPassageHighlight?: (params: {
     card: StudyCard;
     quote: string;
+    cardMarkdown?: string;
     color: HighlightColor;
     note?: string;
     prefix?: string;
@@ -355,12 +359,21 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   const hasOpenOverlayRef = useRef(false);
   hasOpenOverlayRef.current = Boolean(selectionAnchor || activePopoverHl);
 
-  // Each card starts once and can have at most one future repeat in the queue.
-  const totalUniqueCards = initialQueue.length;
-  const [graduatedCount, setGraduatedCount] = useState(0);
-  const [pendingConsolidationCount, setPendingCount] = useState(() =>
-    queue.reduce((count, item) => count + Number(item.consolidationsLeft > 0), 0)
-  );
+  // A pending card always has exactly one unconsumed slot, even if it needs
+  // several more passes. Read both counters from that same queue after undo.
+  const [totalUniqueCards] = useState(() => queue.length);
+  const studyDay = getStudyDayStart(new Date(), db.settings.dayRolloverHour).getTime();
+  const { graduatedCount, pendingConsolidationCount } = useMemo(() => {
+    let remaining = 0;
+    let pending = 0;
+    for (let i = index; i < queue.length; i++) {
+      const item = queue[i];
+      if (masteredIds.has(item.card.id)) continue;
+      remaining++;
+      if (item.consolidationsLeft > 0 && ratingContext(item, studyDay).remaining > 0) pending++;
+    }
+    return { graduatedCount: totalUniqueCards - remaining, pendingConsolidationCount: pending };
+  }, [queue, index, masteredIds, totalUniqueCards, studyDay]);
 
   const [cardStartedAt, setCardStartedAt] = useState<number>(() => Date.now());
   const [sessionStartedAt] = useState(() => performance.now());
@@ -372,6 +385,23 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   const closingRef = useRef(false);
   const closeTimerRef = useRef<number | null>(null);
   const stageRef = useRef<HTMLElement | null>(null);
+
+  // A native keydown and a button click can both run before React commits
+  // the next screen. Claim the displayed step before logging any side effect.
+  // A fresh commit (including undo or another visit to the same card) gives
+  // the next step its own token without imposing a timer on quick reviewers.
+  const step = useMemo(() => Symbol(), [index, revealed, lastRating, masteredIds]);
+  const activeStep = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    activeStep.current = step;
+    return () => { activeStep.current = null; };
+  }, [step]);
+  const isActiveStep = useCallback(() => !closingRef.current && activeStep.current === step, [step]);
+  const claimStep = useCallback(() => {
+    if (!isActiveStep()) return false;
+    activeStep.current = null;
+    return true;
+  }, [isActiveStep]);
 
   useEffect(() => {
     return () => {
@@ -486,7 +516,6 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     ? db.decks.find((d) => d.id === currentCard.deckId)
     : undefined;
   const desiredRetention = deck?.desiredRetention ?? 0.9;
-  const studyDay = getStudyDayStart(new Date(), db.settings.dayRolloverHour).getTime();
   const { isRepeat: isSameDayRepeat, remaining } = currentItem
     ? ratingContext(currentItem, studyDay)
     : { isRepeat: false, remaining: 0 };
@@ -542,12 +571,12 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   ]);
 
   const handleReveal = useCallback(() => {
-    setRevealed(true);
-  }, []);
+    if (!revealed && claimStep()) setRevealed(true);
+  }, [revealed, claimStep]);
 
   const handleRate = useCallback(
     (rating: Rating) => {
-      if (!currentCard || !currentItem) return;
+      if (!currentCard || !currentItem || !revealed || !claimStep()) return;
       // A card may stay open across rollover, even after its answer was revealed.
       // Use the same clock reading for the decision, the schedule and the log.
       const ratedAt = new Date();
@@ -588,11 +617,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         logId,
         rating,
       }));
-      if (insertAt === null) {
-        setGraduatedCount((count) => count + 1);
-        if (currentItem.consolidationsLeft > 0) setPendingCount((count) => count - 1);
-      } else {
-        if (currentItem.consolidationsLeft === 0) setPendingCount((count) => count + 1);
+      if (insertAt !== null) {
         const nextQueueItem: SessionQueueItem = {
           card: updatedCard,
           consolidationsLeft: neededAfterThisStep,
@@ -616,6 +641,8 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
       currentItem,
       cardStartedAt,
       onRateCard,
+      revealed,
+      claimStep,
       db.settings.dayRolloverHour,
       practiceIds,
       index,
@@ -627,7 +654,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
 
   const handleUndo = useCallback(() => {
     const last = lastRating;
-    if (!last) return;
+    if (!last || !claimStep()) return;
     onUndoLastRating(last.cardSnapshot, last.logId);
     setLastRating(last.previous);
     const { insertedIndex } = last;
@@ -638,13 +665,6 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         return restored;
       });
     }
-    // Reverse just this rating's changes. Any subsequent manual mastery stays in effect.
-    if (!masteredIds.has(last.cardSnapshot.id)) {
-      if (insertedIndex === null) setGraduatedCount((count) => count - 1);
-      const wasPending = queue[last.queueIndex].consolidationsLeft > 0;
-      const pendingChange = Number(wasPending) - Number(insertedIndex !== null);
-      if (pendingChange) setPendingCount((count) => count + pendingChange);
-    }
     setNavDirection('back');
     setCursor(last.queueIndex);
     setCompletedCount((c) => Math.max(0, c - 1));
@@ -652,7 +672,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
       setGoodOrEasyCount((c) => Math.max(0, c - 1));
     }
     resetCardView();
-  }, [lastRating, onUndoLastRating, resetCardView, queue, masteredIds]);
+  }, [lastRating, onUndoLastRating, resetCardView, claimStep]);
 
   // Keyboard shortcuts: Space/Enter to reveal, 1..4 mapped to dock buttons left-to-right!
   useEffect(() => {
@@ -686,16 +706,15 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
       if (isCtrlUndo || isSingleKeyUndo) {
         if (lastRating) {
           e.preventDefault();
-          handleUndo();
+          if (!e.repeat) handleUndo();
         }
         return;
       }
 
-      if (!currentCard) return;
-
-      if (!revealed && (e.key === ' ' || e.key === 'Enter')) {
+      if (!currentCard || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      if ((e.key === ' ' || e.key === 'Enter') && (!revealed || e.repeat)) {
         e.preventDefault();
-        handleReveal();
+        if (!e.repeat) handleReveal();
         return;
       }
 
@@ -703,7 +722,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         e.preventDefault();
         const btnIndex = Number(e.key) - 1;
         const targetBtn = dockButtons[btnIndex];
-        if (targetBtn) {
+        if (targetBtn && !e.repeat) {
           handleRate(targetBtn.rating);
         }
       }
@@ -726,7 +745,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   };
 
   const handleTextMouseUp = () => {
-    if (selectionDraftLockedRef.current) return;
+    if (!isActiveStep() || selectionDraftLockedRef.current) return;
     if (isLongPassage && frontProseRef.current && typeof window !== 'undefined') {
       const anchor = extractSelectionAnchorFromRoot(
         frontProseRef.current,
@@ -739,26 +758,28 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         return;
       }
     }
-    const sel = window.getSelection()?.toString().trim() || '';
-    if (sel.length >= 4 && sel.length <= 360) {
-      setSelectedQuote(sel);
-    }
+    const selection = window.getSelection();
+    if (isLongPassage || !selection?.rangeCount || selection.isCollapsed) return;
+    const selected = cardMarkdownFromRange(selection.getRangeAt(0));
+    if (!selected) onNotifyError?.(INCOMPLETE_CARD_SELECTION);
+    setSelectedQuote(selected && selected.length >= 4 && selected.length <= 360 ? selected : '');
   };
 
   const toggleClozeKey = useCallback((key: string) => {
+    if (!isActiveStep()) return;
     setRevealedClozeKeys((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
       return next;
     });
-  }, []);
+  }, [isActiveStep]);
 
   const openHighlight = useCallback((highlightId: string, rect: DOMRect) => {
-    if (selectionDraftLockedRef.current) return;
+    if (!isActiveStep() || selectionDraftLockedRef.current) return;
     setSelectionAnchor(null);
     setActivePopoverHl({ highlightId, rect });
-  }, []);
+  }, [isActiveStep]);
 
   // Empty or Completed Session Screen
   if (!currentCard) {
@@ -851,10 +872,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
     );
   }
 
-  const progressPct = Math.min(
-    100,
-    Math.round((graduatedCount / Math.max(1, totalUniqueCards)) * 100)
-  );
+  const progressPct = Math.floor((graduatedCount * 100) / totalUniqueCards);
   const stageWidth = !isLongPassage
     ? 'max-w-[860px]'
     : rightPanelWidth > 460
@@ -872,6 +890,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
       : null;
 
   const toggleMaskId = (maskId: string) => {
+    if (!isActiveStep()) return;
     setRevealedMaskIds((prev) => {
       const next = new Set(prev);
       if (next.has(maskId)) next.delete(maskId);
@@ -881,6 +900,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
   };
 
   const handleSelectChoice = (optId: string) => {
+    if (revealed ? !isActiveStep() : !claimStep()) return;
     setSelectedChoiceIds((prev) => {
       const next = new Set(prev);
       if (next.has(optId)) next.delete(optId);
@@ -1051,14 +1071,15 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
                   <Checkbox
                     id={checkpointId}
                     checked={checkedChecks.has(idx)}
-                    onCheckedChange={() =>
+                    onCheckedChange={() => {
+                      if (!isActiveStep()) return;
                       setCheckedChecks((prev) => {
                         const next = new Set(prev);
                         if (next.has(idx)) next.delete(idx);
                         else next.add(idx);
                         return next;
-                      })
-                    }
+                      });
+                    }}
                   />
                   <Label
                     htmlFor={checkpointId}
@@ -1221,6 +1242,7 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
           </Button>
 
           <Button
+            key={lastRating?.logId ?? 'no-rating'}
             type="button"
             variant="ghost"
             size="sm"
@@ -1253,15 +1275,15 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
           </Button>
 
           <Button
+            key={`master-${index}-${currentCard.id}`}
             type="button"
             variant="ghost"
             size="sm"
             onClick={() => {
+              if (!claimStep()) return;
               const targetId = currentCard.id;
               onMasterCard(targetId);
               setMasteredIds((ids) => new Set(ids).add(targetId));
-              setGraduatedCount((count) => count + 1);
-              if (currentItem.consolidationsLeft > 0) setPendingCount((count) => count - 1);
               setNavDirection('forward');
               setCursor(index + 1);
               resetCardView();
@@ -1740,10 +1762,15 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             selection={selectionAnchor}
             onCreateHighlight={({ color, note, makeCloze }) => {
               if (!selectionAnchor) return;
+              if (makeCloze && !selectionAnchor.cardMarkdown) {
+                onNotifyError?.(INCOMPLETE_CARD_SELECTION);
+                return;
+              }
               if (onAddPassageHighlight) {
                 onAddPassageHighlight({
                   card: currentCard,
                   quote: selectionAnchor.quote,
+                  cardMarkdown: makeCloze ? selectionAnchor.cardMarkdown ?? undefined : undefined,
                   color,
                   note,
                   prefix: selectionAnchor.prefix,
@@ -1765,10 +1792,10 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
                   ...prev,
                   [currentCard.id]: [...sharedHighlights, newHl],
                 }));
-                if (makeCloze) {
+                if (makeCloze && selectionAnchor.cardMarkdown) {
                   onQuickExtractCard({
                     deckId: currentCard.deckId,
-                    selectedText: selectionAnchor.quote,
+                    selectedText: selectionAnchor.cardMarkdown,
                     sourceTitle: currentCard.title || deckTitle,
                   });
                 }
@@ -1817,9 +1844,14 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
               }
             }}
             onConvertToCloze={(hl) => {
+              const selectedText = cardMarkdownFromHighlight(frontProseRef.current, hl.id);
+              if (!selectedText) {
+                onNotifyError?.(INCOMPLETE_CARD_SELECTION);
+                return;
+              }
               onQuickExtractCard({
                 deckId: currentCard.deckId,
-                selectedText: hl.quote,
+                selectedText,
                 sourceTitle: currentCard.title || deckTitle,
               });
             }}

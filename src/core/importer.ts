@@ -8,7 +8,15 @@ import {
 } from '../types/models';
 import { createInitialFSRSState, toLocalDateKey } from './fsrs';
 import { inferBookFormat, normalizeMdxToMarkdown } from './bookParsers';
-import { migrateDatabaseIfNeeded } from './storage';
+import {
+  protectMarkdownCode,
+  readMarkdownLayout,
+  splitMarkdownFrontmatter,
+  trimMarkdownEdges,
+  withMarkdownReferences,
+} from './markdownImport';
+import { extractClozeItems, maskMarkdownCode } from './markdownSyntax';
+import { isPersistedDatabaseShape, migrateDatabaseIfNeeded } from './storage';
 
 const IMPORT_DECK_COLORS = ['#14B886', '#3B82F6', '#8B5CF6', '#F59E0B', '#F43F5E'];
 
@@ -63,58 +71,49 @@ export function extractMarkdownDeckMeta(rawMarkdown: string): {
   deckPath: string | null;
   body: string;
 } {
-  let text = rawMarkdown.replace(/\r\n/g, '\n').trim();
+  const { yaml, body } = splitMarkdownFrontmatter(rawMarkdown);
+  let text = trimMarkdownEdges(body);
   let deckPath: string | null = null;
 
-  const yamlMatch = text.match(/^---\s*\n([\s\S]*?)\n---\s*(?:\n|$)/);
-  if (yamlMatch) {
-    const yamlBody = yamlMatch[1];
-    const deckLine = yamlBody.match(
+  if (yaml) {
+    const deckLine = yaml.match(
       /^[ \t]*(?:deck|deck_path|deckPath|牌组|目录)[ \t]*[:：][ \t]*(.+)$/im
     );
     if (deckLine) {
       deckPath = deckLine[1].trim().replace(/^["']+|["']+$/g, '').trim() || null;
     }
-    text = text.slice(yamlMatch[0].length).trim();
   }
 
   // Also support single-line comment or `#deck:` directive before the first heading
   const htmlDirective = text.match(
-    /^<!--\s*(?:deck|deck_path|牌组|目录)\s*[:：]\s*(.+?)\s*-->\s*(?:\n|$)/i
+    /^<!--[ \t]*(?:deck|deck_path|牌组|目录)[ \t]*[:：][ \t]*(.+?)[ \t]*-->[ \t]*(?:\n|$)/i
   );
   if (htmlDirective) {
     if (!deckPath) {
       deckPath = htmlDirective[1].trim() || null;
     }
-    text = text.slice(htmlDirective[0].length).trim();
+    text = trimMarkdownEdges(text.slice(htmlDirective[0].length));
   }
 
   const hashDirective = text.match(
-    /^#(?:deck|deck_path|牌组|目录)\s*[:：]\s*(.+?)\s*(?:\n|$)/i
+    /^#(?:deck|deck_path|牌组|目录)[ \t]*[:：][ \t]*(.+?)[ \t]*(?:\n|$)/i
   );
   if (hashDirective) {
     if (!deckPath) {
       deckPath = hashDirective[1].trim() || null;
     }
-    text = text.slice(hashDirective[0].length).trim();
+    text = trimMarkdownEdges(text.slice(hashDirective[0].length));
   }
 
   return { deckPath, body: text };
 }
 
-function findFirstH1OutsideCodeFence(markdown: string): string | null {
-  const lines = markdown.split('\n');
-  let inFence = false;
-  for (const line of lines) {
-    if (/^```/.test(line.trim())) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) continue;
-    const m = line.match(/^#\s+(.+)$/);
-    if (m) return m[1].trim();
-  }
-  return null;
+function prepareMarkdownImport(markdown: string, fileName?: string) {
+  const metadata = normalizeMdxToMarkdown(markdown, fileName || 'document.md');
+  const { deckPath, body } = extractMarkdownDeckMeta(metadata.markdown);
+  const layout = readMarkdownLayout(body);
+  const title = layout.firstH1 || metadata.title || stripFileExt(fileName) || '未命名精读笔记';
+  return { metadata, deckPath, body, title, layout };
 }
 
 export interface MarkdownImportResult {
@@ -123,11 +122,7 @@ export interface MarkdownImportResult {
   declaredDeckPath?: string | null;
 }
 
-/**
- * Split a long-form Markdown / README document into structured incremental reading sections
- * AND automatically extract high-value study cards (Passage cards, Cloze cards, Definition Q&A cards).
- */
-export function parseMarkdownToStudyPack(params: {
+interface MarkdownImportOptions {
   markdown: string;
   fileName?: string;
   deckId: string;
@@ -141,9 +136,18 @@ export function parseMarkdownToStudyPack(params: {
     meta: { hasH2: boolean; enclosingH2Heading: string | null }
   ) => string;
   now?: Date;
-}): MarkdownImportResult {
+}
+
+/** Split a Markdown book into reading sections and optional review cards. */
+export function parseMarkdownToStudyPack(params: MarkdownImportOptions): MarkdownImportResult {
+  return createMarkdownStudyPack(params, prepareMarkdownImport(params.markdown, params.fileName));
+}
+
+function createMarkdownStudyPack(
+  params: MarkdownImportOptions,
+  prepared: ReturnType<typeof prepareMarkdownImport>
+): MarkdownImportResult {
   const {
-    markdown,
     fileName,
     deckId,
     generatePassageCards = true,
@@ -153,84 +157,23 @@ export function parseMarkdownToStudyPack(params: {
     now = new Date(),
   } = params;
 
-  const mdxNormalized = normalizeMdxToMarkdown(markdown, fileName || 'document.md');
-  const { deckPath: declaredDeckPath, body: normalized } = extractMarkdownDeckMeta(
-    mdxNormalized.markdown
-  );
+  const {
+    metadata: mdxNormalized,
+    deckPath: declaredDeckPath,
+    body: normalized,
+    title: docTitle,
+    layout,
+  } = prepared;
   const nowIso = now.toISOString();
 
-  // Extract document title from first H1 (outside code fences), frontmatter title, or filename
-  const h1Title = findFirstH1OutsideCodeFence(normalized);
-  const docTitle =
-    h1Title || mdxNormalized.title || stripFileExt(fileName) || '未命名精读笔记';
-
-  // Split into sections at #, ## or ### headings (ignoring `#` comments inside fenced code blocks)
-  const lines = normalized.split('\n');
-  const sections: ReadingSection[] = [];
-  const sectionEnclosingH2: Array<string | null> = [];
-  let sawAnyH2 = false;
-  let activeH2Heading: string | null = null;
-  let currentHeading = docTitle;
-  let currentLevel = 1;
-  let buffer: string[] = [];
-  let inCodeFence = false;
-
-  const flushSection = () => {
-    const body = buffer.join('\n').trim();
-    if (!body) return;
-    // Skip if body is solely the H1 title line with nothing else
-    if (sections.length === 0 && /^#\s+[^\n]+$/.test(body)) {
-      return;
-    }
-    sections.push({
-      id: uid('sec'),
-      heading: currentHeading,
-      level: currentLevel,
-      content: body,
-      completed: false,
-      highlights: [],
-    });
-    sectionEnclosingH2.push(
-      currentLevel === 2
-        ? currentHeading
-        : currentLevel === 3
-        ? activeH2Heading
-        : null
-    );
-  };
-
-  for (const line of lines) {
-    if (/^```/.test(line.trim())) {
-      inCodeFence = !inCodeFence;
-      buffer.push(line);
-      continue;
-    }
-    const hMatch = !inCodeFence ? line.match(/^(#{1,3})\s+(.+)$/) : null;
-    if (hMatch) {
-      const level = hMatch[1].length;
-      const text = hMatch[2].trim();
-      if (level === 1 && sections.length === 0 && buffer.join('\n').trim() === '') {
-        currentHeading = text;
-        currentLevel = 1;
-        activeH2Heading = null;
-        buffer = [];
-        continue;
-      }
-      flushSection();
-      if (level === 1) {
-        activeH2Heading = null;
-      } else if (level === 2) {
-        sawAnyH2 = true;
-        activeH2Heading = text;
-      }
-      currentHeading = text;
-      currentLevel = level;
-      buffer = [];
-    } else {
-      buffer.push(line);
-    }
-  }
-  flushSection();
+  const sections: ReadingSection[] = layout.sections.map((part) => ({
+    id: uid('sec'),
+    heading: part.heading || docTitle,
+    level: part.level,
+    content: part.content,
+    completed: false,
+    highlights: [],
+  }));
 
   if (sections.length === 0 && normalized) {
     sections.push({
@@ -241,7 +184,6 @@ export function parseMarkdownToStudyPack(params: {
       completed: false,
       highlights: [],
     });
-    sectionEnclosingH2.push(null);
   }
 
   const docId = uid('doc');
@@ -266,19 +208,25 @@ export function parseMarkdownToStudyPack(params: {
   sections.forEach((sec, secIdx) => {
     const targetSecDeckId = resolveSectionDeckId
       ? resolveSectionDeckId(sec, secIdx, sections, {
-          hasH2: sawAnyH2,
-          enclosingH2Heading: sectionEnclosingH2[secIdx] ?? null,
+          hasH2: layout.hasH2,
+          enclosingH2Heading: layout.sections[secIdx]?.enclosingH2 ?? null,
         })
       : deckId;
 
-    // 1. If section already contains explicit {{...}} cloze syntax (and review cards are enabled), create a Cloze card
-    if (allowExplicitClozeCards && /\{\{.+?\}\}/.test(sec.content)) {
+    // Ignore examples and hidden comments when classifying/extracting cards.
+    if (!allowExplicitClozeCards && !generatePassageCards && !generateConceptCards) return;
+    let studyText = sec.content;
+    if (studyText.includes('<!--')) {
+      const code = protectMarkdownCode(studyText);
+      studyText = code.restore(code.text.replace(/<!--[\s\S]*?(?:-->|$)/g, ''));
+    }
+    if (allowExplicitClozeCards && extractClozeItems(studyText).length > 0) {
       generatedCards.push({
         id: uid('card'),
         deckId: targetSecDeckId,
         cardType: 'cloze',
         title: sec.heading,
-        front: `### ${sec.heading}\n\n${sec.content}`,
+        front: withMarkdownReferences(`### ${sec.heading}\n\n${sec.content}`, layout.references),
         back: `源自精读文档《${docTitle}》章节「${sec.heading}」`,
         tags: ['Markdown导入', '挖空'],
         sourceDocId: docId,
@@ -290,19 +238,21 @@ export function parseMarkdownToStudyPack(params: {
       return;
     }
 
+    const prose = maskMarkdownCode(studyText);
     // 2. Generate a Long-form Passage Study Card ('passage') for substantial sections (>= 45 chars)
-    if (generatePassageCards && sec.content.length >= 45) {
+    if (generatePassageCards && studyText.length >= 45) {
       const checkpoints: string[] = [];
       const bulletTermRegex = /^[-*]\s+\*\*([^*]+)\*\*(?:[（(][^）)\n]+[）)])?[：:]\s*(.+)$/gm;
       let bm: RegExpExecArray | null;
-      while ((bm = bulletTermRegex.exec(sec.content)) !== null && checkpoints.length < 4) {
+      while ((bm = bulletTermRegex.exec(studyText)) !== null && checkpoints.length < 4) {
+        if (prose[bm.index] === ' ') continue;
         checkpoints.push(`掌握「${bm[1].trim()}」的定义与边界条件`);
       }
       if (checkpoints.length === 0) {
         checkpoints.push(`能够复述「${sec.heading}」的核心结论与推导逻辑`);
       }
 
-      const boldTerms = Array.from(sec.content.matchAll(/\*\*([^*]{2,28})\*\*/g)).map((m) => m[1]);
+      const boldTerms = Array.from(prose.matchAll(/\*\*([^*]{2,28})\*\*/g)).map((m) => m[1].trim()).filter(Boolean);
       const uniqueTerms = Array.from(new Set(boldTerms)).slice(0, 6);
       const summaryLines =
         uniqueTerms.length > 0
@@ -314,7 +264,7 @@ export function parseMarkdownToStudyPack(params: {
         deckId: targetSecDeckId,
         cardType: 'passage',
         title: `${docTitle} · ${sec.heading}`,
-        front: `## ${sec.heading}\n\n${sec.content}`,
+        front: withMarkdownReferences(`## ${sec.heading}\n\n${sec.content}`, layout.references),
         back: summaryLines,
         checkpoints,
         tags: ['长文精读', docTitle.slice(0, 14)],
@@ -331,7 +281,8 @@ export function parseMarkdownToStudyPack(params: {
       const defRegex =
         /^[-*]\s+\*\*([^*]{2,40})\*\*(?:[（(]([^）)\n]{1,36})[）)])?[：:]\s*(.{4,400})$/gm;
       let dm: RegExpExecArray | null;
-      while ((dm = defRegex.exec(sec.content)) !== null) {
+      while ((dm = defRegex.exec(studyText)) !== null) {
+        if (prose[dm.index] === ' ') continue;
         const term = dm[1].trim();
         const extra = dm[2]?.trim();
         const definition = dm[3].trim();
@@ -340,7 +291,10 @@ export function parseMarkdownToStudyPack(params: {
           deckId: targetSecDeckId,
           cardType: 'cloze',
           title: `${sec.heading} · ${term}`,
-          front: `在「${sec.heading}」中：\n\n{{c1::${term}${extra ? ` (${extra})` : ''}::核心术语}}：${definition}`,
+          front: withMarkdownReferences(
+            `在「${sec.heading}」中：\n\n{{c1::${term}${extra ? ` (${extra})` : ''}::核心术语}}：${definition}`,
+            layout.references
+          ),
           back: `所属章节：**${docTitle} → ${sec.heading}**`,
           tags: ['概念提取', docTitle.slice(0, 14)],
           sourceDocId: docId,
@@ -427,7 +381,7 @@ export function parseDelimitedCards(params: {
       ? resolveRowDeckId(rowDeckRaw, i)
       : deckId;
 
-    const isCloze = /\{\{.+?\}\}/.test(front);
+    const isCloze = extractClozeItems(front).length > 0;
     cards.push({
       id: uid('card'),
       deckId: targetRowDeckId,
@@ -631,14 +585,9 @@ export function planHierarchicalImport(params: {
       item.mode ?? (/\.(tsv|csv)$/i.test(item.fileName) ? 'tsv' : 'markdown');
 
     if (effectiveMode === 'markdown') {
-      const preNormalized = normalizeMdxToMarkdown(item.content, item.fileName);
-      const { deckPath: declaredDeckPath, body } = extractMarkdownDeckMeta(
-        preNormalized.markdown
-      );
+      const prepared = prepareMarkdownImport(item.content, item.fileName);
+      const { deckPath: declaredDeckPath, body, title: docTitle } = prepared;
       if (!body) continue;
-      const h1Title = findFirstH1OutsideCodeFence(body);
-      const docTitle =
-        h1Title || preNormalized.title || stripFileExt(item.fileName) || '导入知识牌组';
 
       let docBaseDeckId = '';
       if (createReviewDecks) {
@@ -669,7 +618,7 @@ export function planHierarchicalImport(params: {
         }
       }
 
-      const parsed = parseMarkdownToStudyPack({
+      const parsed = createMarkdownStudyPack({
         markdown: item.content,
         fileName: item.fileName,
         deckId: docBaseDeckId,
@@ -697,7 +646,7 @@ export function planHierarchicalImport(params: {
           }
           return docBaseDeckId;
         },
-      });
+      }, prepared);
 
       const mergedFormat = item.bookMeta?.format ?? parsed.document.format;
       documents.push({
@@ -1036,10 +985,5 @@ export function exportDocumentNotesToMarkdown(
 }
 
 export function validateImportedDatabase(raw: unknown): DMplanDatabase | null {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const obj = raw as Partial<DMplanDatabase>;
-  if (!Array.isArray(obj.decks) || !Array.isArray(obj.cards)) {
-    return null;
-  }
-  return migrateDatabaseIfNeeded(obj);
+  return isPersistedDatabaseShape(raw) ? migrateDatabaseIfNeeded(raw) : null;
 }

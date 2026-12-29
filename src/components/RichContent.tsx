@@ -303,6 +303,27 @@ export const RichContent = React.memo(function RichContent({
     if (imgEl && imgEl.src) {
       e.stopPropagation();
       setLightbox({ kind: 'img', src: imgEl.src, alt: imgEl.alt || '插图预览' });
+      return;
+    }
+
+    // Section and full-book views can contain the same generated ids. Resolve
+    // links in the clicked pane, retaining explicit HTML anchors if present.
+    const href = target.closest('a[href^="#"]')?.getAttribute('href');
+    if (href && href.length > 1 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey) {
+      let fragment: string;
+      try {
+        fragment = decodeURIComponent(href.slice(1));
+      } catch {
+        return;
+      }
+      const elements = Array.from(e.currentTarget.querySelectorAll<HTMLElement>('[id], a[name]'));
+      const headingPrefix = `sec-${fragment.toLowerCase().replace(/\s+/g, '-')}`;
+      const anchor = elements.find((el) => el.id === fragment || el.getAttribute('name') === fragment)
+        ?? elements.find((el) => el.classList.contains('dmplan-heading') && el.id.replace(/-\d+$/, '') === headingPrefix);
+      if (anchor) {
+        e.preventDefault();
+        anchor.scrollIntoView({ block: 'start' });
+      }
     }
   };
 

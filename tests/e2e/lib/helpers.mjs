@@ -1133,6 +1133,12 @@ export function findLinuxTarGz(buildLinuxDir) {
   return tgz ? path.join(buildLinuxDir, tgz) : null;
 }
 
+export function releaseVersion(repoRoot) {
+  const { version } = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
+  assert.ok(typeof version === 'string' && version.length, 'package.json missing version');
+  return version;
+}
+
 export function validateSmokeReport(smokeOutDir, repoRoot) {
   const smokeUserData = path.join(smokeOutDir, 'smoke-userdata');
   assert.ok(fs.existsSync(smokeUserData), 'smoke-userdata directory was not created');
@@ -1143,7 +1149,7 @@ export function validateSmokeReport(smokeOutDir, repoRoot) {
   const report = JSON.parse(fs.readFileSync(smokeReportPath, 'utf8'));
   assert.equal(report.ok, true, 'smoke-report.json ok must be true');
   assert.equal(report.isElectron, false, 'smoke-report.json isElectron must be false');
-  assert.equal(report.appVersion, '1.0.2', `Expected appVersion "1.0.2", got "${report.appVersion}"`);
+  assert.equal(report.appVersion, releaseVersion(repoRoot), 'Runtime appVersion differs from package.json');
   assert.ok(typeof report.platform === 'string' && report.platform.length > 0, 'smoke-report.json platform missing');
   assert.ok(typeof report.arch === 'string' && report.arch.length > 0, 'smoke-report.json arch missing');
   assert.ok(

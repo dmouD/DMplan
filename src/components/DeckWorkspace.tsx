@@ -191,6 +191,7 @@ export const DeckWorkspace = memo(function DeckWorkspace({
   }, [setDb]);
 
   const handleToggleMasterCard = useCallback((cId: string) => {
+    const masteredAt = new Date().toISOString();
     setDb((prev) =>
       prev
         ? {
@@ -199,6 +200,7 @@ export const DeckWorkspace = memo(function DeckWorkspace({
               c.id === cId
                 ? {
                     ...c,
+                    masteredAt: c.fsrs.mastered ? undefined : masteredAt,
                     fsrs: { ...c.fsrs, mastered: !c.fsrs.mastered },
                   }
                 : c

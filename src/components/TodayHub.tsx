@@ -14,7 +14,9 @@ import {
   Timer,
   Upload,
 } from 'lucide-react';
-import { DMplanDatabase, StudySessionMode } from '../types/models';
+import { PlanTaskRow } from './PlanTaskRow';
+import { getPlanIndex } from '../core/planView';
+import { DMplanDatabase, PlanTask, StudySessionMode } from '../types/models';
 import {
   computeAllDeckStatsMap,
   computeDeckStats,
@@ -32,15 +34,7 @@ import {
 import { ChildDeckProgress, StudyDeckProgress } from './StudyDeckProgress';
 import { DeckScopeCheckbox, StudyScopeDialog } from './StudyScopeDialog';
 import { AnimatedNumber } from './AnimatedNumber';
-import {
-  getPriorityMeta,
-  sortTasksByPriority,
-  TaskCheckIcon,
-  TaskPriorityBadge,
-  TaskPriorityStripe,
-  TaskTitleText,
-  useTaskListFlip,
-} from './TaskPriority';
+import { sortTasksByPriority, useTaskListFlip } from './TaskPriority';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -70,6 +64,9 @@ interface TodayHubProps {
   onOpenImporter: () => void;
   onOpenNewCard: (deckId?: string) => void;
   onToggleTask: (taskId: string) => void;
+  onUpdateTask?: (task: PlanTask) => void;
+  onFocusPlan?: (task: PlanTask) => void;
+  onOpenPlanner?: () => void;
   onOpenCalendar?: () => void;
   onOpenWorkloadRelief?: () => void;
   onToggleDeckIncluded?: (deckId: string) => void;
@@ -86,6 +83,9 @@ export const TodayHub: React.FC<TodayHubProps> = ({
   onOpenImporter,
   onOpenNewCard,
   onToggleTask,
+  onUpdateTask,
+  onFocusPlan,
+  onOpenPlanner,
   onOpenCalendar,
   onOpenWorkloadRelief,
   onToggleDeckIncluded,
@@ -214,8 +214,8 @@ export const TodayHub: React.FC<TodayHubProps> = ({
   const isExcludedPanelOpen = excludedSectionOpen || activeRoots.length === 0;
   const todayKey = toLocalDateKey(liveNow);
   const todayTasks = useMemo(
-    () => sortTasksByPriority(db.tasks.filter((t) => t.dueDate === todayKey)),
-    [db.tasks, todayKey]
+    () => sortTasksByPriority(getPlanIndex(db).list(todayKey)),
+    [db, todayKey]
   );
   const { containerRef: todayTasksRef, getRowAnimClass: getTodayRowAnimClass } =
     useTaskListFlip(todayTasks);
@@ -899,7 +899,8 @@ export const TodayHub: React.FC<TodayHubProps> = ({
           <CardDescription className="text-[12.5px]">
             将阶段目标与具体牌组、长文精读文档直接联动
           </CardDescription>
-          <CardAction>
+          <CardAction className="flex flex-wrap items-center gap-2">
+            {onOpenPlanner && <Button variant="outline" size="xs" onClick={onOpenPlanner}>管理计划</Button>}
             <Badge variant="soft" className="tabular-nums">
               已完成 {completedTaskCount} / {todayTasks.length}
             </Badge>
@@ -913,68 +914,18 @@ export const TodayHub: React.FC<TodayHubProps> = ({
             </div>
           ) : (
             <div ref={todayTasksRef} className="flex flex-col gap-2.5">
-              {todayTasks.map((task) => (
-                <div
-                  key={task.id}
-                  data-task-flip-id={task.id}
-                  data-completed={task.completed ? 'true' : 'false'}
-                  data-priority={task.priority}
-                  className={cn(
-                    getTodayRowAnimClass(task.id),
-                    'relative flex items-center justify-between gap-3 overflow-hidden rounded-lg border bg-subtle py-[11px] pr-3.5 pl-4 transition-[background-color,border-color,opacity] duration-300 ease-smooth hover:bg-muted',
-                    !task.completed && getPriorityMeta(task.priority).rowClass
-                  )}
-                >
-                  <TaskPriorityStripe priority={task.priority} muted={task.completed} />
-                  <button
-                    type="button"
-                    onClick={() => onToggleTask(task.id)}
-                    className="group/task flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 rounded-md bg-transparent p-0 text-left outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50"
-                  >
-                    <TaskCheckIcon completed={task.completed} className="size-[19px]" />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <TaskTitleText title={task.title} completed={task.completed} />
-                        <TaskPriorityBadge
-                          priority={task.priority}
-                          className={task.completed ? 'opacity-50' : undefined}
-                        />
-                      </div>
-                      {task.note && (
-                        <div className="mt-0.5 text-xs text-muted-foreground">
-                          {task.note}
-                        </div>
-                      )}
-                    </div>
-                  </button>
-
-                  <div className="flex shrink-0 items-center gap-2">
-                    <span className="text-xs text-muted-foreground tabular-nums">
-                      {task.estimatedMinutes} min
-                    </span>
-                    {task.linkedDocId && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        className="h-7 text-xs"
-                        onClick={() => onOpenReaderDoc(task.linkedDocId)}
-                      >
-                        精读文档
-                      </Button>
-                    )}
-                    {task.linkedDeckId && (
-                      <Button
-                        type="button"
-                        size="sm"
-                        className="h-7 text-xs"
-                        onClick={() => onStartSession(task.linkedDeckId!, 'smart')}
-                      >
-                        去复习
-                      </Button>
-                    )}
-                  </div>
-                </div>
+              {todayTasks.map((row) => (
+                <PlanTaskRow
+                  key={row.id}
+                  row={row}
+                  today={todayKey}
+                  className={getTodayRowAnimClass(row.id)}
+                  onToggleTask={onToggleTask}
+                  onUpdateTask={onUpdateTask}
+                  onOpenReaderDoc={onOpenReaderDoc}
+                  onStartDeckStudy={(deckId) => onStartSession(deckId, 'smart')}
+                  onFocusPlan={onFocusPlan}
+                />
               ))}
             </div>
           )}
