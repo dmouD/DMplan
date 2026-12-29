@@ -581,6 +581,7 @@ type updaterController struct {
 	currentVersion   string
 	emitState        func(UpdateState)
 	pending          pendingRelease
+	checkRevision    uint64
 	installedVersion string
 	cancelActive     context.CancelFunc
 	state            UpdateState
@@ -687,6 +688,8 @@ func (c *updaterController) Check(
 	canAuto, disabledReason := c.evaluateCapability()
 	c.mu.Lock()
 	wasBusy := c.state.Phase == "downloading" || c.state.Phase == "installing"
+	c.checkRevision++
+	revision := c.checkRevision
 	installedVer := c.installedVersion
 	if !wasBusy {
 		c.state.CanAutoUpdate = canAuto
@@ -702,12 +705,28 @@ func (c *updaterController) Check(
 		c.emitState(snap)
 	}
 
+	// A newer check or an active download owns the pending release and its UI.
+	publish := func(apply func()) {
+		c.mu.Lock()
+		if wasBusy || revision != c.checkRevision {
+			c.mu.Unlock()
+			return
+		}
+		apply()
+		state := c.state
+		c.mu.Unlock()
+		c.emitState(state)
+	}
+
 	if !canAuto {
 		res, err := fetchGitHubAPI(ctx)
 		res.CanAutoUpdate = false
 		res.AutoUpdateDisabledNote = disabledReason
-		c.mu.Lock()
-		if !wasBusy && c.state.Phase != "ready" {
+		publish(func() {
+			if c.state.Phase == "ready" {
+				return
+			}
+			c.pending = nil
 			if err != nil {
 				c.state.Phase = "idle"
 			} else if res.HasUpdate {
@@ -719,12 +738,7 @@ func (c *updaterController) Check(
 			} else {
 				c.state.Phase = "idle"
 			}
-			snap = c.state
-		}
-		c.mu.Unlock()
-		if !wasBusy {
-			c.emitState(snap)
-		}
+		})
 		return res, err
 	}
 
@@ -737,8 +751,11 @@ func (c *updaterController) Check(
 			if apiRes.HasUpdate {
 				apiRes.AutoUpdateDisabledNote = "该发行版尚未附带签名自动更新清单，请前往 GitHub 手动下载"
 			}
-			c.mu.Lock()
-			if !wasBusy && c.state.Phase != "ready" {
+			publish(func() {
+				if c.state.Phase == "ready" {
+					return
+				}
+				c.pending = nil
 				if apiRes.HasUpdate {
 					c.state.Phase = "available"
 					c.state.CanAutoUpdate = false
@@ -750,25 +767,17 @@ func (c *updaterController) Check(
 				} else {
 					c.state.Phase = "idle"
 				}
-				snap = c.state
-			}
-			c.mu.Unlock()
-			if !wasBusy {
-				c.emitState(snap)
-			}
+			})
 			return apiRes, nil
 		}
 
-		c.mu.Lock()
-		if !wasBusy && c.state.Phase != "ready" {
+		publish(func() {
+			if c.state.Phase == "ready" {
+				return
+			}
 			c.state.Phase = "idle"
 			c.state.ErrorMessage = err.Error()
-			snap = c.state
-		}
-		c.mu.Unlock()
-		if !wasBusy {
-			c.emitState(snap)
-		}
+		})
 		return UpdateCheckResult{
 			CurrentVersion: c.currentVersion,
 			LatestVersion:  c.currentVersion,
@@ -779,20 +788,14 @@ func (c *updaterController) Check(
 	}
 
 	if up == nil {
-		c.mu.Lock()
-		if !wasBusy {
+		publish(func() {
 			c.pending = nil
 			if c.state.Phase != "ready" {
 				c.state.Phase = "idle"
 				c.state.TargetVersion = ""
 				c.state.ErrorMessage = ""
 			}
-			snap = c.state
-		}
-		c.mu.Unlock()
-		if !wasBusy {
-			c.emitState(snap)
-		}
+		})
 		return UpdateCheckResult{
 			CurrentVersion: c.currentVersion,
 			LatestVersion:  c.currentVersion,
@@ -834,9 +837,8 @@ func (c *updaterController) Check(
 	alreadyInstalled := installedVer != "" && normalizeVersion(installedVer) == latestClean
 	route := c.source.LastRoute()
 
-	c.mu.Lock()
-	c.pending = up
-	if !wasBusy {
+	publish(func() {
+		c.pending = up
 		c.state.CanAutoUpdate = true
 		c.state.DisabledReason = ""
 		c.state.TargetVersion = latestClean
@@ -853,12 +855,7 @@ func (c *updaterController) Check(
 			c.state.Phase = "available"
 			c.state.InstalledReady = false
 		}
-		snap = c.state
-	}
-	c.mu.Unlock()
-	if !wasBusy {
-		c.emitState(snap)
-	}
+	})
 
 	return UpdateCheckResult{
 		CurrentVersion: c.currentVersion,
@@ -938,6 +935,7 @@ func (c *updaterController) DownloadAndInstall(
 		c.mu.Unlock()
 		return snap, nil
 	}
+	c.checkRevision++
 	c.cancelActive = cancel
 	snap := c.updateStateLocked(func(s *UpdateState) {
 		s.Phase = "downloading"
@@ -1007,20 +1005,12 @@ func (c *updaterController) runInstallWorker(dlCtx context.Context, up pendingRe
 	}
 
 	c.mu.Lock()
-	c.cancelActive = nil
 	if dlCtx.Err() != nil {
-		// Canceled by user -> return cleanly to available state so retry is instant
-		snap := c.updateStateLocked(func(s *UpdateState) {
-			s.Phase = "available"
-			s.DownloadedBytes = 0
-			s.TotalBytes = 0
-			s.Percent = 0
-			s.ErrorMessage = ""
-		})
+		// CancelDownload already reset this attempt. A retry may now own the state.
 		c.mu.Unlock()
-		c.emitState(snap)
 		return
 	}
+	c.cancelActive = nil
 
 	if err != nil {
 		snap := c.updateStateLocked(func(s *UpdateState) {

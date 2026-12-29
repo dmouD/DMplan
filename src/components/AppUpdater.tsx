@@ -1,5 +1,5 @@
 import React, { createContext, useContext } from 'react';
-import { RefreshCw, Sparkles } from 'lucide-react';
+import { AlertCircle, RefreshCw, Sparkles } from 'lucide-react';
 import { useAppUpdater, type AppUpdater, type AppUpdaterOptions } from '../core/useAppUpdater';
 import { AppUpdateDialog } from './AppUpdateDialog';
 import { SettingsDataView } from './SettingsDataView';
@@ -44,7 +44,7 @@ export function SettingsWithUpdater(props: React.ComponentProps<typeof SettingsD
 }
 
 export function AppUpdateIndicator() {
-  const { liveState, openDialog } = useUpdateContext();
+  const { liveState, openDialog, showDownloadError } = useUpdateContext();
   if (!liveState) return null;
   if (liveState.phase === 'downloading' || liveState.phase === 'installing') {
     return (
@@ -75,6 +75,20 @@ export function AppUpdateIndicator() {
       >
         <Sparkles className="size-3.5" />
         <span>v{liveState.targetVersion} 已就绪 · 点击重启</span>
+      </button>
+    );
+  }
+  if (showDownloadError) {
+    return (
+      <button
+        type="button"
+        data-testid="topbar-update-error-pill"
+        onClick={openDialog}
+        title="查看更新失败原因并重试"
+        className="inline-flex items-center gap-1.5 rounded-full border border-destructive/35 bg-destructive/10 px-3 py-1.5 text-xs font-semibold text-destructive transition-colors hover:bg-destructive/15"
+      >
+        <AlertCircle className="size-3.5" />
+        <span>v{liveState.targetVersion} 更新失败 · 查看详情</span>
       </button>
     );
   }
