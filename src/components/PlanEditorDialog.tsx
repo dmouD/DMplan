@@ -123,8 +123,8 @@ export function PlanEditorDialog({ db, date, task, initialSchedule = 'range', on
     ...(schedule === 'weekly' && { weekdays }),
     ...(needsTarget && { target, unit: tracking === 'focus' ? '分钟' : unit.trim() }),
     ...(tracking === 'subtasks' && { steps: steps.map(step => ({ ...step, title: step.title.trim() })) }),
-    ...(original?.records && { records: original.records }),
-  }), [schedule, startDate, endDate, weekdays, tracking, missed, target, unit, needsTarget, steps, original]);
+    ...(!automatic && original?.records && { records: original.records }),
+  }), [schedule, startDate, endDate, weekdays, tracking, missed, target, unit, needsTarget, steps, original, automatic]);
 
   const candidate = useMemo(() => ({
     id: task?.id ?? '', createdAt: task?.createdAt ?? '', title: task?.title ?? '',
@@ -137,6 +137,15 @@ export function PlanEditorDialog({ db, date, task, initialSchedule = 'range', on
 
   function validate(): [string, string] | undefined {
     if (submitted && !title.trim()) return ['plan-title', '请填写计划名称'];
+    // The first completed pomodoro can lock a plan while its draft is still open.
+    if (history.locked && original && (
+      schedule !== original.schedule || startDate !== original.startDate || tracking !== original.tracking ||
+      (schedule === 'weekly' && weekdays.join() !== original.weekdays?.join()) ||
+      (tracking === 'quantity' && unit !== original.unit) ||
+      (tracking === 'subtasks' && [...history.stepIds].some(id => !steps.some(step => step.id === id))) ||
+      ((tracking === 'focus' || tracking === 'deck') && deckId !== (task?.linkedDeckId ?? '')) ||
+      (tracking === 'reading' && docId !== (task?.linkedDocId ?? ''))
+    )) return ['plan-title', '编辑期间新增了进度，请关闭后重新编辑'];
     if (!isValidPlanDate(startDate)) return ['plan-start', schedule === 'once' ? '请选择任务日期' : '请选择开始日期'];
     if (endDate !== undefined) {
       if (!isValidPlanDate(endDate)) return ['plan-end', '请选择结束日期'];
@@ -176,6 +185,7 @@ export function PlanEditorDialog({ db, date, task, initialSchedule = 'range', on
       return;
     }
     const wasManual = !original || !['deck', 'focus', 'reading'].includes(original.tracking);
+    const preserveSingleCheck = original?.schedule === 'once' && original.tracking === 'check';
     onSave({
       title: title.trim(), priority, dueDate: candidate.dueDate,
       completed: candidate.completed, estimatedMinutes: candidate.estimatedMinutes,
@@ -184,7 +194,7 @@ export function PlanEditorDialog({ db, date, task, initialSchedule = 'range', on
       ...(automatic && candidate.linkedDocId && { linkedDocId: candidate.linkedDocId }),
       ...(!automatic && wasManual && task?.linkedDeckId && { linkedDeckId: task.linkedDeckId }),
       ...(!automatic && wasManual && task?.linkedDocId && { linkedDocId: task.linkedDocId }),
-      ...(schedule === 'once' && tracking === 'check' ? {} : { plan }),
+      ...(schedule === 'once' && tracking === 'check' && !preserveSingleCheck ? {} : { plan }),
     });
   }
 
