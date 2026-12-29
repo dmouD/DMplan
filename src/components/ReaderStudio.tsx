@@ -123,8 +123,8 @@ interface ReaderStudioProps {
     sectionId: string;
     highlightId: string;
   }) => void;
-  onUpdateSectionNote?: (docId: string, sectionId: string, note: string) => void;
-  onUpdateDocNote?: (docId: string, docNote: string) => void;
+  onUpdateSectionNote?: (docId: string, sectionId: string, note: React.SetStateAction<string>) => void;
+  onUpdateDocNote?: (docId: string, docNote: React.SetStateAction<string>) => void;
   onExportDocNotes?: (doc: ReadingDocument) => void;
   onNotifyError?: (message: string) => void;
   onDeleteDocument: (docId: string) => void;
@@ -350,10 +350,12 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
       return;
     }
     lastAppliedInitialDocIdRef.current = initialDocId;
-    if (initialDocId && allDocuments.some((d) => d.id === initialDocId)) {
-      setSelectedDocId(initialDocId);
+    const target = allDocuments.find(d => d.id === initialDocId);
+    if (target && target.id !== selectedDocId) {
+      setSelectedDocId(target.id);
+      setSelectedSectionId(target.lastSectionId || target.sections[0]?.id || '');
     }
-  }, [initialDocId, allDocuments]);
+  }, [initialDocId, allDocuments, selectedDocId]);
 
   // One-time background outline repair for pre-imported legacy PDFs (`pdfOutlineVersion !== 2`):
   // restores same-page `1.1 / 2.1 / 3.1` sub-sections & L2/L3 hierarchy from the local PDF's real `/Outlines` tree (<50ms via 256 KB range transport).
@@ -411,19 +413,8 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     const target = allDocuments.find((d) => d.id === docId);
     setSelectedDocId(docId);
     onSelectDoc?.(docId);
-    if (explicitSectionId) {
-      setSelectedSectionId(explicitSectionId);
-      const targetSec = target?.sections.find((s) => s.id === explicitSectionId);
-      if (target && inferBookFormat(target) === 'pdf' && targetSec) {
-        const markerPage = extractPdfPageMarker(targetSec.content);
-        if (markerPage) {
-          setPdfJumpRequest({
-            docId,
-            page: markerPage,
-            seq: ++pdfJumpSeqRef.current,
-          });
-        }
-      }
+    if (target && explicitSectionId) {
+      selectSectionWithOptionalPdfJump(target, explicitSectionId);
     } else if (target) {
       setSelectedSectionId(target.lastSectionId || target.sections[0]?.id || '');
     }
@@ -574,7 +565,9 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
   const studioRowRef = useRef<HTMLDivElement | null>(null);
   const rightDrawerCardRef = useRef<HTMLDivElement | null>(null);
   const [colorFilter, setColorFilter] = useState<'all' | HighlightColor>('all');
-  const [selectionAnchor, setSelectionAnchor] = useState<SelectionAnchorPayload | null>(null);
+  const [selectionAnchor, setSelectionAnchor] = useState<
+    (SelectionAnchorPayload & { docId: string; sectionId: string }) | null
+  >(null);
   const selectionDraftLockedRef = useRef(false);
   const [activePopoverHl, setActivePopoverHl] = useState<{
     highlightId: string;
@@ -622,6 +615,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
   const activeSection =
     activeDoc?.sections.find((s) => s.id === selectedSectionId) ||
+    activeDoc?.sections.find((s) => s.id === activeDoc.lastSectionId) ||
     activeDoc?.sections[0] ||
     null;
 
@@ -1194,9 +1188,10 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     if (!activeRoot || typeof window === 'undefined') return;
     const sel = window.getSelection();
     const anchor = extractSelectionAnchorFromRoot(activeRoot, sel);
-    if (anchor) {
+    if (anchor && activeDoc) {
       setActivePopoverHl(null);
-      setSelectionAnchor(anchor);
+      // A thought draft can stay open while the user browses another book.
+      setSelectionAnchor({ ...anchor, docId: activeDoc.id, sectionId: resolveSectionIdForSelection(anchor) });
     }
   };
 
@@ -1380,13 +1375,18 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
       onNotifyError?.(INCOMPLETE_CARD_SELECTION);
       return;
     }
-    const targetSecId = resolveSectionIdForSelection(selectionAnchor);
-    if (!targetSecId) return;
+    const targetDoc = allDocuments.find(d => d.id === selectionAnchor.docId);
+    const targetSecId = selectionAnchor.sectionId;
+    const targetSec = targetDoc?.sections.find(s => s.id === targetSecId);
+    if (!targetDoc || !targetSec) {
+      onNotifyError?.('原章节已不存在，无法保存划线。请先复制保留想法。');
+      return;
+    }
 
     onAddHighlightCard({
-      docId: activeDoc.id,
+      docId: targetDoc.id,
       sectionId: targetSecId,
-      deckId: activeDoc.deckId,
+      deckId: targetDoc.deckId,
       quote: selectionAnchor.quote,
       cardMarkdown: makeCloze ? selectionAnchor.cardMarkdown ?? undefined : undefined,
       note: note || '',
@@ -1399,25 +1399,22 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
     if (!onUpdateHighlight) {
       // Standalone test fallback mirror so DOM <mark> updates even without App state parent
-      const targetSec = activeDoc.sections.find((s) => s.id === targetSecId);
-      if (targetSec) {
-        const curList = getEffectiveSectionHighlights(targetSec);
-        const newHl: PassageHighlight = {
-          id: `hl_local_${Date.now().toString(36)}_${curList.length}`,
-          quote: selectionAnchor.quote,
-          note: note || undefined,
-          color,
-          prefix: selectionAnchor.prefix,
-          suffix: selectionAnchor.suffix,
-          mathAnchor: selectionAnchor.mathAnchor,
-          sectionId: targetSecId,
-          createdAt: new Date().toISOString(),
-        };
-        setLocalHighlightsBySec((prev) => ({
-          ...prev,
-          [targetSecId]: [...curList, newHl],
-        }));
-      }
+      const curList = getEffectiveSectionHighlights(targetSec);
+      const newHl: PassageHighlight = {
+        id: `hl_local_${Date.now().toString(36)}_${curList.length}`,
+        quote: selectionAnchor.quote,
+        note: note || undefined,
+        color,
+        prefix: selectionAnchor.prefix,
+        suffix: selectionAnchor.suffix,
+        mathAnchor: selectionAnchor.mathAnchor,
+        sectionId: targetSecId,
+        createdAt: new Date().toISOString(),
+      };
+      setLocalHighlightsBySec((prev) => ({
+        ...prev,
+        [targetSecId]: [...curList, newHl],
+      }));
     }
 
     setSelectionAnchor(null);
@@ -1469,20 +1466,28 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     }));
   };
 
-  const handleChangeSectionNote = (nextNote: string) => {
-    if (!activeSection) return;
+  const handleChangeSectionNote = (nextNote: React.SetStateAction<string>, section = activeSection) => {
+    if (!section) return;
     if (onUpdateSectionNote) {
-      onUpdateSectionNote(activeDoc.id, activeSection.id, nextNote);
+      onUpdateSectionNote(activeDoc.id, section.id, nextNote);
     } else {
-      setLocalSectionNotes((prev) => ({ ...prev, [activeSection.id]: nextNote }));
+      setLocalSectionNotes((prev) => ({
+        ...prev,
+        [section.id]: typeof nextNote === 'function'
+          ? nextNote(prev[section.id] ?? section.note ?? '') : nextNote,
+      }));
     }
   };
 
-  const handleChangeDocNote = (nextDocNote: string) => {
+  const handleChangeDocNote = (nextDocNote: React.SetStateAction<string>) => {
     if (onUpdateDocNote) {
       onUpdateDocNote(activeDoc.id, nextDocNote);
     } else {
-      setLocalDocNotes((prev) => ({ ...prev, [activeDoc.id]: nextDocNote }));
+      setLocalDocNotes((prev) => ({
+        ...prev,
+        [activeDoc.id]: typeof nextDocNote === 'function'
+          ? nextDocNote(prev[activeDoc.id] ?? activeDoc.docNote ?? '') : nextDocNote,
+      }));
     }
   };
 
@@ -1548,6 +1553,21 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     ? getEffectiveSectionNote(activeSection)
     : '';
   const currentDocNoteText = getEffectiveDocNote(activeDoc);
+  const sectionForPdfPage = (page: number) => {
+    let match: ReadingSection | undefined;
+    let bestMarker = -1;
+    for (const section of activeDoc.sections) {
+      const marker = extractPdfPageMarker(section.content);
+      if (marker !== null && marker <= page && marker >= bestMarker) {
+        bestMarker = marker;
+        match = section;
+      }
+    }
+    // A chapter and its first subsection often start on the same page.
+    return activeSection && extractPdfPageMarker(activeSection.content) === bestMarker
+      ? activeSection
+      : match;
+  };
   const hasAnyNoteWritten =
     Boolean(currentSectionNoteText.trim()) || Boolean(currentDocNoteText.trim());
   const totalHighlightBadgeCount = viewWholeDoc
@@ -2834,24 +2854,10 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                 }
               }}
               onPageChange={(page) => {
-                // Match current PDF page to its enclosing bookmark section without triggering a jump loop
-                let matchedSectionId: string | undefined;
-                let bestMarker = -1;
-                for (const s of activeDoc.sections) {
-                  const mp = extractPdfPageMarker(s.content);
-                  if (mp !== null && mp <= page && mp >= bestMarker) {
-                    bestMarker = mp;
-                    matchedSectionId = s.id;
-                  }
-                }
-                const curSecMarker = activeSection
-                  ? extractPdfPageMarker(activeSection.content)
-                  : null;
-                if (
-                  matchedSectionId &&
-                  matchedSectionId !== selectedSectionId &&
-                  curSecMarker !== bestMarker
-                ) {
+                // Consume a TOC jump so remounting the canvas resumes the current bookmark.
+                if (pdfJumpRequest?.docId === activeDoc.id) setPdfJumpRequest(null);
+                const matchedSectionId = sectionForPdfPage(page)?.id;
+                if (matchedSectionId && matchedSectionId !== selectedSectionId) {
                   setSelectedSectionId(matchedSectionId);
                 }
                 updateDocMetaInternal(activeDoc.id, {
@@ -2866,18 +2872,21 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                 setRightDrawerCollapsed(false);
                 setRightTab('note');
                 const snippet = `> **[第 ${page} 页摘录]** ${quote}`;
-                if (noteScope === 'section' && activeSection) {
-                  const cur = getEffectiveSectionNote(activeSection);
-                  handleChangeSectionNote(cur ? `${cur}\n\n${snippet}` : snippet);
+                const append = (cur: string) => cur ? `${cur}\n\n${snippet}` : snippet;
+                const source = sectionForPdfPage(page) ?? activeSection;
+                if (noteScope === 'section' && source) {
+                  handleChangeSectionNote(append, source);
+                  if (source.id !== activeSection?.id) {
+                    setPdfJumpRequest({ docId: activeDoc.id, page, seq: ++pdfJumpSeqRef.current });
+                  }
                 } else {
-                  const cur = getEffectiveDocNote(activeDoc);
-                  handleChangeDocNote(cur ? `${cur}\n\n${snippet}` : snippet);
+                  handleChangeDocNote(append);
                 }
               }}
               onCreateClozeFromQuote={(quote, page) => {
                 onAddHighlightCard({
                   docId: activeDoc.id,
-                  sectionId: activeSection?.id || activeDoc.sections[0]?.id || '',
+                  sectionId: sectionForPdfPage(page)?.id || activeSection?.id || '',
                   deckId: activeDoc.deckId,
                   quote,
                   note: `源自《${activeDoc.title}》第 ${page} 页`,
@@ -2899,7 +2908,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
               <select
                 aria-label="切换当前精读小节"
                 value={activeSection?.id || ''}
-                onChange={(e) => setSelectedSectionId(e.target.value)}
+                onChange={(e) => selectSectionWithOptionalPdfJump(activeDoc, e.target.value)}
                 className="max-w-[70%] cursor-pointer truncate rounded-md border bg-card px-2 py-1 text-xs font-semibold text-foreground outline-none"
               >
                 {activeDoc.sections.map((s, idx) => (
@@ -3105,6 +3114,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                         targetKey={`sec::${activeDoc.id}::${activeSection.id}`}
                         value={currentSectionNoteText}
                         onChange={handleChangeSectionNote}
+                        onInsertMedia={handleChangeSectionNote}
                         minRows={12}
                         fillHeight={true}
                         allowSplitPreview={true}
@@ -3117,6 +3127,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
                         targetKey={`doc::${activeDoc.id}`}
                         value={currentDocNoteText}
                         onChange={handleChangeDocNote}
+                        onInsertMedia={handleChangeDocNote}
                         minRows={12}
                         fillHeight={true}
                         allowSplitPreview={true}

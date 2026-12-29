@@ -42,6 +42,17 @@ func decide(p profile, h CloudVersion, localDigest string, empty bool) (phase st
 	return "conflict", false
 }
 
+func (r remote) head(ctx context.Context) (CloudVersion, error) {
+	head := CloudVersion{Revision: -1}
+	if err := r.json(ctx, "GET", "/head", nil, &head, nil); err != nil {
+		return CloudVersion{}, err
+	}
+	if head.Revision < 0 || (head.Revision == 0 && head.Digest != "") || (head.Revision > 0 && len(head.Digest) != 64) {
+		return CloudVersion{}, errors.New("无法确认云端版本，请检查服务端")
+	}
+	return head, nil
+}
+
 func (c *Client) Sync(ctx context.Context, req CloudSyncRequest) (CloudStatus, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -75,20 +86,16 @@ func (c *Client) Sync(ctx context.Context, req CloudSyncRequest) (CloudStatus, e
 	if err != nil {
 		return st, err
 	}
-	var head CloudVersion
-	head.Revision = -1
-	if err = r.json(ctx, "GET", "/head", nil, &head, nil); err != nil {
+	head, err := r.head(ctx)
+	if err != nil {
 		return st, err
-	}
-	if head.Revision < 0 || (head.Revision == 0 && head.Digest != "") || (head.Revision > 0 && len(head.Digest) != 64) {
-		return st, errors.New("无法确认云端版本，请检查服务端")
 	}
 	st.Remote = head
 	if (req.Action == "push" || req.Action == "pull") && req.Revision != head.Revision {
 		return st, errConflict
 	}
 	if req.Action == "restore" || req.Action == "pull" {
-		return c.prepare(ctx, r, p, head, req.Revision, raw, false)
+		return c.prepare(ctx, r, p, head, req.Revision, raw, req.Action)
 	}
 	db, empty, err := syncproto.Project([]byte(raw))
 	if err != nil {
@@ -118,7 +125,7 @@ func (c *Client) Sync(ctx context.Context, req CloudSyncRequest) (CloudStatus, e
 		return st, nil
 	}
 	if phase == "download" && req.Action != "push" {
-		return c.prepare(ctx, r, p, head, head.Revision, raw, true)
+		return c.prepare(ctx, r, p, head, head.Revision, raw, req.Action)
 	}
 	if empty && head.Revision == 0 {
 		return st, nil
@@ -145,7 +152,7 @@ func (c *Client) Sync(ctx context.Context, req CloudSyncRequest) (CloudStatus, e
 	return c.synced(p, committed)
 }
 
-func (c *Client) prepare(ctx context.Context, r remote, p profile, head CloudVersion, revision int64, raw string, auto bool) (CloudStatus, error) {
+func (c *Client) prepare(ctx context.Context, r remote, p profile, head CloudVersion, revision int64, raw, action string) (CloudStatus, error) {
 	st := p.status()
 	st.Remote = head
 	if revision <= 0 || revision > head.Revision {
@@ -178,7 +185,7 @@ func (c *Client) prepare(ctx context.Context, r remote, p profile, head CloudVer
 	if syncproto.Digest(snap) != digest {
 		return st, errors.New("云端内容与版本摘要不一致，已停止恢复")
 	}
-	if auto {
+	if action == "auto" {
 		_, empty, err := syncproto.Project(snap.Database)
 		if err != nil {
 			return st, err
@@ -196,13 +203,28 @@ func (c *Client) prepare(ctx context.Context, r remote, p profile, head CloudVer
 	if err = c.receive(ctx, r, snap.Media); err != nil {
 		return st, err
 	}
+	// Another device may have published a newer version during a download.
+	// Only an explicit historical restore may still apply the selected version.
+	latest, err := r.head(ctx)
+	if err != nil {
+		return st, err
+	}
+	st.Remote = latest
+	if latest.Revision != head.Revision || latest.Digest != head.Digest {
+		if action != "restore" || latest.Revision <= head.Revision {
+			return st, errConflict
+		}
+	}
 	if err = ctx.Err(); err != nil {
 		return st, err
 	}
 	st.Phase = "ready"
 	st.Ticket = rand.Text()
 	st.Database = string(next)
-	c.prepared = &prepared{ticket: st.Ticket, original: raw, database: st.Database, profile: p, head: head, digest: digest}
+	c.prepared = &prepared{
+		ticket: st.Ticket, original: raw, database: st.Database, media: snap.Media,
+		profile: p, head: latest, digest: digest,
+	}
 	return st, nil
 }
 
@@ -220,6 +242,11 @@ func (c *Client) Apply(ticket string) (CloudStatus, error) {
 	}
 	if p != d.profile {
 		return p.status(), errors.New("同步配置已变化，请重新同步")
+	}
+	for _, a := range d.media {
+		if existing, err := c.asset(a.ID); err != nil || existing != a {
+			return p.status(), fmt.Errorf("本机附件已变化，请重新同步：%s", a.ID)
+		}
 	}
 	// Pause before replacing the file. A crash between the two writes must
 	// never authorize an old local library to overwrite a newer remote one.

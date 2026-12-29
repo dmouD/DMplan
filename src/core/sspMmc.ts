@@ -3,6 +3,7 @@ import {
   formatIntervalHuman,
   getNextStudyDayStart,
   getStudyDayStart,
+  isIntradayLearningStep,
   toStudyDateKey,
 } from './fsrs';
 
@@ -296,16 +297,17 @@ export interface SspMmcScheduleOutcome {
   sameDayConsolidations: number;
 }
 
-export function scheduleSspMmc(params: {
+interface SspMmcScheduleOptions {
   current: FSRSCardState;
-  rating: Rating;
   desiredRetention?: number;
   personalFactor?: number;
   isSameDayRepeat?: boolean;
   allCardsForBalance?: StudyCard[];
   now?: Date;
   rolloverHour?: number;
-}): SspMmcScheduleOutcome {
+}
+
+export function scheduleSspMmc(params: SspMmcScheduleOptions & { rating: Rating }): SspMmcScheduleOutcome {
   const {
     current,
     rating,
@@ -319,7 +321,9 @@ export function scheduleSspMmc(params: {
 
   const retentionBias = (desiredRetention - 0.9) * 0.6;
 
-  if (isSameDayRepeat && rating !== 4) {
+  // A minute step inherited from FSRS has no cross-day schedule to preserve.
+  // Give it one on the first SSP rating, while keeping the repeat quota-free.
+  if (isSameDayRepeat && rating !== 4 && !isIntradayLearningStep(current)) {
     const remainingConsolidations =
       rating === 3 ? 0 : rating === 2 ? 1 : 2;
     const persistedDays = Math.max(1, current.scheduledDays || 1);
@@ -487,14 +491,7 @@ export interface SspMmcButtonPreview {
   colorClass: string;
 }
 
-export function previewSspMmcButtons(params: {
-  current: FSRSCardState;
-  desiredRetention?: number;
-  personalFactor?: number;
-  isSameDayRepeat?: boolean;
-  now?: Date;
-  rolloverHour?: number;
-}): SspMmcButtonPreview[] {
+export function previewSspMmcButtons(params: SspMmcScheduleOptions): SspMmcButtonPreview[] {
   const orderedSpec: {
     rating: Rating;
     keyHint: string;
@@ -533,15 +530,7 @@ export function previewSspMmcButtons(params: {
   ];
 
   return orderedSpec.map((item) => {
-    const out = scheduleSspMmc({
-      current: params.current,
-      rating: item.rating,
-      desiredRetention: params.desiredRetention,
-      personalFactor: params.personalFactor,
-      isSameDayRepeat: params.isSameDayRepeat,
-      now: params.now,
-      rolloverHour: params.rolloverHour,
-    });
+    const out = scheduleSspMmc({ ...params, rating: item.rating });
     return {
       ...item,
       intervalText: out.intervalText,
@@ -630,6 +619,8 @@ export function computeEmpiricalForgettingPoints(
   const lastReviewByCard = new Map<string, number>();
   const samples: { elapsed: number; recalled: boolean }[] = [];
   for (const { log, t } of ordered) {
+    // Practice never updates the card's lastReview, including for legacy intervals.
+    if (log.isPractice) continue;
     const prevT = lastReviewByCard.get(log.cardId);
     lastReviewByCard.set(log.cardId, t);
 
@@ -697,9 +688,10 @@ export function consolidationSpacing(rating: Rating): number {
 const UTC_LOG_TIMESTAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/;
 
 export function getTodayReviewProgress(
-  reviewLogs: ReviewLogEntry[],
+  reviewLogs: readonly ReviewLogEntry[],
   now: Date = new Date(),
-  rolloverHour?: number
+  rolloverHour?: number,
+  cards?: readonly StudyCard[]
 ) {
   const startMs = getStudyDayStart(now, rolloverHour).getTime();
   const endMs = getNextStudyDayStart(now, 1, rolloverHour).getTime();
@@ -748,6 +740,17 @@ export function getTodayReviewProgress(
       if (Number.isFinite(gap)) {
         if (upcoming.length < gap) upcoming.length = gap;
         upcoming.splice(gap, 0, log.cardId);
+      }
+    }
+  }
+  // Replay history before filtering so a vacation never refunds quota or
+  // changes spacing for other decks. Undo can recover the exact repeat count.
+  if (cards && consolidationPositions.size) {
+    for (const { id, fsrs } of cards) {
+      if (fsrs.consolidationPausedUntil && Date.parse(fsrs.consolidationPausedUntil) > now.getTime()
+          && consolidationPositions.delete(id)) {
+        consolidationsLeft.set(id, 0);
+        overdue.delete(id);
       }
     }
   }

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { buildStudyQueue, buildStudySession, computeStreakSummary } from '../src/core/analytics';
 import { createInitialFSRSState, scheduleFSRS, toStudyDateKey } from '../src/core/fsrs';
 import { createSeedDatabase } from '../src/core/seedData';
+import { computeEmpiricalForgettingPoints } from '../src/core/sspMmc';
 import type { Rating, StudyCard, StudySessionMode } from '../src/types/models';
 
 const now = new Date(2026, 11, 17, 10);
@@ -171,5 +172,19 @@ describe('Planned study and voluntary practice', () => {
     practice.durationMs = 120_000;
     record(add('planned'), 3).durationMs = 60_000;
     expect(summary()).toMatchObject({ todayCards: 1, todayMinutes: 3 });
+  });
+
+  it('ignores practice when reconstructing missing elapsed times for the recall curve', () => {
+    const { db, add, record } = setup();
+    const card = add('review');
+    record(card, 3, new Date(+now - 5 * 86_400_000)).stateBefore = 'new';
+    const practice = record(card, 1, new Date(+now - 86_400_000));
+    practice.isPractice = true;
+    practice.isSameDayConsolidation = true;
+    const review = record(card, 3);
+    delete review.elapsedDays;
+    expect(computeEmpiricalForgettingPoints(db.reviewLogs)).toEqual([
+      { dayBucket: 5, meanElapsedDays: 5, empiricalRetention: 100, sampleCount: 1 },
+    ]);
   });
 });

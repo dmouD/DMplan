@@ -192,6 +192,62 @@ describe('计划编辑器', () => {
     expect(save.mock.calls[0][0]).toEqual({ ...rest, title: '已完成复习' });
   });
 
+  it('编辑带日期记录的单次打卡时保留完成记录', async () => {
+    const task: PlanTask = {
+      ...legacy, plan: {
+        schedule: 'once', tracking: 'check', startDate: date, endDate: date, missed: 'skip',
+        records: { [date]: { amount: 1 } },
+      },
+    };
+    await render({ task });
+    await input('title', '已交作业');
+    await press('保存修改');
+    expect(save.mock.calls[0][0]).toMatchObject({ title: '已交作业', plan: task.plan });
+  });
+
+  it('编辑过程中番茄钟刚完成时，不能保存与新增进度冲突的草稿', async () => {
+    const db = createEmptyDatabase();
+    const task: PlanTask = {
+      ...legacy, plan: {
+        schedule: 'daily', tracking: 'focus', startDate: date, missed: 'skip', target: 25, unit: '分钟',
+      },
+    };
+    await render({ task, db });
+    await pick('check');
+    await render({ task, db: { ...db, focusSessions: [{
+      id: 'pomodoro', mode: 'pomodoro', minutes: 25, dateKey: date, startedAt: date + 'T12:00:00',
+    }] } });
+    await press('保存修改');
+    expect(save).not.toHaveBeenCalled();
+    expect(alert()).toContain('重新编辑');
+  });
+
+  it('编辑过程中新增番茄钟不影响更名和修改目标', async () => {
+    const db = createEmptyDatabase();
+    const task: PlanTask = {
+      ...legacy, plan: {
+        schedule: 'daily', tracking: 'focus', startDate: date, missed: 'skip', target: 25, unit: '分钟',
+      },
+    };
+    await render({ task, db });
+    await input('title', '精读');
+    await input('target', '50');
+    await render({ task, db: { ...db, focusSessions: [{
+      id: 'pomodoro', mode: 'pomodoro', minutes: 25, dateKey: date, startedAt: date + 'T12:00:00',
+    }] } });
+    await press('保存修改');
+    expect(save.mock.calls[0][0]).toMatchObject({ title: '精读', plan: { ...task.plan, target: 50 } });
+  });
+
+  it('撤销全部手动打卡后改成自动统计时清除空记录', async () => {
+    await render({ task: { ...legacy, plan: {
+      schedule: 'range', tracking: 'check', startDate: date, endDate: '2028-03-03', missed: 'skip', records: {},
+    } } });
+    await pick('focus');
+    await press('保存修改');
+    expect(save.mock.calls[0][0].plan).not.toHaveProperty('records');
+  });
+
   it('牌组与阅读根据来源计算总目标，切换来源时清掉不适用的关联', async () => {
     const db = createSeedDatabase(new Date('2028-02-01T10:00:00'));
     const before = structuredClone(db);

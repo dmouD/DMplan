@@ -60,6 +60,7 @@ interface PlannerFocusViewProps {
   onRecordFocusSession?: (params: {
     minutes: number;
     mode: 'pomodoro' | 'immersive' | 'reading';
+    completedAt?: Date;
     linkedDeckId?: string;
     note?: string;
   }) => void;
@@ -98,6 +99,9 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
 
   // Local UI state for emergency exit dialog & smart workload relief controls
   const [abandonDialogOpen, setAbandonDialogOpen] = useState(false);
+  React.useEffect(() => {
+    if (!pomodoro.isStrictlyLocked) setAbandonDialogOpen(false);
+  }, [pomodoro.isStrictlyLocked]);
   const [postponeMode, setPostponeMode] = useState<PostponeMode>(
     initialPostponeMode ?? 'vacation'
   );
@@ -195,8 +199,8 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
 
   const selectedFocusDeckStats = useMemo(() => {
     if (!selectedFocusDeck) return null;
-    return computeDeckStats(db, selectedFocusDeck.id);
-  }, [db, selectedFocusDeck]);
+    return computeDeckStats(db, selectedFocusDeck.id, liveNow);
+  }, [db, selectedFocusDeck, liveNow]);
 
   const handleConfirmAbandon = () => {
     setAbandonDialogOpen(false);
@@ -364,6 +368,7 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                   type="button"
                   size="xl"
                   data-testid="pomodoro-start-btn"
+                  disabled={isStrictlyLocked}
                   onClick={toggleRunning}
                 >
                   {running ? (
@@ -404,7 +409,7 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                   <span className="flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
                     <Sparkles className="size-3.5 shrink-0" />
                     <span>
-                      已完成 {lastCompletedSummary.minutes} 分钟番茄专注，已记入今日打卡！
+                      已完成 {lastCompletedSummary.minutes} 分钟番茄专注，已按完成时间记入打卡。
                     </span>
                   </span>
                   {lastCompletedSummary.deckId && onStartDeckStudy && (
@@ -569,7 +574,7 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                     </div>
                   </div>
                   <p className="text-[11.5px] leading-relaxed text-muted-foreground">
-                    将历史逾期积压卡与未来 {postponeDays} 天内到期卡推迟至复工后并自动平摊防爆仓；远期稳固卡保持原计划不动。
+                    暂停今天的待回炉卡，逾期及休假 {postponeDays} 天内到期的卡片会在复工后分摊。远期复习日期不变，今天撤回可恢复剩余回炉次数。
                   </p>
                 </div>
               ) : (
@@ -666,12 +671,12 @@ export const PlannerFocusView: React.FC<PlannerFocusViewProps> = ({
                     </div>
                   </div>
                   <div className="rounded-lg bg-card px-2 py-1.5">
-                    <div className="text-[11px] text-muted-foreground">保护远期卡</div>
+                    <div className="text-[11px] text-muted-foreground">远期复习日期</div>
                     <div
                       data-testid="postpone-preview-protected"
                       className="mt-0.5 font-bold text-muted-foreground tabular-nums"
                     >
-                      {postponePreview.protectedFutureCount} 张不动
+                      {postponePreview.protectedFutureCount} 张不变
                     </div>
                   </div>
                 </div>

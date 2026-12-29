@@ -2,6 +2,9 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import { Calendar, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { addPlanDays as addDaysToKey, addPlanMonths } from '../core/planSchedule';
+
+export { addDaysToKey };
 
 interface PlannerDatePickerProps {
   value: string;
@@ -29,29 +32,17 @@ function parseDateKey(key: string): { year: number; month: number; day: number }
   return { year: now.getFullYear(), month: now.getMonth() + 1, day: now.getDate() };
 }
 
-function formatDateKey(year: number, month: number, day: number): string {
-  const d = new Date(year, month - 1, day);
-  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
-    d.getDate()
-  ).padStart(2, '0')}`;
-}
-
-export function addDaysToKey(baseKey: string, offsetDays: number): string {
-  const { year, month, day } = parseDateKey(baseKey);
-  return formatDateKey(year, month, day + offsetDays);
+function monthStart(year: number, month: number) {
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-01`;
 }
 
 function getRelativeHint(dateKey: string, todayKey: string): string {
-  const a = parseDateKey(dateKey);
-  const b = parseDateKey(todayKey);
-  const targetMs = new Date(a.year, a.month - 1, a.day).getTime();
-  const todayMs = new Date(b.year, b.month - 1, b.day).getTime();
-  const diffDays = Math.round((targetMs - todayMs) / 86_400_000);
+  const diffDays = (Date.parse(dateKey) - Date.parse(todayKey)) / 86_400_000;
   if (diffDays === 0) return '今天';
   if (diffDays === 1) return '明天';
   if (diffDays === 2) return '后天';
   if (diffDays === -1) return '昨天';
-  return WEEKDAY_NAMES[new Date(a.year, a.month - 1, a.day).getDay()];
+  return WEEKDAY_NAMES[new Date(dateKey).getUTCDay()];
 }
 
 interface CalendarCell {
@@ -62,21 +53,13 @@ interface CalendarCell {
 
 export function buildMonthGrid(year: number, month: number): CalendarCell[] {
   // Monday-first index: Mon=0 ... Sun=6
-  const firstOfMonth = new Date(year, month - 1, 1);
-  const leadingCount = (firstOfMonth.getDay() + 6) % 7;
+  const first = monthStart(year, month);
+  const leadingCount = (new Date(first).getUTCDay() + 6) % 7;
   const cells: CalendarCell[] = [];
   for (let i = 0; i < 42; i++) {
-    const dayOffset = i - leadingCount + 1;
-    const cellDate = new Date(year, month - 1, dayOffset);
+    const key = addDaysToKey(first, i - leadingCount);
     cells.push({
-      key: formatDateKey(
-        cellDate.getFullYear(),
-        cellDate.getMonth() + 1,
-        cellDate.getDate()
-      ),
-      day: cellDate.getDate(),
-      inCurrentMonth:
-        cellDate.getFullYear() === year && cellDate.getMonth() + 1 === month,
+      key, day: Number(key.slice(-2)), inCurrentMonth: key.slice(0, 7) === first.slice(0, 7),
     });
   }
   return cells;
@@ -170,10 +153,13 @@ export const PlannerDatePicker: React.FC<PlannerDatePickerProps> = ({
     [value, todayKey]
   );
 
-  const shiftMonth = (delta: number) => {
-    const d = new Date(viewYear, viewMonth - 1 + delta, 1);
-    setViewYear(d.getFullYear());
-    setViewMonth(d.getMonth() + 1);
+  const first = monthStart(viewYear, viewMonth);
+  const previous = addPlanMonths(first, -1);
+  const next = addPlanMonths(first, 1);
+  const shiftMonth = (key: string) => {
+    const { year, month } = parseDateKey(key);
+    setViewYear(year);
+    setViewMonth(month);
   };
 
   const handleSelectDate = (nextKey: string) => {
@@ -244,7 +230,8 @@ export const PlannerDatePicker: React.FC<PlannerDatePickerProps> = ({
                 type="button"
                 data-testid="calendar-prev-month"
                 aria-label="上个月"
-                onClick={() => shiftMonth(-1)}
+                disabled={!previous}
+                onClick={() => shiftMonth(previous)}
                 className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground"
               >
                 <ChevronLeft className="size-4" />
@@ -259,7 +246,8 @@ export const PlannerDatePicker: React.FC<PlannerDatePickerProps> = ({
                 type="button"
                 data-testid="calendar-next-month"
                 aria-label="下个月"
-                onClick={() => shiftMonth(1)}
+                disabled={!next}
+                onClick={() => shiftMonth(next)}
                 className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md border border-transparent text-muted-foreground transition-colors hover:border-border hover:bg-muted hover:text-foreground"
               >
                 <ChevronRight className="size-4" />
@@ -280,7 +268,8 @@ export const PlannerDatePicker: React.FC<PlannerDatePickerProps> = ({
 
             {/* Full 6x7 Month Calendar Grid */}
             <div className="grid grid-cols-7 gap-1" data-testid="calendar-days-grid">
-              {cells.map((cell) => {
+              {cells.map((cell, i) => {
+                if (!cell.key) return <span key={i} />;
                 const isSelected = cell.key === value;
                 const isToday = cell.key === todayKey;
                 const summary = summaryForDate?.(cell.key) ?? taskSummaryByDate?.[cell.key];
@@ -333,6 +322,7 @@ export const PlannerDatePicker: React.FC<PlannerDatePickerProps> = ({
                     key={preset.label}
                     type="button"
                     data-testid={`calendar-quick-${preset.label}`}
+                    disabled={!preset.key}
                     onClick={() => handleSelectDate(preset.key)}
                     className={cn(
                       'flex-1 cursor-pointer rounded-md border px-2 py-1 text-[11.5px] font-semibold transition-colors',

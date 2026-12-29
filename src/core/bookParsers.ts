@@ -464,7 +464,8 @@ export function normalizeMdxToMarkdown(
 // ============================================================================
 
 function normalizeZipPath(rawPath: string): string {
-  const clean = decodeURIComponent(rawPath.split('#')[0].split('?')[0])
+  // ZIP keys are literal filenames. Only an href carries URL escaping or a fragment.
+  const clean = rawPath
     .replace(/\\/g, '/')
     .replace(/^\/+/, '');
   const parts: string[] = [];
@@ -486,7 +487,14 @@ function resolveRelativeZipPath(baseFilePath: string, relativeHref: string): str
   const baseDir = baseFilePath.includes('/')
     ? baseFilePath.slice(0, baseFilePath.lastIndexOf('/') + 1)
     : '';
-  return normalizeZipPath(baseDir + relativeHref);
+  const path = relativeHref.split(/[?#]/, 1)[0];
+  let decoded = path;
+  try {
+    decoded = decodeURIComponent(path);
+  } catch {
+    // Some publishers leave literal percent signs unescaped.
+  }
+  return normalizeZipPath(decoded.startsWith('/') ? decoded : baseDir + decoded);
 }
 
 function findZipEntryCaseInsensitive(
@@ -728,7 +736,11 @@ export async function parseEpubBytesToBook(
     const fallbackKey = Object.keys(entries).find((k) => /\.opf$/i.test(k));
     if (fallbackKey) opfPath = fallbackKey;
   }
-  const opfBytes = opfPath ? findZipEntryCaseInsensitive(entries, opfPath) : null;
+  let opfBytes = opfPath ? findZipEntryCaseInsensitive(entries, opfPath) : null;
+  if (!opfBytes && opfPath) {
+    opfPath = resolveRelativeZipPath('', opfPath);
+    opfBytes = findZipEntryCaseInsensitive(entries, opfPath);
+  }
   if (!opfBytes) {
     throw new Error(`EPUB 文件「${fileName}」缺少有效的 OPF 书籍清单或受 DRM 保护`);
   }
@@ -902,6 +914,7 @@ export async function parseEpubBytesToBook(
 
   const chapterBlocks: string[] = [`# ${bookTitle}`];
   let chapterIndex = 0;
+  const declaredCover = coverImageUri;
 
   for (const idref of spineRefs) {
     const item = manifestById.get(idref);
@@ -945,9 +958,11 @@ export async function parseEpubBytesToBook(
       }
     );
 
-    // Skip pure cover-wrapper pages with zero text if cover is already captured
-    const plainCheck = bodyMarkdown.replace(/!\[[^\]]*\]\([^)]+\)/g, '').trim();
-    if (!plainCheck && chapterIndex === 0 && coverImageUri) {
+    // Only remove a wrapper for the actual cover. Scanned books can consist
+    // entirely of images, with the first page doubling as a shelf thumbnail.
+    if (chapterIndex === 0 && spineRefs.length > 1 && declaredCover &&
+        /^!\[[^\]]*\]\([^)]+\)$/.test(bodyMarkdown) &&
+        bodyMarkdown.endsWith(`](${declaredCover})`)) {
       continue;
     }
     if (!bodyMarkdown.trim()) continue;

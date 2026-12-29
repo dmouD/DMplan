@@ -271,7 +271,7 @@ export const DMplanAPI = {
   importFile: bind<[ImportFileOptions | null], ImportFileResult>("DMplanAPI.ImportFile", (opts: ImportFileOptions | null) => [opts]),
   /** ImportMediaBatch imports a map of mediaId -> dataUrl/base64 entries into userData/media/. */
   importMediaBatch: bind<[Record<string, string>], number>("DMplanAPI.ImportMediaBatch", (bundle: Record<string, string>) => [bundle]),
-  /** LoadDatabase reads the persisted JSON database string, or returns nil if empty/corrupt. */
+  /** LoadDatabase reads the persisted JSON database string. Only a new workspace returns nil without an error. */
   loadDatabase: bind<[], string | null>("DMplanAPI.LoadDatabase", () => []),
   /** LoadMedia loads a persisted media file by mediaId from userData/media/. */
   loadMedia: bind<[string], LoadMediaResult>("DMplanAPI.LoadMedia", (mediaID: string) => [mediaID]),

@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { Button } from './ui/button';
-import { addDaysToKey, buildMonthGrid, PlannerDatePicker } from './PlannerDatePicker';
+import { addPlanDays, addPlanMonths } from '../core/planSchedule';
+import { buildMonthGrid, PlannerDatePicker } from './PlannerDatePicker';
 import { cn } from '@/lib/utils';
 
 interface PlanCalendarProps {
@@ -14,19 +15,14 @@ interface PlanCalendarProps {
 const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
 
 export function PlanCalendar({ date, today, monthly, onChange, summary }: PlanCalendarProps) {
-  const [year, month, day] = date.split('-').map(Number);
-  const weekday = (new Date(year, month - 1, day).getDay() + 6) % 7;
+  const [year, month] = date.split('-').map(Number);
+  const weekday = (new Date(date).getUTCDay() + 6) % 7;
   const cells = monthly ? buildMonthGrid(year, month) : weekdays.map((_, i) => {
-    const key = addDaysToKey(date, i - weekday);
+    const key = addPlanDays(date, i - weekday);
     return { key, day: Number(key.slice(-2)), inCurrentMonth: true };
   });
-  function move(delta: number) {
-    if (!monthly) return onChange(addDaysToKey(date, delta * 7));
-    const target = new Date(year, month - 1 + delta, 1);
-    const end = new Date(year, month + delta, 0).getDate();
-    onChange([target.getFullYear(), target.getMonth() + 1, Math.min(day, end)]
-      .map(value => String(value).padStart(2, '0')).join('-'));
-  }
+  const previous = monthly ? addPlanMonths(date, -1) : addPlanDays(date, -7);
+  const next = monthly ? addPlanMonths(date, 1) : addPlanDays(date, 7);
 
   return (
     <section aria-label={monthly ? '计划月历' : '本周计划'} className="space-y-2.5">
@@ -40,10 +36,10 @@ export function PlanCalendar({ date, today, monthly, onChange, summary }: PlanCa
           </Button>
         )}
         <div className="flex items-center gap-1">
-          <Button variant="outline" size="icon-sm" aria-label={monthly ? '上个月' : '上一周'} onClick={() => move(-1)}>
+          <Button variant="outline" size="icon-sm" aria-label={monthly ? '上个月' : '上一周'} disabled={!previous} onClick={() => onChange(previous)}>
             <ChevronLeft />
           </Button>
-          <Button variant="outline" size="icon-sm" aria-label={monthly ? '下个月' : '下一周'} onClick={() => move(1)}>
+          <Button variant="outline" size="icon-sm" aria-label={monthly ? '下个月' : '下一周'} disabled={!next} onClick={() => onChange(next)}>
             <ChevronRight />
           </Button>
         </div>
@@ -53,6 +49,7 @@ export function PlanCalendar({ date, today, monthly, onChange, summary }: PlanCa
           <span key={name} className="pb-1 text-xs text-muted-foreground">{name}</span>
         ))}
         {cells.map((cell, i) => {
+          if (!cell.key) return <span key={i} />;
           const { pending, total } = summary(cell.key);
           const selected = cell.key === date;
           const current = cell.key === today;

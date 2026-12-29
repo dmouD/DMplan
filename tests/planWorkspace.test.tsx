@@ -2,6 +2,7 @@ import { act, StrictMode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../src/App';
+import { PlanCalendar } from '../src/components/PlanCalendar';
 import { createEmptyDatabase, createSeedDatabase } from '../src/core/seedData';
 import { getPlanIndex, nearestPlanDate } from '../src/core/planView';
 import { validateImportedDatabase } from '../src/core/importer';
@@ -72,6 +73,30 @@ describe('计划与专注、今日页、侧栏和本地保存', () => {
     localStorage.removeItem(key);
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('周历与月历在有效年份边界保留四位年份，禁止选择越界日期', async () => {
+    const onChange = vi.fn();
+    async function show(date: string, monthly: boolean) {
+      await act(async () => {
+        root.render(<PlanCalendar date={date} today={today} monthly={monthly}
+          onChange={onChange} summary={() => ({ total: 0, pending: 0 })} />);
+      });
+      expect(query(`[data-plan-date="${date}"][aria-pressed="true"]`)).toBeTruthy();
+    }
+    await show('0001-01-01', false);
+    expect(find('上一周').disabled).toBe(true);
+    await press('下一周');
+    expect(onChange).toHaveBeenLastCalledWith('0001-01-08');
+    await show('0099-12-31', true);
+    await press('下个月');
+    expect(onChange).toHaveBeenLastCalledWith('0100-01-31');
+    await show('9999-12-31', true);
+    expect(find('下个月').disabled).toBe(true);
+    expect(query('[data-plan-date^="10000-"]')).toBeNull();
+    await click('[data-testid="planner-due-date-trigger"]');
+    expect(query('[data-date-key^="10000-"]')).toBeNull();
+    expect(query('[data-testid="calendar-next-month"]').hasAttribute('disabled')).toBe(true);
   });
 
   it('从新建到重启保留区间打卡，只在完成日记一次，旧任务保持可用', async () => {
@@ -257,6 +282,15 @@ describe('计划数据兼容性', () => {
     expect(index.summary(end).total).toBe(0);
     expect(nearestPlanDate(range, '2028-03-04')).toBe(tomorrow);
     expect(index.list(end, 'range')[0].day.total).toBe(15);
+  });
+
+  it('清空手动记录再改为自动统计，截止后仍能定位实际达标日', () => {
+    const range = task('专注', {
+      schedule: 'range', tracking: 'focus', startDate: today, endDate: end,
+      target: 25, unit: '分钟', missed: 'redistribute', records: {},
+    });
+    const metrics = { amounts: { [tomorrow]: 25 }, target: 25, unit: '分钟' };
+    expect(nearestPlanDate(range, '2028-03-04', metrics)).toBe(tomorrow);
   });
 
   it('备份保留原任务和日期，错误的日期、子任务、联动和页码不会被导入', () => {

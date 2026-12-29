@@ -199,9 +199,18 @@ func (c *Client) download(ctx context.Context, r remote, a syncproto.Asset) erro
 	if err = f.Sync(); err != nil {
 		return err
 	}
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
 	if err = f.Close(); err != nil {
 		return err
 	}
-	delete(c.cache, a.ID)
-	return os.Rename(path, filepath.Join(dir, a.ID))
+	if err = os.Rename(path, filepath.Join(dir, a.ID)); err != nil {
+		return err
+	}
+	// Apply checks the whole manifest again. Reuse this verified digest while
+	// the local file is unchanged, especially for large PDFs.
+	c.cache[a.ID] = fileDigest{a, info.ModTime()}
+	return nil
 }

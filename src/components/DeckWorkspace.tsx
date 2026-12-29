@@ -8,7 +8,7 @@ import {
   countDirectCardsByDeck,
   shouldNewChildInheritExcluded,
 } from '../core/studyScope';
-import { exportDeckToMarkdown, exportDeckToTSV } from '../core/importer';
+import { exportDeckToMarkdown, exportDeckToTSV, removeCardsFromLibrary } from '../core/importer';
 import type { Deck, DMplanDatabase, StudyCard, StudySessionMode } from '../types/models';
 import { DecksView } from './DecksView';
 
@@ -150,15 +150,18 @@ export const DeckWorkspace = memo(function DeckWorkspace({
     (dId: string) => {
       const deletedDeck = db.decks.find((d) => d.id === dId);
       const toRemove = getDescendantDeckIds(db.decks, dId);
-      setDb((prev) =>
-        prev
-          ? {
-              ...prev,
-              decks: prev.decks.filter((d) => !toRemove.has(d.id)),
-              cards: prev.cards.filter((c) => !toRemove.has(c.deckId)),
-            }
-          : prev
-      );
+      setDb((prev) => {
+        if (!prev) return prev;
+        const removedIds = new Set(prev.cards.filter((c) => toRemove.has(c.deckId)).map((c) => c.id));
+        const next = removeCardsFromLibrary(prev, removedIds);
+        return {
+          ...next,
+          decks: next.decks.filter((d) => !toRemove.has(d.id)),
+          documents: next.documents.map((doc) =>
+            toRemove.has(doc.deckId) ? { ...doc, deckId: '' } : doc
+          ),
+        };
+      });
       setSelectedDeckId((cur) =>
         cur && toRemove.has(cur) ? (deletedDeck?.parentId ?? null) : cur
       );
@@ -229,11 +232,7 @@ export const DeckWorkspace = memo(function DeckWorkspace({
   }, [setDb]);
 
   const handleDeleteCard = useCallback((cId: string) => {
-    setDb((prev) =>
-      prev
-        ? { ...prev, cards: prev.cards.filter((c) => c.id !== cId) }
-        : prev
-    );
+    setDb((prev) => prev ? removeCardsFromLibrary(prev, new Set([cId])) : prev);
     setEditingCard((cur) => (cur?.id === cId ? null : cur));
   }, [setDb, setEditingCard]);
 

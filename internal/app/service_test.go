@@ -101,8 +101,8 @@ func TestGetPlatformInfo_MappingsAndJSONTags(t *testing.T) {
 		if info.StoreFilePath != st.FilePath() {
 			t.Fatalf("StoreFilePath = %q, want %q", info.StoreFilePath, st.FilePath())
 		}
-		if info.AppVersion != "1.2.0" {
-			t.Fatalf("AppVersion = %q, want 1.2.0", info.AppVersion)
+		if info.AppVersion != "1.2.1" {
+			t.Fatalf("AppVersion = %q, want 1.2.1", info.AppVersion)
 		}
 		if info.IsElectron {
 			t.Fatal("IsElectron = true, want false")
@@ -162,6 +162,83 @@ func TestLoadAndSaveDatabase(t *testing.T) {
 	}
 	if loaded == nil || *loaded != payload {
 		t.Fatalf("LoadDatabase() = %v, want %q", loaded, payload)
+	}
+}
+
+func TestLoadDatabase_DamagedStoreIsNotFirstLaunch(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		primary string
+		backup  string
+	}{
+		{"truncated primary only", `{"decks":[`, ""},
+		{"damaged backup only", "", `{"cards":[`},
+		{"both damaged", `{"decks":[`, "null"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := newTestStore(t)
+			if err := os.MkdirAll(st.BaseDir(), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			for path, raw := range map[string]string{st.FilePath(): tc.primary, st.BackupFilePath(): tc.backup} {
+				if raw != "" {
+					if err := os.WriteFile(path, []byte(raw), 0o600); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			api, err := NewDMplanAPI(Config{Store: st})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// The desktop client immediately saves an empty database on (nil, nil).
+			if raw, err := api.LoadDatabase(); err == nil || raw != nil {
+				t.Fatalf("LoadDatabase() = %v, %v, want a read failure to protect the original files", raw, err)
+			}
+		})
+	}
+}
+
+func TestLoadDatabase_RecoveryThenEditSurvivesRestart(t *testing.T) {
+	st := newTestStore(t)
+	open := func() *DMplanAPI {
+		t.Helper()
+		reopened, err := store.New(store.Config{BaseDir: st.BaseDir()})
+		if err != nil {
+			t.Fatal(err)
+		}
+		api, err := NewDMplanAPI(Config{Store: reopened})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return api
+	}
+	if err := os.MkdirAll(st.BaseDir(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.FilePath(), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := open().LoadDatabase(); raw != nil || err == nil {
+		t.Fatalf("zero-byte primary was treated as a new workspace: %v, %v", raw, err)
+	}
+	const backup = `{"decks":[{"id":"recovered"}],"cards":[]}`
+	if err := os.WriteFile(st.BackupFilePath(), []byte(backup), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	api := open()
+	if raw, err := api.LoadDatabase(); err != nil || raw == nil || *raw != backup {
+		t.Fatalf("failed to recover the rolling backup: %v, %v", raw, err)
+	}
+	const edited = `{"decks":[{"id":"recovered"}],"cards":[{"id":"new"}]}`
+	if _, err := api.SaveDatabase(edited); err != nil {
+		t.Fatal(err)
+	}
+	if raw, err := open().LoadDatabase(); err != nil || raw == nil || *raw != edited {
+		t.Fatalf("edit missing after restart: %v, %v", raw, err)
+	}
+	if raw, err := os.ReadFile(st.BackupFilePath()); err != nil || string(raw) != backup {
+		t.Fatalf("lost the recovery copy: %q, %v", raw, err)
 	}
 }
 

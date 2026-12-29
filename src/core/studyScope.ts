@@ -43,6 +43,12 @@ export function getIncludedDeckIds(decks: readonly Deck[]): Set<string> {
   return included;
 }
 
+/** Keep the SSP preview and saved interval on the same daily workload. */
+export function getStudyBalanceCards(decks: readonly Deck[], cards: StudyCard[]): StudyCard[] {
+  const includedIds = getIncludedDeckIds(decks);
+  return includedIds.size === decks.length ? cards : cards.filter((card) => includedIds.has(card.deckId));
+}
+
 export function getExcludedDeckIds(decks: readonly Deck[]): Set<string> {
   const excluded = new Set<string>();
   for (const d of decks) {
@@ -291,7 +297,7 @@ export function selectOnlyDueDecks(
   const normalizedRollover = normalizeRolloverHour(rolloverHour);
   const nowMs = now.getTime();
   const nextDayMs = getNextStudyDayStart(now, 1, normalizedRollover).getTime();
-  const progress = getTodayReviewProgress([...reviewLogs], now, normalizedRollover);
+  const progress = getTodayReviewProgress(reviewLogs, now, normalizedRollover, cards);
   const dueDeckIds = new Set<string>();
 
   for (const c of cards) {

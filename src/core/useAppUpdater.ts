@@ -51,6 +51,7 @@ export function useAppUpdater({ settings, appVersion, showToast, flushPendingSav
     const request = ++revision.current;
     const state = await command();
     if (state && revision.current === request) setLiveState(state);
+    return state;
   }, []);
 
   // Only records a consumed notification. Dialog visibility always comes from React state.
@@ -67,12 +68,12 @@ export function useAppUpdater({ settings, appVersion, showToast, flushPendingSav
     }
   });
 
-  // Capture only startup preferences. Changing settings later must not start another check.
+  // Run once, but respect preference changes made while the request is pending.
+  const currentSettings = useEffectEvent(() => settings);
+  const manualCheckId = useRef(0);
   const [startup] = useState(() => ({
     currentVersion,
     check: settings.autoCheckUpdates !== false,
-    autoDownload: settings.autoDownloadUpdates !== false,
-    skipped: settings.skippedUpdateVersion,
     config: {
       mirrorFallbackEnabled: settings.updateMirrorFallback !== false,
       customMirrorPrefix: settings.updateMirrorPrefix || '',
@@ -98,12 +99,14 @@ export function useAppUpdater({ settings, appVersion, showToast, flushPendingSav
         if (active && snapshot) setLiveState((current) => current ?? snapshot);
       }).catch(() => {});
 
-      if (!startup.check) return;
+      if (!startup.check || manualCheckId.current !== 0 || currentSettings().autoCheckUpdates === false) return;
       const result = await checkAppUpdate(startup.currentVersion);
-      if (!active) return;
+      if (!active || manualCheckId.current !== 0) return;
+      const prefs = currentSettings();
+      if (prefs.autoCheckUpdates === false) return;
       setLastCheck(result);
-      if (!result.hasUpdate || !result.latestVersion || result.latestVersion === startup.skipped) return;
-      if (!startup.autoDownload || !result.canAutoUpdate) {
+      if (!result.hasUpdate || !result.latestVersion || result.latestVersion === prefs.skippedUpdateVersion) return;
+      if (prefs.autoDownloadUpdates === false || !result.canAutoUpdate) {
         setDialogInfo(result);
       } else if (result.installedReady) {
         setLiveState((previous) => readyState(result, previous));
@@ -111,7 +114,7 @@ export function useAppUpdater({ settings, appVersion, showToast, flushPendingSav
         try {
           await runCommand(() => downloadAndInstallAppUpdate({ silent: true }));
         } catch {
-          if (active) setDialogInfo(result);
+          if (active && manualCheckId.current === 0) setDialogInfo(result);
         }
       }
     }
@@ -126,7 +129,10 @@ export function useAppUpdater({ settings, appVersion, showToast, flushPendingSav
   }, [startup, runCommand]);
 
   async function checkManually() {
+    // Settings may be closed and reopened while the first request is in flight.
+    const id = ++manualCheckId.current;
     const result = await checkAppUpdate(currentVersion);
+    if (manualCheckId.current !== id) return result;
     setLastCheck(result);
     if (result.hasUpdate) setDialogInfo(result);
     return result;
@@ -162,8 +168,9 @@ export function useAppUpdater({ settings, appVersion, showToast, flushPendingSav
 
   async function cancelDownload() {
     try {
-      await runCommand(cancelAppUpdateDownload);
-      showToast('已取消更新下载');
+      const state = await runCommand(cancelAppUpdateDownload);
+      if (state?.phase === 'available') showToast('已取消更新下载');
+      else if (!state) showToast('取消下载失败');
     } catch {
       showToast('取消下载失败');
     }
@@ -186,6 +193,8 @@ export function useAppUpdater({ settings, appVersion, showToast, flushPendingSav
 
   return {
     liveState, dialogInfo, relaunching, checkManually, openDialog,
+    showDownloadError: liveState?.phase === 'error' && Boolean(liveState.targetVersion) &&
+      liveState.targetVersion !== settings.skippedUpdateVersion,
     closeDialog: () => setDialogInfo(null),
     configure: configureAppUpdater, startDownload, cancelDownload, relaunch,
   };

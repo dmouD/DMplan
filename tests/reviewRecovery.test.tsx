@@ -37,7 +37,10 @@ describe('Scheduled study, voluntary practice and recovery', () => {
 
   const mount = async (
     now: Date, algorithm: 'ssp-mmc' | 'fsrs', fsrs = createInitialFSRSState(now),
-    { cardCount = 1, ...options }: Partial<Pick<StudyCard, 'cardType' | 'starred'>> & { cardCount?: number } = {},
+    { cardCount = 1, prepare, ...options }: Partial<Pick<StudyCard, 'cardType' | 'starred'>> & {
+      cardCount?: number;
+      prepare?: (db: DMplanDatabase) => void;
+    } = {},
     includeFuture = false
   ) => {
     vi.setSystemTime(now);
@@ -56,6 +59,7 @@ describe('Scheduled study, voluntary practice and recovery', () => {
         fsrs: { ...fsrs, state: 'review', reps: 1, scheduledDays: 2, due: new Date(+now + 172800000).toISOString() },
       });
     }
+    prepare?.(db);
     localStorage.setItem(storageKey, JSON.stringify(db));
     await act(async () => { root.render(<App />); });
   };
@@ -154,6 +158,69 @@ describe('Scheduled study, voluntary practice and recovery', () => {
     expect(Date.parse(db.cards[0].fsrs.due)).toBeGreaterThan(Date.now());
     expect(db.reviewLogs.map((log) => log.isSameDayConsolidation)).toEqual([true, false]);
     expect(computeDeckStats(db, null)).toMatchObject({ studiedTodayReview: 1, dueCount: 0 });
+    await start('仅复习到期卡');
+    expectPlanComplete();
+  });
+
+  it.each([false, true])('previews the same balanced SSP interval that is saved (other deck excluded: %s)', async (excluded) => {
+    const now = at(10);
+    await mount(now, 'ssp-mmc', {
+      ...createInitialFSRSState(now), state: 'review', reps: 1, difficulty: 5, stability: 1,
+      scheduledDays: 4, lastReview: new Date(2026, 11, 11, 10).toISOString(),
+    }, {
+      prepare(db) {
+        // The unbalanced 5-day interval moves to day 4 when day 5 has two more reviews.
+        db.decks.push({ ...db.decks[0], id: 'other', studyExcluded: excluded });
+        for (const id of ['one', 'two']) {
+          db.cards.push({
+            ...db.cards[0], id, deckId: 'other',
+            fsrs: { ...db.cards[0].fsrs, due: new Date(2026, 11, 20, 4).toISOString() },
+          });
+        }
+      },
+    });
+    await start();
+    await click('显示答案与解析');
+    const preview = container.querySelector('.rating-btn.rate-3')?.textContent;
+    await click('认识', '.rating-btn');
+    await exit();
+    const days = saved().cards[0].fsrs.scheduledDays;
+    expect(days).toBe(excluded ? 5 : 4);
+    expect(preview).toContain(`${days} 天`);
+  });
+
+  it('graduates an FSRS minute step resumed under SSP without charging an extra review', async () => {
+    await mount(at(10), 'fsrs');
+    await start();
+    await grade('忘记');
+    await exit();
+    const step = saved().cards[0].fsrs;
+    await click('数据与设置', '[data-nav-id="settings"]');
+    const scheduler = container.querySelector<HTMLSelectElement>('#setting-scheduler')!;
+    await act(async () => {
+      scheduler.value = 'ssp-mmc';
+      scheduler.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await click('今日学习', '[data-nav-id="today"]');
+    await advanceTo(new Date(step.due));
+    await start('仅复习到期卡');
+    await grade('认识');
+    await grade('认识');
+    await click('撤回');
+    await click('撤回');
+    await exit();
+    expect(saved().cards[0].fsrs).toEqual(step);
+    await start('仅复习到期卡');
+    await grade('认识');
+    await grade('认识');
+    await exit();
+
+    const db = saved();
+    expect(db.reviewLogs.map((log) => log.isSameDayConsolidation)).toEqual([false, true, true]);
+    expect(computeDeckStats(db, null)).toMatchObject({
+      studiedTodayNew: 1, studiedTodayReview: 0, dueCount: 0, consolidationCount: 0,
+    });
+    expect(Date.parse(db.cards[0].fsrs.due)).toBeGreaterThan(Date.now());
     await start('仅复习到期卡');
     expectPlanComplete();
   });

@@ -11,6 +11,7 @@ const count = (value: unknown): value is number => Number.isSafeInteger(value) &
  */
 export function validPlanTask(task: PlanTask): boolean {
   if (!object(task) || typeof task.title !== 'string' || typeof task.dueDate !== 'string') return false;
+  if ([task.note, task.linkedDeckId, task.linkedDocId].some(v => v != null && typeof v !== 'string')) return false;
   const p = task.plan;
   if (p == null) return true;
   if (!object(p) || !['once', 'range', 'daily', 'weekly'].includes(p.schedule) ||
@@ -28,7 +29,6 @@ export function validPlanTask(task: PlanTask): boolean {
       !countPlanDays(p, p.startDate, p.endDate ?? '9999-12-31')) return false;
   }
   if ((p.tracking === 'deck' || p.tracking === 'reading') && p.schedule !== 'range') return false;
-  if ([task.linkedDeckId, task.linkedDocId].some(id => id != null && typeof id !== 'string')) return false;
   if ((p.tracking === 'quantity' || p.tracking === 'focus') &&
     (!count(p.target) || p.target < 1 || p.target > 9999999 || !nonempty(p.unit))) return false;
 

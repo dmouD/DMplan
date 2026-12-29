@@ -273,6 +273,105 @@ func TestUpdaterController_CapabilityChecks(t *testing.T) {
 	}
 }
 
+func TestUpdaterController_CanceledWorkerLeavesRetryIntact(t *testing.T) {
+	ctrl := newUpdaterController("windows", "amd64", "1.2.0", &fakeUpdaterBackend{enabled: true}, nil, func(UpdateState) {})
+	first, cancelFirst := context.WithCancel(context.Background())
+	defer cancelFirst()
+	ctrl.cancelActive = cancelFirst
+	ctrl.state.Phase = "downloading"
+	ctrl.state.TargetVersion = "1.2.1"
+	retrying := make(chan context.Context, 1)
+	stop := make(chan struct{})
+	defer close(stop)
+	ctrl.pending = fakePendingRelease{
+		ver: "1.2.1",
+		installFn: func(ctx context.Context, progress func(int64, int64)) error {
+			progress(25, 100)
+			retrying <- ctx
+			select {
+			case <-ctx.Done():
+			case <-stop:
+			}
+			return ctx.Err()
+		},
+	}
+	var retryCtx context.Context
+	// Delay the canceled worker's return until the retry is already making progress.
+	ctrl.runInstallWorker(first, fakePendingRelease{
+		ver: "1.2.1",
+		installFn: func(ctx context.Context, _ func(int64, int64)) error {
+			ctrl.CancelDownload()
+			if _, err := ctrl.DownloadAndInstall(context.Background(), nil, nil); err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case retryCtx = <-retrying:
+			case <-time.After(2 * time.Second):
+				t.Fatal("retry did not start")
+			}
+			return ctx.Err()
+		},
+	})
+	if got := ctrl.State(); got.Phase != "downloading" || got.Percent != 25 {
+		t.Errorf("canceled worker reset active retry: %+v", got)
+	}
+	ctrl.CancelDownload()
+	if retryCtx.Err() != context.Canceled {
+		t.Error("second cancellation did not reach the retry")
+	}
+}
+
+func TestUpdaterController_CheckDuringDownloadKeepsRetryTarget(t *testing.T) {
+	backend := &fakeUpdaterBackend{
+		enabled: true,
+		checkFn: func(context.Context) (pendingRelease, error) {
+			return fakePendingRelease{ver: "1.2.2"}, nil
+		},
+	}
+	ctrl := newUpdaterController("windows", "amd64", "1.2.0", backend, nil, func(UpdateState) {})
+	ctrl.state.Phase = "downloading"
+	ctrl.state.TargetVersion = "1.2.1"
+	ctrl.pending = fakePendingRelease{ver: "1.2.1"}
+	_, err := ctrl.Check(context.Background(), func(context.Context) (UpdateCheckResult, error) {
+		return UpdateCheckResult{}, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	available := ctrl.CancelDownload()
+	if got := ctrl.pending.Version(); got != available.TargetVersion {
+		t.Fatalf("retry would download %q but the dialog offers %q", got, available.TargetVersion)
+	}
+}
+
+func TestUpdaterController_LateCheckKeepsNewerResult(t *testing.T) {
+	var checks int
+	backend := &fakeUpdaterBackend{
+		enabled: true,
+		checkFn: func(context.Context) (pendingRelease, error) {
+			checks++
+			if checks == 1 {
+				return fakePendingRelease{ver: "1.2.1"}, nil
+			}
+			return fakePendingRelease{ver: "1.2.2"}, nil
+		},
+	}
+	ctrl := newUpdaterController("windows", "amd64", "1.2.0", backend, nil, func(UpdateState) {})
+	ctx := context.Background()
+	_, err := ctrl.Check(ctx, func(context.Context) (UpdateCheckResult, error) {
+		// A manual check completes while the startup check is still fetching notes.
+		return ctrl.Check(ctx, func(context.Context) (UpdateCheckResult, error) {
+			return UpdateCheckResult{}, nil
+		})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ctrl.State(); got.TargetVersion != "1.2.2" || ctrl.pending.Version() != "1.2.2" {
+		t.Fatalf("late check replaced the newer result: %+v", got)
+	}
+}
+
 func TestUpdaterController_DownloadCancelAndRelaunchFlow(t *testing.T) {
 	st := newTestStore(t)
 

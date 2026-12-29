@@ -378,10 +378,12 @@ export const DecksView: React.FC<DecksViewProps> = ({
   const [visibleLimit, setVisibleLimit] = useState<number>(INITIAL_VISIBLE_CARDS);
   const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
 
-  // Reset descendant card expansion when switching decks
+  // A batch move must never include hidden selections from the previous deck.
   useEffect(() => {
     setShowAllDescendantCards(false);
-    lastClickedCardIndexRef.current = null;
+    setSelectedCardIds((ids) => ids.size ? new Set() : ids);
+    setMoveTargetDeckId('');
+    setBatchBarOpen(false);
   }, [selectedDeckId]);
 
   const normalizedQuery = query.trim().toLowerCase();
@@ -389,6 +391,7 @@ export const DecksView: React.FC<DecksViewProps> = ({
   // Reset progressive window limit on deck / filter / search transitions so mount & switching stay <8ms
   useEffect(() => {
     setVisibleLimit(INITIAL_VISIBLE_CARDS);
+    lastClickedCardIndexRef.current = null;
   }, [
     selectedDeckId,
     typeFilter,

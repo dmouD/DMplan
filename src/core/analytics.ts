@@ -303,7 +303,7 @@ export function computeAllDeckStatsMap(
     settings?: Partial<DMplanDatabase['settings']>;
   },
   now: Date = new Date(),
-  progress = getTodayReviewProgress(db.reviewLogs, now, db.settings?.dayRolloverHour),
+  progress = getTodayReviewProgress(db.reviewLogs, now, db.settings?.dayRolloverHour, db.cards),
   options?: ComputeDeckStatsOptions
 ): AllDeckStatsSnapshot {
   const respectStudyScope = options?.respectStudyScope ?? true;
@@ -560,7 +560,7 @@ export function buildStudySession(
   if (scopeIds.size === 0) {
     return { queue: [], practiceIds: new Set<string>() };
   }
-  const progress = mode === 'cram' ? null : getTodayReviewProgress(db.reviewLogs, now, rolloverHour);
+  const progress = mode === 'cram' ? null : getTodayReviewProgress(db.reviewLogs, now, rolloverHour, db.cards);
   const pending = new Map<string, StudyCard>();
   const regular: StudyCard[] = [];
   const practiceIds = new Set<string>();
@@ -712,6 +712,25 @@ export interface StreakSummary {
   todayMinutes: number;
 }
 
+// Match the queue's current rollover even if an older setting produced dateKey.
+// Consecutive records usually share a day, so reuse its exact local boundaries.
+export function activityDayResolver(rolloverHour?: number) {
+  let start = 0;
+  let end = 0;
+  let key = '';
+  return (record: ReviewLogEntry | FocusSession) => {
+    const time = Date.parse('reviewedAt' in record ? record.reviewedAt : record.startedAt);
+    if (!Number.isFinite(time)) return record.dateKey;
+    if (time < start || time >= end) {
+      const day = getStudyDayStart(new Date(time), rolloverHour);
+      start = day.getTime();
+      end = getNextStudyDayStart(day, 1, rolloverHour).getTime();
+      key = toLocalDateKey(day);
+    }
+    return key;
+  };
+}
+
 export function computeStreakSummary(
   reviewLogs: ReviewLogEntry[],
   focusSessions: FocusSession[],
@@ -720,22 +739,25 @@ export function computeStreakSummary(
 ): StreakSummary {
   const studyDayStart = getStudyDayStart(now, rolloverHour);
   const todayKey = toLocalDateKey(studyDayStart);
+  const dayOf = activityDayResolver(rolloverHour);
   const activeDates = new Set<string>();
   let todayCards = 0;
   let studiedToday = false;
   let reviewMs = 0;
   let focusMinutes = 0;
   for (const log of reviewLogs) {
-    activeDates.add(log.dateKey);
-    if (log.dateKey === todayKey) {
+    const key = dayOf(log);
+    activeDates.add(key);
+    if (key === todayKey) {
       studiedToday = true;
       if (!log.isPractice) todayCards++;
       reviewMs += log.durationMs;
     }
   }
   for (const fs of focusSessions) {
-    activeDates.add(fs.dateKey);
-    if (fs.dateKey === todayKey) focusMinutes += fs.minutes;
+    const key = dayOf(fs);
+    activeDates.add(key);
+    if (key === todayKey) focusMinutes += fs.minutes;
   }
 
   const yesterday = new Date(
@@ -780,7 +802,7 @@ export function computeStreakSummary(
     longestStreak: Math.max(longestStreak, currentStreak),
     totalActiveDays: activeDates.size,
     todayCards,
-    todayMinutes: Math.max(studiedToday ? 1 : 0, Math.round(reviewMs / 60_000 + focusMinutes)),
+    todayMinutes: Math.max(studiedToday || focusMinutes > 0 ? 1 : 0, Math.round(reviewMs / 60_000 + focusMinutes)),
   };
 }
 
@@ -800,14 +822,19 @@ export function computeHeatmapGrid(
 ): HeatmapCell[] {
   const countByDate = new Map<string, number>();
   const msByDate = new Map<string, number>();
+  const focusWeightByDate = new Map<string, number>();
+  const dayOf = activityDayResolver(rolloverHour);
 
   for (const l of reviewLogs) {
-    countByDate.set(l.dateKey, (countByDate.get(l.dateKey) || 0) + 1);
-    msByDate.set(l.dateKey, (msByDate.get(l.dateKey) || 0) + l.durationMs);
+    const key = dayOf(l);
+    countByDate.set(key, (countByDate.get(key) || 0) + 1);
+    msByDate.set(key, (msByDate.get(key) || 0) + l.durationMs);
   }
   for (const f of focusSessions) {
-    countByDate.set(f.dateKey, (countByDate.get(f.dateKey) || 0) + Math.ceil(f.minutes / 3));
-    msByDate.set(f.dateKey, (msByDate.get(f.dateKey) || 0) + f.minutes * 60_000);
+    const key = dayOf(f);
+    // Focus contributes to the colour scale, never to the number of reviews.
+    focusWeightByDate.set(key, (focusWeightByDate.get(key) || 0) + Math.ceil(f.minutes / 3));
+    msByDate.set(key, (msByDate.get(key) || 0) + f.minutes * 60_000);
   }
 
   const todayStart = getStudyDayStart(now, rolloverHour);
@@ -824,12 +851,13 @@ export function computeHeatmapGrid(
     );
     const dk = toLocalDateKey(dt);
     const count = countByDate.get(dk) || 0;
-    const minutes = Math.round((msByDate.get(dk) || 0) / 60_000);
+    const weight = count + (focusWeightByDate.get(dk) || 0);
+    const minutes = Math.max(weight > 0 ? 1 : 0, Math.round((msByDate.get(dk) || 0) / 60_000));
     let level: 0 | 1 | 2 | 3 | 4 = 0;
-    if (count >= 45) level = 4;
-    else if (count >= 25) level = 3;
-    else if (count >= 10) level = 2;
-    else if (count >= 1) level = 1;
+    if (weight >= 45) level = 4;
+    else if (weight >= 25) level = 3;
+    else if (weight >= 10) level = 2;
+    else if (weight >= 1) level = 1;
     cells.push({ dateKey: dk, count, minutes, level });
   }
   return cells;
@@ -849,7 +877,7 @@ export function computeReviewForecast(
   reviewLogs: ReviewLogEntry[] = [],
   includedDeckIds?: ReadonlySet<string>
 ): ForecastBar[] {
-  const { consolidationPositions } = getTodayReviewProgress(reviewLogs, now, rolloverHour);
+  const { consolidationPositions } = getTodayReviewProgress(reviewLogs, now, rolloverHour, cards);
   const todayStartDate = getStudyDayStart(now, rolloverHour);
   const todayUtcDay = Date.UTC(
     todayStartDate.getFullYear(),

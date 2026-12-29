@@ -1,4 +1,4 @@
-import React, { startTransition, useEffect, useRef, useState } from 'react';
+import React, { startTransition, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Bold,
   Code2,
@@ -22,6 +22,7 @@ interface PassageNoteEditorProps {
   targetKey: string;
   value: string;
   onChange: (nextValue: string) => void;
+  onInsertMedia?: (insert: (current: string) => string) => void;
   placeholder?: string;
   minRows?: number;
   allowSplitPreview?: boolean;
@@ -49,6 +50,7 @@ export const PassageNoteEditor: React.FC<PassageNoteEditorProps> = ({
   targetKey,
   value,
   onChange,
+  onInsertMedia,
   placeholder = '记录本节核心推导、个人理解、易错边界或反例（支持 Markdown、$KaTeX$ 公式、SVG 图与 Ctrl+V 截图粘贴）...',
   minRows = 8,
   allowSplitPreview = false,
@@ -64,21 +66,15 @@ export const PassageNoteEditor: React.FC<PassageNoteEditorProps> = ({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const latestDraftRef = useRef(value);
-  const latestTargetKeyRef = useRef(targetKey);
-  const onChangeRef = useRef(onChange);
-  onChangeRef.current = onChange;
+  const draftRef = useRef({ targetKey, value });
 
   // Sync external value when switching target section/document or receiving external sync
-  useEffect(() => {
-    if (latestTargetKeyRef.current !== targetKey) {
-      latestTargetKeyRef.current = targetKey;
-      latestDraftRef.current = value;
+  useLayoutEffect(() => {
+    if (draftRef.current.targetKey !== targetKey) {
+      draftRef.current = { targetKey, value };
       setDraft(value);
-      return;
-    }
-    if (value !== latestDraftRef.current) {
-      latestDraftRef.current = value;
+    } else if (draftRef.current.value !== value) {
+      draftRef.current.value = value;
       setDraft(value);
     }
   }, [targetKey, value]);
@@ -92,19 +88,19 @@ export const PassageNoteEditor: React.FC<PassageNoteEditorProps> = ({
 
   const updateDraft = (next: string, immediate = false) => {
     setDraft(next);
-    latestDraftRef.current = next;
+    draftRef.current.value = next;
     if (immediate) {
-      onChangeRef.current(next);
+      onChange(next);
     } else {
       startTransition(() => {
-        onChangeRef.current(next);
+        onChange(next);
       });
     }
   };
 
   const insertAroundSelection = (before: string, after = '', fallbackText = '') => {
     const el = textareaRef.current;
-    const cur = latestDraftRef.current;
+    const cur = draftRef.current.value;
     if (!el) {
       const appended = `${cur}${cur && !cur.endsWith('\n') ? '\n' : ''}${before}${fallbackText}${after}`;
       updateDraft(appended, true);
@@ -131,6 +127,8 @@ export const PassageNoteEditor: React.FC<PassageNoteEditorProps> = ({
     );
     if (imageFiles.length === 0) return;
 
+    const origin = draftRef.current;
+    const cursor = textareaRef.current?.selectionStart ?? origin.value.length;
     setUploadingMedia(true);
     try {
       const markdownLines: string[] = [];
@@ -140,14 +138,22 @@ export const PassageNoteEditor: React.FC<PassageNoteEditorProps> = ({
         markdownLines.push(`![${alt}](${stored.uri})`);
       }
       const snippet = markdownLines.join('\n\n');
-      const cur = latestDraftRef.current;
-      const el = textareaRef.current;
-      const pos = el ? el.selectionStart ?? cur.length : cur.length;
-      const prefixNewline = pos > 0 && cur[pos - 1] !== '\n' ? '\n' : '';
-      const suffixNewline = pos < cur.length && cur[pos] !== '\n' ? '\n' : '';
-      const next =
-        cur.slice(0, pos) + prefixNewline + snippet + suffixNewline + cur.slice(pos);
-      updateDraft(next, true);
+      // The editor may now display a different section or another book.
+      // Keep the originating callback and merge into that note's latest text.
+      const insert = (cur: string) => {
+        const pos = Math.min(cursor, cur.length);
+        const prefix = pos > 0 && cur[pos - 1] !== '\n' ? '\n' : '';
+        const suffix = pos < cur.length && cur[pos] !== '\n' ? '\n' : '';
+        return cur.slice(0, pos) + prefix + snippet + suffix + cur.slice(pos);
+      };
+      if (onInsertMedia) {
+        onInsertMedia(insert);
+      } else if (targetKey === draftRef.current.targetKey) {
+        updateDraft(insert(draftRef.current.value), true);
+      } else {
+        origin.value = insert(origin.value);
+        onChange(origin.value);
+      }
     } catch (err) {
       const msg = err instanceof Error ? err.message : '粘贴或插入笔记图片失败';
       onNotifyError?.(msg);

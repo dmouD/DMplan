@@ -35,7 +35,7 @@ export function nearestPlanDate(task: PlanTask, today: string, metrics?: PlanMet
     const read = createPlanDayReader(task, metrics);
     if (read(p.endDate).overallComplete) {
       // A later manual entry must stay editable after a backfill completed the goal earlier.
-      if (p.records) return Object.keys(p.records).sort().at(-1) ?? p.startDate;
+      if (p.records && !isAutomatic(task)) return Object.keys(p.records).sort().at(-1) ?? p.startDate;
       const days = [p.startDate, ...Object.keys(metrics?.amounts ?? {}).sort()];
       return days.find(key => read(key).overallComplete) ?? p.endDate;
     }

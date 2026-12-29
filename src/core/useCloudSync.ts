@@ -40,6 +40,7 @@ export function useCloudSync(options: Options) {
   const [error, setError] = useState('');
   const [versions, setVersions] = useState<CloudVersion[] | null>(null);
   const inFlight = useRef(false);
+  const retryAfterTransfer = useRef(false);
   const mounted = useRef(false);
   const previous = useRef(db);
   const enabled = !!status?.enabled;
@@ -83,7 +84,9 @@ export function useCloudSync(options: Options) {
     if (!mounted.current) return;
     if (result.phase !== 'ready') {
       setStatus(result);
-      if (result.phase === 'synced' && source === ctx.dbRef.current) setPending(false);
+      if ((result.phase === 'synced' || result.phase === 'empty') && source === ctx.dbRef.current) {
+        setPending(false);
+      }
       return;
     }
 
@@ -150,14 +153,29 @@ export function useCloudSync(options: Options) {
     };
   }, [enabled, loadWarning, sync]);
 
+  const syncEdit = useEffectEvent(() => {
+    if (!pending || !enabled || loadWarning) return;
+    if (inFlight.current) retryAfterTransfer.current = true;
+    else void sync();
+  });
   useEffect(() => {
     const changed = previous.current !== db;
     previous.current = db;
     if (!changed || !db || !enabled || loadWarning) return;
     setPending(true);
-    const timer = window.setTimeout(() => { void sync(); }, 20_000);
-    return () => window.clearTimeout(timer);
-  }, [db, enabled, loadWarning, sync]);
+    const timer = window.setTimeout(syncEdit, 20_000);
+    return () => {
+      window.clearTimeout(timer);
+      retryAfterTransfer.current = false;
+    };
+  }, [db, enabled, loadWarning]);
+  // A large download may still own the connection when the edit timer expires.
+  // Retry once after it finishes, unless it failed or the edit was already synced.
+  useEffect(() => {
+    if (activity || !retryAfterTransfer.current) return;
+    retryAfterTransfer.current = false;
+    if (!error) syncEdit();
+  }, [activity, error]);
 
   const resume = useEffectEvent(() => {
     if (status?.phase === 'ready' && enabled && !loadWarning) void sync();
@@ -183,9 +201,30 @@ export function useCloudSync(options: Options) {
   // An explicitly loaded demo, backup or blank workspace must never be uploaded
   // silently. The host remembers the pause even if the app exits immediately.
   const replaceLocal = async (replace: () => void | Promise<void>) => {
-    if (!api) return replace();
     if (inFlight.current) {
       current.current.notify('同步进行中，请稍后再切换学习库。');
+      return;
+    }
+    const applyLocal = async () => {
+      try {
+        await replace();
+      } catch (err) {
+        current.current.notify(err instanceof Error ? err.message : '切换学习库失败');
+        return;
+      }
+      if (enabled) current.current.notify('本机已更新，请在云同步中确认如何处理这次更改。');
+    };
+    // Browser-only workspaces also need to block a second restore while
+    // IndexedDB commits the first attachment batch.
+    if (!api) {
+      inFlight.current = true;
+      setApplying(true);
+      try {
+        await applyLocal();
+      } finally {
+        inFlight.current = false;
+        setApplying(false);
+      }
       return;
     }
     await run('正在切换学习库', async (client) => {
@@ -198,8 +237,7 @@ export function useCloudSync(options: Options) {
         } : paused);
         setVersions(null);
       }
-      await replace();
-      if (enabled) current.current.notify('本机已更新，请在云同步中确认如何处理这次更改。');
+      await applyLocal();
     });
   };
 

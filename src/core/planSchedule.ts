@@ -46,6 +46,16 @@ export function addPlanDays(date: string, offset: number): string {
   return dateKey(serial(date) + offset);
 }
 
+/** Keep the selected day when possible and clamp it to a shorter month's last day. */
+export function addPlanMonths(date: string, offset: number): string {
+  if (!Number.isInteger(offset)) return '';
+  const target = new Date(serial(date) * DAY);
+  const day = target.getUTCDate();
+  target.setUTCMonth(target.getUTCMonth() + offset + 1, 0);
+  target.setUTCDate(Math.min(day, target.getUTCDate()));
+  return dateKey(target.getTime() / DAY);
+}
+
 // Positions are one-based among *eligible* days. Index one may be later
 // than startDate when the user picks only a subset of weekdays.
 function calendar(plan: PlanDefinition) {

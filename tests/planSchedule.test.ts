@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  addPlanDays, countPlanDays, createPlanDayReader, getPlanBacklog, getPlanDay,
+  addPlanDays, addPlanMonths, countPlanDays, createPlanDayReader, getPlanBacklog, getPlanDay,
   isPlanDate, isValidPlanDate, setPlanAmount, togglePlanStep,
 } from '../src/core/planSchedule';
 import type { PlanDefinition, PlanMetrics, PlanTask } from '../src/types/models';
@@ -26,6 +26,16 @@ function task(options: Partial<PlanDefinition> = {}): PlanTask {
 }
 
 describe('plan calendar', () => {
+  it('clamps monthly navigation to valid dates and preserves four-digit years', () => {
+    expect(addPlanMonths('2028-01-31', 1)).toBe('2028-02-29');
+    expect(addPlanMonths('2027-03-31', -1)).toBe('2027-02-28');
+    expect(addPlanMonths('0100-01-31', -1)).toBe('0099-12-31');
+    expect(addPlanMonths('9999-12-31', 1)).toBe('');
+    expect(addPlanMonths('0001-01-01', -1)).toBe('');
+    expect(addPlanMonths('2027-02-29', 1)).toBe('');
+    expect(addPlanMonths(mon, 0.5)).toBe('');
+  });
+
   it('validates real calendar dates and adds days across month, year and DST boundaries', () => {
     for (const date of ['2025-02-29', '2024-04-31', '2026-1-05', '2026-01-05T00:00:00Z', '0000-01-01', '']) {
       expect(isValidPlanDate(date)).toBe(false);

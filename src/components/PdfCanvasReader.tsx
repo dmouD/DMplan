@@ -593,7 +593,12 @@ export const PdfCanvasReader: React.FC<PdfCanvasReaderProps> = ({
           await prev.destroy();
         }
 
-        const session = await openPdfSessionFromMediaUri(sourceMediaUri);
+        const session = await openPdfSessionFromMediaUri(sourceMediaUri, () => {
+          if (cancelled) return;
+          pdfDocRef.current = null;
+          setLoadError('PDF 数据读取中断，请检查原文件后重新打开，或切换至「流式重排视图」继续阅读。');
+          setLoading(false);
+        });
         if (cancelled) {
           await session?.destroy();
           return;
