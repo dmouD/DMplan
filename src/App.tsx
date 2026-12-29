@@ -590,7 +590,10 @@ export const App: React.FC = () => {
       const now = new Date();
       // Turn key phrase or middle clause into Cloze automatically
       const trimmed = selectedText.trim();
-      const colonIdx = trimmed.search(/[：:]/);
+      // A colon inside TeX or code is part of the source, not a term separator.
+      const colonIdx = trimmed.includes('\\(') || trimmed.includes('`')
+        ? -1
+        : trimmed.search(/：|(?<!:):(?!:)/);
       const frontText =
         colonIdx > 1 && colonIdx < 36
           ? `{{c1::${trimmed.slice(0, colonIdx)}::核心概念}}${trimmed.slice(colonIdx)}`
@@ -1426,6 +1429,7 @@ export const App: React.FC = () => {
           onAddPassageHighlight={({
             card,
             quote,
+            cardMarkdown,
             color,
             note,
             prefix,
@@ -1440,12 +1444,13 @@ export const App: React.FC = () => {
               .slice(2, 6)}`;
             let createdCard: StudyCard | null = null;
             if (makeCloze) {
+              const answer = cardMarkdown ?? quote;
               createdCard = {
                 id: `card_${Date.now().toString(36)}`,
                 deckId: card.deckId,
                 cardType: 'cloze',
-                title: `精读摘录 · ${quote.slice(0, 22)}`,
-                front: `{{c1::${quote}::核心要点}}`,
+                title: `精读摘录 · ${answer.slice(0, 22)}`,
+                front: `{{c1::${answer}::核心要点}}`,
                 back: note || `源自长文精读：${card.title || activeSession.deckTitle}`,
                 tags: ['精读摘录'],
                 sourceDocId: card.sourceDocId,

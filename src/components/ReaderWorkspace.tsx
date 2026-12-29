@@ -75,6 +75,7 @@ export const ReaderWorkspace = memo(function ReaderWorkspace({
         sectionId,
         deckId,
         quote,
+        cardMarkdown,
         note,
         color = 'emerald',
         prefix,
@@ -130,12 +131,13 @@ export const ReaderWorkspace = memo(function ReaderWorkspace({
               }
             }
 
+            const answer = cardMarkdown ?? quote;
             createdCard = {
               id: newCardId,
               deckId: resolvedDeckId,
               cardType: 'cloze',
-              title: `精读摘录 · ${quote.slice(0, 22)}`,
-              front: `{{c1::${quote}::核心要点}}`,
+              title: `精读摘录 · ${answer.slice(0, 22)}`,
+              front: `{{c1::${answer}::核心要点}}`,
               back: note || '源自长文精读工作台重点摘录',
               tags: ['精读摘录'],
               sourceDocId: docId,

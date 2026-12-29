@@ -1,4 +1,11 @@
 import { unzipSync } from 'fflate';
+import { markdownImageTag, parseJsxAttr } from './markdownSyntax';
+import {
+  protectMarkdownCode,
+  rewriteCompanionImages,
+  splitMarkdownFrontmatter,
+  trimMarkdownEdges,
+} from './markdownImport';
 import {
   BookFormat,
   ImportedFile,
@@ -289,16 +296,6 @@ const CALLOUT_TAG_MAP: Record<string, { kind: string; defaultTitle: string }> = 
   alert: { kind: 'WARNING', defaultTitle: '重点提醒' },
 };
 
-function parseJsxAttr(attrsRaw: string, name: string): string | null {
-  const re = new RegExp(
-    `\\b${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|\\{\\s*["'\`]([^"'\`]*)["'\`]\\s*\\})`,
-    'i'
-  );
-  const m = attrsRaw.match(re);
-  if (!m) return null;
-  return (m[1] ?? m[2] ?? m[3] ?? '').trim() || null;
-}
-
 /**
  * Normalizes `.mdx` (or `.md`) content into clean DMplan Markdown while preserving
  * fenced code blocks, `$KaTeX$`, inline `<svg>`, and `deck:` frontmatter directives.
@@ -312,17 +309,12 @@ export function normalizeMdxToMarkdown(
   author?: string;
   coverImageUri?: string;
 } {
-  const normalizedLines = rawSource.replace(/\r\n/g, '\n');
-  let frontmatterBlock = '';
-  let body = normalizedLines;
+  const { block: frontmatterBlock, yaml, body } = splitMarkdownFrontmatter(rawSource);
   let fmTitle: string | undefined;
   let fmAuthor: string | undefined;
   let fmCover: string | undefined;
 
-  const yamlMatch = body.match(/^---\s*\n([\s\S]*?)\n---\s*(?:\n|$)/);
-  if (yamlMatch) {
-    frontmatterBlock = yamlMatch[0];
-    const yaml = yamlMatch[1];
+  if (yaml) {
     const grabYaml = (keys: string[]): string | undefined => {
       const re = new RegExp(
         `^[ \\t]*(?:${keys.join('|')})[ \\t]*[:：][ \\t]*(.+)$`,
@@ -334,28 +326,22 @@ export function normalizeMdxToMarkdown(
     fmTitle = grabYaml(['title', '标题', '书名']);
     fmAuthor = grabYaml(['author', 'creator', '作者']);
     fmCover = grabYaml(['cover', 'coverImage', 'image', '封面']);
-    body = body.slice(yamlMatch[0].length);
   }
 
-  // Protect fenced code blocks before transforming MDX/JSX syntax
-  const codeBlocks: string[] = [];
-  const CODE_TOKEN_PREFIX = '\u0000DMPLAN_CODE_BLOCK_';
-  let safeBody = body.replace(
-    /^(?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~)[ \t]*$/gm,
-    (block) => {
-      const idx = codeBlocks.length;
-      codeBlocks.push(block);
-      return `${CODE_TOKEN_PREFIX}${idx}\u0000`;
-    }
-  );
+  // Shield examples before checking for MDX, including inline TypeScript generics.
+  const code = protectMarkdownCode(body);
+  let safeBody = code.text;
 
   const isMdx = /\.mdx$/i.test(fileName);
   const isBinaryBook = /\.(?:pdf|epub)$/i.test(fileName);
+  // Only a named binding list can span multiple lines. Do not consume prose
+  // between an "import" example and an unrelated later "from" line.
+  const esmImport = /^[ \t]*import[ \t]+(?:(?:[\w$]+(?:[ \t]*,[ \t]*)?)?(?:\{[^{}]*\}|\*[ \t]+as[ \t]+[\w$]+)?[ \t]+from[ \t]+)?['"][^'"\n]+['"];?[ \t]*$/gm;
   const hasExplicitMdxSyntax =
     !isBinaryBook &&
-    (/^[ \t]*import\s+[\s\S]*?\s+from\s+['"][^'"]+['"]/m.test(safeBody) ||
+    (esmImport.test(safeBody) ||
       /^[ \t]*export\s+(?:const|let|var|function|default)\s+/m.test(safeBody) ||
-      /<(?:Callout|Note|Info|Tip|Hint|Important|Warning|Caution|Danger|Alert|Card|Tab|TabItem|Step|Details|Accordion|Image)\b/i.test(
+      /<(?:Callout|Note|Info|Tip|Hint|Important|Warning|Caution|Danger|Alert|Card|Tab|TabItem|Step|Details|Accordion|Image)\b/.test(
         safeBody
       ));
   if (!isBinaryBook && (isMdx || hasExplicitMdxSyntax)) {
@@ -363,10 +349,7 @@ export function normalizeMdxToMarkdown(
     safeBody = safeBody.replace(/\{\/\*[\s\S]*?\*\/\}/g, '');
 
     // 2. Strip top-level ESM import/export statements (preserving exported Markdown content if any)
-    safeBody = safeBody.replace(
-      /^[ \t]*import\s+(?:[\s\S]*?\s+from\s+)?['"][^'"]+['"];?[ \t]*$/gm,
-      ''
-    );
+    safeBody = safeBody.replace(esmImport, '');
     safeBody = safeBody.replace(
       /^[ \t]*export\s+(?:const|let|var|function|default)\s+[^\n;]+;?[ \t]*$/gm,
       ''
@@ -374,12 +357,16 @@ export function normalizeMdxToMarkdown(
 
     // 3. Convert JSX <img src="..." alt="..." /> or <Image ... /> into Markdown image syntax
     safeBody = safeBody.replace(
-      /<(?:img|Image)\b([^>]*?)\/?>/g,
+      markdownImageTag,
       (full, attrs: string) => {
-        const src = parseJsxAttr(attrs, 'src');
+        // MDX also permits static template literals such as src={`a.svg`}.
+        const original = code.restore(attrs);
+        const src = parseJsxAttr(original, 'src');
         if (!src) return full;
-        const alt = parseJsxAttr(attrs, 'alt') || parseJsxAttr(attrs, 'title') || '插图';
-        return `![${alt}](${src})`;
+        const title = parseJsxAttr(original, 'title');
+        const alt = parseJsxAttr(original, 'alt') || title || '插图';
+        const dest = /\s/.test(src) ? `<${src}>` : src;
+        return `![${alt}](${dest}${title ? ' "' + title.replaceAll('"', '\\"') + '"' : ''})`;
       }
     );
 
@@ -419,7 +406,7 @@ export function normalizeMdxToMarkdown(
 
     // 5. Convert <Card title="...">, <Tab title="...">, <TabItem label="...">, <Step title="...">, <Details summary="...">
     safeBody = safeBody.replace(
-      /<(Card|Tab|TabItem|Step|Details|Accordion)\b([^>]*)>([\s\S]*?)<\/\1>/gi,
+      /<(Card|Tab|TabItem|Step|Details|Accordion)\b([^>]*)>([\s\S]*?)<\/\1>/g,
       (_m, _tag: string, attrs: string, inner: string) => {
         const heading =
           parseJsxAttr(attrs, 'title') ||
@@ -439,18 +426,14 @@ export function normalizeMdxToMarkdown(
   }
 
   // Ensure frontmatter `title` becomes H1 if body lacks a leading H1
-  const trimmedBody = safeBody.replace(/\n{3,}/g, '\n\n').trim();
-  const hasH1 = /^#\s+.+/m.test(trimmedBody);
+  const trimmedBody = trimMarkdownEdges(safeBody);
+  const visibleBody = trimmedBody.replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+  const hasH1 = /^ {0,3}#[ \t]+.+/m.test(visibleBody) || /[^\n]\n {0,3}=+[ \t]*$/m.test(visibleBody);
   const withTitle =
     fmTitle && !hasH1 ? `# ${fmTitle}\n\n${trimmedBody}` : trimmedBody;
 
-  // Restore fenced code blocks
-  const restoredBody = withTitle.replace(
-    new RegExp(`${CODE_TOKEN_PREFIX}(\\d+)\u0000`, 'g'),
-    (_m, idxStr: string) => codeBlocks[Number(idxStr)] || ''
-  );
-
-  const finalMarkdown = `${frontmatterBlock}${restoredBody}`.trim();
+  const restoredBody = code.restore(withTitle);
+  const finalMarkdown = trimMarkdownEdges(frontmatterBlock + restoredBody);
 
   // Detect cover image from frontmatter or first embedded dmplan-media / data:image link
   let coverImageUri: string | undefined;
@@ -460,7 +443,7 @@ export function normalizeMdxToMarkdown(
   ) {
     coverImageUri = fmCover;
   } else {
-    const firstImgMatch = restoredBody.match(
+    const firstImgMatch = visibleBody.match(
       /!\[[^\]]*\]\(((?:dmplan-media:\/\/|data:image\/)[^)\s]+)\)/i
     );
     if (firstImgMatch) {
@@ -1946,15 +1929,7 @@ export async function parseBrowserFileToBook(
   }
   let rawText = await readBlobAsText(file);
   if (companionImageMap && companionImageMap.size > 0) {
-    rawText = rawText.replace(
-      /!\[([^\]]*)\]\(([^)\n]+)\)/g,
-      (match, alt: string, rawTarget: string) => {
-        const clean = rawTarget.trim().replace(/^<|>$/g, '').split(/\s+/)[0];
-        const base = decodeURIComponent(clean.split(/[\\/]/).pop() || '').toLowerCase();
-        const uri = companionImageMap.get(base);
-        return uri ? `![${alt}](${uri})` : match;
-      }
-    );
+    rawText = rewriteCompanionImages(rawText, companionImageMap);
   }
   const normalized = normalizeMdxToMarkdown(rawText, file.name);
   const fileMeta = parseCleanBookFilenameMeta(file.name, {

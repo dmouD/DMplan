@@ -53,8 +53,11 @@ import {
   PlannedBatchImportResult,
 } from '../core/importer';
 import { renderRichMarkdown } from '../core/markdown';
+import { readMarkdownLayout, withMarkdownReferences } from '../core/markdownImport';
 import {
+  cardMarkdownFromHighlight,
   extractSelectionAnchorFromRoot,
+  INCOMPLETE_CARD_SELECTION,
   scrollAndPulseHighlight,
   SelectionAnchorPayload,
 } from '../core/domHighlighter';
@@ -101,6 +104,7 @@ interface ReaderStudioProps {
     sectionId: string;
     deckId: string;
     quote: string;
+    cardMarkdown?: string;
     note: string;
     color?: HighlightColor;
     prefix?: string;
@@ -621,11 +625,21 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     activeDoc?.sections[0] ||
     null;
 
+  // Most books only need the current section. A full outline is useful when
+  // displaying the whole book or resolving definitions from another section.
+  const markdownLayout = useMemo(() => {
+    if (!showMarkdown || !activeDoc || (!viewWholeDoc && !activeDoc.markdown.includes(']:'))) return;
+    return readMarkdownLayout(activeDoc.markdown);
+  }, [activeDoc?.markdown, showMarkdown, viewWholeDoc]);
+
   const sectionMarkdown = useMemo(() => {
     if (!activeDoc || !showMarkdown) return '';
     if (!activeSection) return activeDoc.markdown;
-    return `## ${activeSection.heading}\n\n${activeSection.content}`;
-  }, [activeDoc?.markdown, activeSection?.heading, activeSection?.content, showMarkdown]);
+    return withMarkdownReferences(
+      `## ${activeSection.heading}\n\n${activeSection.content}`,
+      markdownLayout?.references
+    );
+  }, [activeDoc?.markdown, activeSection?.heading, activeSection?.content, showMarkdown, markdownLayout]);
 
   const sectionRendered = useMemo(
     () => renderRichMarkdown(sectionMarkdown, { revealAllCloze: true }),
@@ -1328,6 +1342,21 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
 
   const resolveSectionIdForSelection = (anchor: SelectionAnchorPayload): string => {
     if (!viewWholeDoc && activeSection) return activeSection.id;
+    // Rendered headings lose bold/code delimiters and may include KaTeX text.
+    // Match their position first, accounting for a title or empty parent section.
+    if (markdownLayout) {
+      const index = markdownLayout.sections.findIndex(
+        (part) => part.headingIndex === (anchor.headingIndex ?? -1)
+      );
+      const section = activeDoc.sections[index];
+      const part = markdownLayout.sections[index];
+      if (section && (section.content === part.content || section.heading === part.heading)) {
+        return section.id;
+      }
+      // Older books can have a different split. Never rewrite their sections.
+      const containing = activeDoc.sections.filter((s) => s.content.includes(anchor.quote));
+      if (containing.length === 1) return containing[0].id;
+    }
     if (anchor.headingHint) {
       const matched = activeDoc.sections.find(
         (s) => s.heading.trim() === anchor.headingHint?.trim()
@@ -1347,6 +1376,10 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
     makeCloze?: boolean;
   }) => {
     if (!selectionAnchor) return;
+    if (makeCloze && !selectionAnchor.cardMarkdown) {
+      onNotifyError?.(INCOMPLETE_CARD_SELECTION);
+      return;
+    }
     const targetSecId = resolveSectionIdForSelection(selectionAnchor);
     if (!targetSecId) return;
 
@@ -1355,6 +1388,7 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
       sectionId: targetSecId,
       deckId: activeDoc.deckId,
       quote: selectionAnchor.quote,
+      cardMarkdown: makeCloze ? selectionAnchor.cardMarkdown ?? undefined : undefined,
       note: note || '',
       color,
       prefix: selectionAnchor.prefix,
@@ -3317,11 +3351,18 @@ export const ReaderStudio: React.FC<ReaderStudioProps> = ({
         }}
         onConvertToCloze={(hl) => {
           if (!activePopoverHl) return;
+          const root = viewWholeDoc ? wholeProseRef.current : sectionProseRef.current;
+          const cardMarkdown = cardMarkdownFromHighlight(root, hl.id);
+          if (!cardMarkdown) {
+            onNotifyError?.(INCOMPLETE_CARD_SELECTION);
+            return;
+          }
           onAddHighlightCard({
             docId: activeDoc.id,
             sectionId: activePopoverHl.sectionId,
             deckId: activeDoc.deckId,
             quote: hl.quote,
+            cardMarkdown,
             note: hl.note || '',
             color: hl.color,
             prefix: hl.prefix,

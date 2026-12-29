@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify';
+import { rewriteCompanionImages } from './markdownImport';
 import { DMplanDesktopAPI, SaveMediaResult } from '../types/models';
 import { getDesktopAPI } from './storage';
 
@@ -809,15 +810,6 @@ export async function ingestWebFilesWithCompanionImages(
 
   return readTextFiles.map((item) => {
     if (!/\.(md|mdx|markdown)$/i.test(item.name)) return item;
-    const rewritten = item.content.replace(
-      /!\[([^\]]*)\]\(([^)\n]+)\)/g,
-      (match, alt: string, rawTarget: string) => {
-        const clean = rawTarget.trim().replace(/^<|>$/g, '').split(/\s+/)[0];
-        const base = decodeURIComponent(clean.split(/[\\/]/).pop() || '').toLowerCase();
-        const uri = uriByBasename.get(base);
-        return uri ? `![${alt}](${uri})` : match;
-      }
-    );
-    return { ...item, content: rewritten };
+    return { ...item, content: rewriteCompanionImages(item.content, uriByBasename) };
   });
 }

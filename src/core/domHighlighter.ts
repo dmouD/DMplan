@@ -2,10 +2,13 @@ import { HighlightColor, PassageHighlight } from '../types/models';
 
 export interface SelectionAnchorPayload {
   quote: string;
+  /** Transient answer source. Highlight anchors keep their original DOM offsets. */
+  cardMarkdown: string | null;
   prefix: string;
   suffix: string;
   mathAnchor?: PassageHighlight['mathAnchor'];
   headingHint: string | null;
+  headingIndex?: number | null;
   rect: DOMRect;
 }
 
@@ -23,7 +26,7 @@ interface FormulaSpan {
 }
 
 const SKIPPED_ANCESTOR_SELECTOR =
-  'pre, script, style, svg, .dmplan-svg-figure, .katex-mathml, .dmplan-hl-note-dot, [data-cloze-key]';
+  'pre, script, style, svg, .dmplan-svg-figure, .katex-mathml, .dmplan-hl-note-dot, [data-cloze-key], .has-masked-cloze';
 
 /**
  * Remove all previously injected `<mark data-hl-id>` wrappers and note indicator badges,
@@ -356,20 +359,106 @@ export function applyPassageHighlights(
   }
 }
 
-function findNearestHeadingAbove(root: HTMLElement, startNode: Node): string | null {
-  const headings = Array.from(root.querySelectorAll<HTMLElement>('h1, h2, h3'));
-  let matched: string | null = null;
-  for (const h of headings) {
+function findNearestHeadingAbove(root: HTMLElement, startNode: Node) {
+  let headingHint: string | null = null;
+  let headingIndex: number | null = null;
+  for (const h of root.querySelectorAll<HTMLElement>('h1, h2, h3')) {
     const pos = h.compareDocumentPosition(startNode);
     if (
       h === startNode ||
       h.contains(startNode) ||
       Boolean(pos & Node.DOCUMENT_POSITION_FOLLOWING)
     ) {
-      matched = h.textContent?.trim() || matched;
+      headingHint = h.textContent?.trim() || headingHint;
+      if (h.parentElement === root) headingIndex = (headingIndex ?? -1) + 1;
     }
   }
-  return matched;
+  return { headingHint, headingIndex };
+}
+
+export const INCOMPLETE_CARD_SELECTION =
+  '请先揭晓选区内的挖空，并选中完整公式后再转闪卡。';
+
+function selectedText(node: Text, range: Range): string {
+  if (!range.intersectsNode(node)) return '';
+  return node.data.slice(
+    range.startContainer === node ? range.startOffset : 0,
+    range.endContainer === node ? range.endOffset : undefined
+  );
+}
+
+function selectedGlyphs(el: Element, range: Range) {
+  const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+  const visible = (text: string) => text.replace(/[\s\u200b]/g, '');
+  let text = '';
+  let complete = true;
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    if (node.parentElement?.closest('.katex-mathml, .dmplan-hl-note-dot')) continue;
+    const selected = selectedText(node as Text, range);
+    if (visible(selected) !== visible(node.nodeValue ?? '')) complete = false;
+    text += selected;
+  }
+  return { text, complete };
+}
+
+/** Derive card content separately from the glyph stream used to relocate saved highlights. */
+export function cardMarkdownFromRange(range: Range): string | null {
+  const common = range.commonAncestorContainer;
+  const parent = common.nodeType === Node.ELEMENT_NODE ? common as Element : common.parentElement;
+  if (!parent || range.collapsed) return null;
+  const root = parent.closest('[data-dmplan-math], .dmplan-cloze.is-masked, code') ?? parent;
+  let markdown = '';
+  function append(node: Node): boolean {
+    if (!range.intersectsNode(node)) return true;
+    if (node.nodeType === Node.TEXT_NODE) {
+      // User-selected text is already rendered. Keep literal Markdown punctuation literal.
+      // Numeric entities for brackets avoid constructing TeX display delimiters.
+      markdown += selectedText(node as Text, range)
+        .replace(/[\\`*_~{}<>$&]/g, '\\$&')
+        .replace(/\[/g, '&#91;')
+        .replace(/\]/g, '&#93;');
+      return true;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return true;
+    const el = node as Element;
+    if (el.matches('.dmplan-hl-note-dot, .katex-mathml, script, style')) return true;
+    if (el.matches('.dmplan-cloze.is-masked, .has-masked-cloze')) return false;
+    if (el.hasAttribute('data-dmplan-math')) {
+      // KaTeX DOM text for 1/2 can be "21". Only a complete formula has reliable TeX.
+      const tex = el.getAttribute('data-dmplan-tex')?.trim();
+      if (!tex || !selectedGlyphs(el, range).complete) return false;
+      markdown += `\\(${tex}\\)`;
+      return true;
+    }
+    if (el.tagName === 'CODE' && !el.closest('pre')) {
+      const { text } = selectedGlyphs(el, range);
+      if (!text) return true;
+      const width = (text.match(/`+/g) ?? []).reduce((n, run) => Math.max(n, run.length + 1), 1);
+      const ticks = '`'.repeat(width);
+      const pad = /^[ `]|[ `]$/.test(text) ? ' ' : '';
+      markdown += ticks + pad + text + pad + ticks;
+      return true;
+    }
+    if (el.tagName === 'BR') markdown += '\n';
+    for (const child of el.childNodes) {
+      if (!append(child)) return false;
+    }
+    return true;
+  }
+  return append(root) ? markdown.trim() || null : null;
+}
+
+/** Rebuild an existing highlight's range so conversion also uses the visible formula source. */
+export function cardMarkdownFromHighlight(root: HTMLElement | null, id: string): string | null {
+  if (!root) return null;
+  const parts = [...root.querySelectorAll('mark[data-hl-id]')].filter(
+    (mark) => mark.getAttribute('data-hl-id') === id
+  );
+  if (!parts.length) return null;
+  const range = root.ownerDocument.createRange();
+  range.setStartBefore(parts[0]);
+  range.setEndAfter(parts[parts.length - 1]);
+  return cardMarkdownFromRange(range);
 }
 
 /**
@@ -429,14 +518,13 @@ export function extractSelectionAnchorFromRoot(
     rect = root.getBoundingClientRect();
   }
 
-  const headingHint = findNearestHeadingAbove(root, range.startContainer);
-
   return {
     quote: cleanQuote,
+    cardMarkdown: cardMarkdownFromRange(range),
     prefix,
     suffix,
     mathAnchor,
-    headingHint,
+    ...findNearestHeadingAbove(root, range.startContainer),
     rect,
   };
 }

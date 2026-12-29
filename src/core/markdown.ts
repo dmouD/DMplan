@@ -9,17 +9,23 @@ import {
   subscribeMediaHydration,
 } from './mediaStorage';
 
+import {
+  type ClozeTokenInfo,
+  codeParts,
+  extractClozeItems,
+  markdownCodeRanges,
+  markdownImageTag,
+  markdownMathRanges,
+  parseJsxAttr,
+  replaceClozeTokens,
+  replaceRanges,
+} from './markdownSyntax';
+export { type ClozeTokenInfo, extractClozeItems };
+
 export interface TocItem {
   id: string;
   text: string;
   level: number;
-}
-
-export interface ClozeTokenInfo {
-  key: string;       // e.g. 'c1-0'
-  groupIndex: number;// e.g. 1 for c1
-  answer: string;
-  hint?: string;
 }
 
 export interface RenderMarkdownOptions {
@@ -51,7 +57,8 @@ class StudyMarkdownTokenizer extends Tokenizer {
     if (src.startsWith('**') && src[2] !== '*') {
       // Chinese prose needs no spaces around **“词语”** or **系统（NOS）**.
       // Only adjust Marked's delimiter checks, never the content or escaped markers.
-      if (/\p{Script=Han}/u.test(prevChar)) prevChar = '';
+      if (/\p{Script=Han}/u.test(prevChar) ||
+          (/[\p{L}\p{Nd}]/u.test(prevChar) && /[“‘【「《（]/u.test(src[2]))) prevChar = '';
       const start = maskedSrc.length - src.length;
       const end = maskedSrc.indexOf('**', start + 2);
       if (
@@ -75,7 +82,7 @@ class StudyMarkdownTokenizer extends Tokenizer {
     if (
       token &&
       src[token.raw.length] === '~' &&
-      /\p{Nd}[%％‰℃℉°]?$/u.test(token.raw) &&
+      /\p{Nd}(?:[a-zA-ZμΩ]{1,6}|[%％‰℃℉°])?$/u.test(token.raw) &&
       /^[+＋−－-]?\p{Nd}/u.test(src.slice(token.raw.length + 1, token.raw.length + 4))
     ) {
       token.raw += '~';
@@ -101,124 +108,6 @@ function escapeHtml(str: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
-}
-
-interface ParsedClozeMatch {
-  groupIndex: number;
-  answer: string;
-  hint?: string;
-}
-
-function isEscapedAt(str: string, idx: number): boolean {
-  let backslashes = 0;
-  for (let i = idx - 1; i >= 0 && str[i] === '\\'; i--) {
-    backslashes += 1;
-  }
-  return backslashes % 2 === 1;
-}
-
-function replaceClozeTokens(
-  source: string,
-  replacer: (match: ParsedClozeMatch) => string
-): string {
-  let out = '';
-  let cursor = 0;
-
-  while (cursor < source.length) {
-    const start = source.indexOf('{{', cursor);
-    if (start === -1) {
-      out += source.slice(cursor);
-      break;
-    }
-
-    out += source.slice(cursor, start);
-
-    const afterOpen = source.slice(start + 2);
-    const prefixMatch = /^c(\d+)::/.exec(afterOpen);
-    const groupIndex = prefixMatch ? parseInt(prefixMatch[1], 10) : 1;
-    const bodyStart = start + 2 + (prefixMatch ? prefixMatch[0].length : 0);
-
-    let i = bodyStart;
-    let braceDepth = 0;
-    let lastTopLevelSep = -1;
-    let closeEnd = -1;
-
-    while (i < source.length) {
-      const ch = source[i];
-      if (!isEscapedAt(source, i)) {
-        if (ch === '{') {
-          braceDepth += 1;
-          i += 1;
-          continue;
-        }
-        if (ch === '}') {
-          if (braceDepth > 0) {
-            braceDepth -= 1;
-            i += 1;
-            continue;
-          }
-          if (source[i + 1] === '}') {
-            closeEnd = i + 2;
-            break;
-          }
-        }
-        if (braceDepth === 0 && ch === ':' && source[i + 1] === ':') {
-          lastTopLevelSep = i;
-          i += 2;
-          continue;
-        }
-      }
-      i += 1;
-    }
-
-    if (closeEnd === -1) {
-      out += '{{';
-      cursor = start + 2;
-      continue;
-    }
-
-    const closeStart = closeEnd - 2;
-    const ansRaw =
-      lastTopLevelSep !== -1
-        ? source.slice(bodyStart, lastTopLevelSep)
-        : source.slice(bodyStart, closeStart);
-    const hintRaw =
-      lastTopLevelSep !== -1
-        ? source.slice(lastTopLevelSep + 2, closeStart)
-        : undefined;
-
-    if (!ansRaw) {
-      out += source.slice(start, closeEnd);
-      cursor = closeEnd;
-      continue;
-    }
-
-    out += replacer({
-      groupIndex,
-      answer: ansRaw.trim(),
-      hint: hintRaw !== undefined && hintRaw.trim() !== '' ? hintRaw.trim() : undefined,
-    });
-    cursor = closeEnd;
-  }
-
-  return out;
-}
-
-/** Extract all cloze tokens from source text without full HTML render. */
-export function extractClozeItems(source: string): ClozeTokenInfo[] {
-  const items: ClozeTokenInfo[] = [];
-  let seq = 0;
-  replaceClozeTokens(source, ({ groupIndex, answer, hint }) => {
-    items.push({
-      key: `c${groupIndex}-${seq}`,
-      groupIndex,
-      answer,
-      hint,
-    });
-    seq += 1;
-    return '';
-  });
-  return items;
 }
 
 const MAX_MARKDOWN_CACHE_ENTRIES = 36;
@@ -284,7 +173,6 @@ export function renderRichMarkdown(
   const mathVault: string[] = [];
   const mathPlainVault: string[] = [];
   const clozeVault: string[] = [];
-  const clozes: ClozeTokenInfo[] = [];
 
   const vaultSafeSvgFigure = (rawSvg: string): string | null => {
     const cleanSvg = sanitizeSvgMarkup(rawSvg);
@@ -293,46 +181,34 @@ export function renderRichMarkdown(
     svgVault.push(
       `<figure class="dmplan-svg-figure" data-zoomable="svg" title="点击放大查看矢量图">${cleanSvg}</figure>`
     );
-    return `\n@@DMPLAN_SVG_${idx}@@\n`;
+    return `@@DMPLAN_SVG_${idx}@@`;
   };
 
-  // 1a. Intercept ```svg / ```xml-svg fenced vector diagram blocks BEFORE generic code blocks!
-  let working = rawSource.replace(
-    /```[ \t]*(svg|xml-svg)[ \t]*\r?\n([\s\S]*?)```/gi,
-    (fullMatch, _lang: string, body: string) => {
-      const vaulted = vaultSafeSvgFigure(body);
-      return vaulted ?? fullMatch;
+  // Keep the original container prefix and line boundaries. Inserting blank
+  // lines here would split quotes, list items and GFM table rows.
+  const source = rawSource.replace(/\r\n?/g, '\n');
+  let working = replaceRanges(source, markdownCodeRanges(source), (range, raw) => {
+    const { prefix, language, body } = codeParts(range, raw);
+    if (/^(svg|xml-svg)$/i.test(language)) {
+      const figure = vaultSafeSvgFigure(body);
+      if (figure) return prefix + figure;
     }
-  );
-
-  // 1b. Protect remaining fenced code blocks and inline code spans
-  working = working.replace(/```([^\n]*)\n([\s\S]*?)```/g, (_m, langRaw: string, codeBody: string) => {
-    const lang = (langRaw || '').trim().split(/\s+/)[0] || 'text';
+    const lang = escapeHtml(language || 'text');
     const idx = codeVault.length;
-    const html = `<div class="dmplan-codeblock"><div class="dmplan-codeblock-bar"><span class="dmplan-code-lang">${escapeHtml(
-      lang
-    )}</span></div><pre><code class="language-${escapeHtml(lang)}">${escapeHtml(
-      codeBody.replace(/\n$/, '')
-    )}</code></pre></div>`;
-    codeVault.push(html);
-    codePlainVault.push(codeBody.trim());
-    return `\n@@DMPLAN_CODE_${idx}@@\n`;
+    codeVault.push(range.kind === 'inline'
+      ? `<code class="dmplan-inline-code">${escapeHtml(body)}</code>`
+      : `<div class="dmplan-codeblock"><div class="dmplan-codeblock-bar"><span class="dmplan-code-lang">${lang}</span></div><pre><code class="language-${lang}">${escapeHtml(body)}</code></pre></div>`);
+    codePlainVault.push(body);
+    return `${prefix}@@DMPLAN_CODE_${idx}@@`;
   });
 
-  working = working.replace(/`([^`\n]+)`/g, (_m, inlineCode: string) => {
-    const idx = codeVault.length;
-    codeVault.push(`<code class="dmplan-inline-code">${escapeHtml(inlineCode)}</code>`);
-    codePlainVault.push(inlineCode);
-    return `@@DMPLAN_CODE_${idx}@@`;
-  });
-
-  // 1c. Protect raw inline <svg>...</svg> blocks outside code fences so breaks:true & '#' colors never corrupt them
+  // Protect raw SVG outside fences from Markdown line breaks.
   working = working.replace(/<svg[\s>][\s\S]*?<\/svg>/gi, (rawSvgMatch) => {
     const vaulted = vaultSafeSvgFigure(rawSvgMatch);
     return vaulted ?? escapeHtml(rawSvgMatch);
   });
 
-  // 1d. Vault dmplan-media:// local media images & data:image/svg+xml Markdown/HTML images safely
+  // Protect local images and sanitized SVG images.
   const vaultMediaImageTag = (rawHref: string, altText: string, titleText?: string): string | null => {
     const trimmed = rawHref.trim();
     const titleAttr = titleText ? ` title="${escapeHtml(titleText)}"` : ' title="点击放大查看图片"';
@@ -368,29 +244,12 @@ export function renderRichMarkdown(
   };
 
   working = working.replace(
-    /!\[([^\]]*)\]\(([^)\n]+)\)/g,
-    (fullMatch, alt: string, innerTarget: string) => {
-      const trimmedInner = innerTarget.trim();
-      let href = trimmedInner;
-      let imgTitle: string | undefined;
-      const titleMatch = /^(\S+)\s+["']([^"']*)["']$/.exec(trimmedInner);
-      if (titleMatch) {
-        href = titleMatch[1];
-        imgTitle = titleMatch[2];
-      }
-      const vaulted = vaultMediaImageTag(href, alt, imgTitle);
-      return vaulted ?? fullMatch;
-    }
-  );
-
-  working = working.replace(
-    /<img\b([^>]*?)>/gi,
+    markdownImageTag,
     (fullMatch, attrs: string) => {
-      const srcMatch = /\bsrc\s*=\s*(["'])([^"']+)\1/i.exec(attrs);
-      if (!srcMatch) return fullMatch;
-      const altMatch = /\balt\s*=\s*(["'])([^"']*)\1/i.exec(attrs);
-      const vaulted = vaultMediaImageTag(srcMatch[2], altMatch ? altMatch[2] : '');
-      return vaulted ?? fullMatch;
+      const src = parseJsxAttr(attrs, 'src');
+      if (!src) return fullMatch;
+      return vaultMediaImageTag(src, parseJsxAttr(attrs, 'alt') ?? '', parseJsxAttr(attrs, 'title') ?? undefined)
+        ?? fullMatch;
     }
   );
 
@@ -398,9 +257,14 @@ export function renderRichMarkdown(
 
   const storeMath = (tex: string, displayMode: boolean): string => {
     const idx = mathVault.length;
-    let firstMaskedKey: string | null = null;
+    let blankCount = 0;
+    const masked = new Set<string>();
+    const outline = replaceClozeTokens(tex, () => {
+      blankCount++;
+      return '[填空]';
+    }, true);
     mathPlainVault.push(
-      tex
+      outline
         .replace(/\\pi\b/g, 'π')
         .replace(/\\gamma\b/g, 'γ')
         .replace(/\\alpha\b/g, 'α')
@@ -410,64 +274,60 @@ export function renderRichMarkdown(
         .trim()
     );
 
-    // Support {{c1::formula::hint}} written directly inside $...$ or $$...$$ math blocks!
     const processedTex = replaceClozeTokens(tex, ({ groupIndex, answer, hint }) => {
-      const key = `c${groupIndex}-${clozeSeq}`;
-      clozeSeq += 1;
-      clozes.push({ key, groupIndex, answer, hint });
-
-      const isRevealed =
-        Boolean(options.revealAllCloze) ||
-        Boolean(options.revealedClozeKeys?.has(key));
-
-      if (isRevealed) {
+      const key = `c${groupIndex}-${clozeSeq++}`;
+      if (options.revealAllCloze || options.revealedClozeKeys?.has(key)) {
         return `{\\color{#14b886}\\underline{${answer}}}`;
       }
-      if (!firstMaskedKey) firstMaskedKey = key;
+      masked.add(key);
       const safeHint = (hint || '填空').replace(/[{}\\$&#^_%~]/g, '');
-      return `\\boxed{\\color{#14b886}\\text{[ ${safeHint} ]}}`;
-    });
+      // Always produce a complete TeX group. In \frac{8}{{c1::11}} the
+      // replacement is itself the denominator. The same applies to ^ and _.
+      const box = `\\boxed{\\color{#14b886}\\text{[ ${safeHint} ]}}`;
+      return blankCount > 1 ? `{\\htmlData{cloze-key=${key}}{${box}}}` : `{${box}}`;
+    }, true);
 
     try {
       const rendered = katex.renderToString(processedTex.trim(), {
         displayMode,
         throwOnError: false,
         strict: false,
-        trust: false,
+        // Only the generated, per-blank click target is needed. Keep all other
+        // HTML commands and any non-generated attributes disabled.
+        trust: blankCount > 1 ? (ctx) =>
+          ctx.command === '\\htmlData' && 'attributes' in ctx &&
+          Object.keys(ctx.attributes).length === 1 && masked.has(ctx.attributes['data-cloze-key'])
+          : false,
       });
-      const mathAttrs = ` data-dmplan-math="${formulaKey(tex.trim(), displayMode)}"`;
-      const interactiveAttrs = firstMaskedKey
-        ? ` data-cloze-key="${firstMaskedKey}" style="cursor:pointer" title="点击揭晓公式填空"`
+      const mathKey = formulaKey(tex.trim(), displayMode);
+      const cleanTex = masked.size ? null : replaceClozeTokens(tex, ({ answer }) => `{${answer}}`, true);
+      const mathAttrs = ` data-dmplan-math="${mathKey}"` +
+        (cleanTex == null ? '' : ` data-dmplan-tex="${escapeHtml(cleanTex.trim())}"`);
+      const interactiveAttrs = masked.size && blankCount === 1
+        ? ` data-cloze-key="${[...masked][0]}" style="cursor:pointer" title="点击揭晓公式填空"`
         : '';
+
       mathVault.push(
         displayMode
-          ? `<div class="dmplan-math-block${firstMaskedKey ? ' has-masked-cloze' : ''}"${mathAttrs}${interactiveAttrs}>${rendered}</div>`
-          : `<span class="dmplan-math-inline${firstMaskedKey ? ' has-masked-cloze' : ''}"${mathAttrs}${interactiveAttrs}>${rendered}</span>`
+          ? `<div class="dmplan-math-block${masked.size ? ' has-masked-cloze' : ''}"${mathAttrs}${interactiveAttrs}>${rendered}</div>`
+          : `<span class="dmplan-math-inline${masked.size ? ' has-masked-cloze' : ''}"${mathAttrs}${interactiveAttrs}>${rendered}</span>`
       );
     } catch {
       mathVault.push(`<code>${escapeHtml(processedTex)}</code>`);
     }
-    return displayMode ? `\n@@DMPLAN_MATH_${idx}@@\n` : `@@DMPLAN_MATH_${idx}@@`;
+    return `@@DMPLAN_MATH_${idx}@@`;
   };
 
-  // 2. Protect display math $$...$$ and \[...\]
-  working = working.replace(/\$\$([\s\S]+?)\$\$/g, (_m, tex: string) => storeMath(tex, true));
-  working = working.replace(/\\\[([\s\S]+?)\\\]/g, (_m, tex: string) => storeMath(tex, true));
-
-  // 3. Protect inline math $...$ and \(...\)
-  working = working.replace(/\\\(([\s\S]+?)\\\)/g, (_m, tex: string) => storeMath(tex, false));
-  working = working.replace(
-    /(^|[^\\$])\$(?!\s)([^$\n]+?)(?<!\s)\$/g,
-    (_m, prefix: string, tex: string) => `${prefix}${storeMath(tex, false)}`
-  );
+  working = replaceRanges(working, markdownMathRanges(working), ({ tex, display }) => storeMath(tex, display));
+  if (!options.legacyDelimiters) {
+    working = working.replace(/(@@DMPLAN_MATH_\d+@@)~(?=@@DMPLAN_MATH_\d+@@)/g, '$1\\~');
+  }
 
   const tokenizer = options.legacyDelimiters ? new Tokenizer() : new StudyMarkdownTokenizer();
 
-  // 4. Parse Cloze deletions {{c1::answer::hint}} or {{answer}} outside math blocks
+  // Parse prose blanks after protecting math and code inside the answer.
   working = replaceClozeTokens(working, ({ groupIndex, answer, hint }) => {
-    const key = `c${groupIndex}-${clozeSeq}`;
-    clozeSeq += 1;
-    clozes.push({ key, groupIndex, answer, hint });
+    const key = `c${groupIndex}-${clozeSeq++}`;
 
     const isRevealed =
       Boolean(options.revealAllCloze) ||
@@ -492,39 +352,57 @@ export function renderRichMarkdown(
     return `@@DMPLAN_CLOZE_${idx}@@`;
   });
 
-  // 5. Transform GitHub-style Alerts (> [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION])
-  working = working.replace(
-    /^>[ \t]*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*\n((?:>.*(?:\n|$))*)/gm,
-    (_m, kindRaw: string, bodyLines: string) => {
-      const kind = kindRaw.toLowerCase();
-      const labels: Record<string, string> = {
-        note: '知识注解 · NOTE',
-        tip: '学习技巧 · TIP',
-        important: '核心考点 · IMPORTANT',
-        warning: '易错提醒 · WARNING',
-        caution: '关键红线 · CAUTION',
-      };
-      const innerMd = bodyLines.replace(/^>[ \t]?/gm, '');
-      const innerHtml = marked.parse(innerMd, { async: false, tokenizer });
-      return `\n<div class="dmplan-callout dmplan-callout-${kind}"><div class="dmplan-callout-title">${
-        labels[kind] || kindRaw
-      }</div><div class="dmplan-callout-body">${innerHtml}</div></div>\n`;
-    }
-  );
-
-  // 6. Parse Markdown and collect TOC headings
   const toc: TocItem[] = [];
   const renderer = new marked.Renderer();
+  const defaultImage = renderer.image.bind(renderer);
+  renderer.image = (image) =>
+    vaultMediaImageTag(image.href, image.text, image.title ?? undefined) ?? defaultImage(image);
+
+  const defaultTable = renderer.table.bind(renderer);
+  renderer.table = (table) => {
+    // Marked normally removes the table escape in `a\|b`. Protected code
+    // spans bypass its cell splitter, so apply that rule to these spans only.
+    const body = defaultTable(table).replace(/@@DMPLAN_CODE_(\d+)@@/g, (match, i) =>
+      codeVault[Number(i)]?.replace(/\\\|/g, '|') ?? match
+    );
+    return `<div class="dmplan-table-scroll">${body}</div>\n`;
+  };
+
+  // Let Marked decide where the quote ends. This preserves lists, tables and
+  // the next heading even when the author did not insert a blank line.
+  const labels = {
+    note: '知识注解 · NOTE',
+    tip: '学习技巧 · TIP',
+    important: '核心考点 · IMPORTANT',
+    warning: '易错提醒 · WARNING',
+    caution: '关键红线 · CAUTION',
+  };
+  const defaultQuote = renderer.blockquote.bind(renderer);
+  renderer.blockquote = (quote) => {
+    const header = quote.text.match(/^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*(?:\*\*([^\n]+?)\*\*)?[ \t]*(?:\n|$)/i);
+    const [first, ...rest] = quote.tokens;
+    if (!header || first?.type !== 'paragraph' || !first.tokens) return defaultQuote(quote);
+    const kind = header[1].toLowerCase() as keyof typeof labels;
+    const br = first.tokens.findIndex((token) => token.type === 'br');
+    if (br !== -1) rest.unshift({ ...first, tokens: first.tokens.slice(br + 1) });
+    const title = header[2] ? escapeHtml(header[2]) : labels[kind];
+    return `<div class="dmplan-callout dmplan-callout-${kind}"><div class="dmplan-callout-title">${title}</div><div class="dmplan-callout-body">${renderer.parser.parse(rest)}</div></div>\n`;
+  };
+
   let headingCounter = 0;
   renderer.heading = ({ tokens, depth }) => {
     const inner = renderer.parser.parseInline(tokens);
     // Restore readable math/code plain text for TOC display
-    const plainText = inner
+    const text = /[<&]/.test(inner)
+      ? DOMPurify.sanitize(inner, { RETURN_DOM_FRAGMENT: true }).textContent ?? ''
+      : inner;
+    const plainText = text
       .replace(/@@DMPLAN_MATH_(\d+)@@/g, (_m, i) => mathPlainVault[Number(i)] ?? '')
       .replace(/@@DMPLAN_CODE_(\d+)@@/g, (_m, i) => codePlainVault[Number(i)] ?? '')
       .replace(/@@DMPLAN_CLOZE_(\d+)@@/g, '[填空]')
-      .replace(/<[^>]+>/g, '')
+      .replace(/@@DMPLAN_SVG_(\d+)@@/g, '[插图]')
       .trim();
+
     const id = slugifyHeading(plainText, headingCounter++);
     if (depth <= 3 && plainText) {
       toc.push({ id, text: plainText, level: depth });
@@ -540,12 +418,18 @@ export function renderRichMarkdown(
     renderer,
   }) as string;
 
-  // 7. Restore Cloze -> Math -> Code vaults (order matters because Cloze answers may contain Math/Code!)
+  // A block restored inside a paragraph would leave empty paragraphs on
+  // both sides. Keep paragraph wrappers for ordinary inline code and math.
+  html = html.replace(/<p>\s*(@@DMPLAN_(MATH|CODE|SVG)_(\d+)@@)\s*<\/p>/g, (p, token, type, i) => {
+    const content = (type === 'MATH' ? mathVault : codeVault)[Number(i)];
+    return type === 'SVG' || content?.startsWith('<div') ? token : p;
+  });
+  // Restore in this order because cloze answers may contain math or code.
   html = html.replace(/@@DMPLAN_CLOZE_(\d+)@@/g, (_m, i) => clozeVault[Number(i)] ?? '');
   html = html.replace(/@@DMPLAN_MATH_(\d+)@@/g, (_m, i) => mathVault[Number(i)] ?? '');
   html = html.replace(/@@DMPLAN_CODE_(\d+)@@/g, (_m, i) => codeVault[Number(i)] ?? '');
 
-  // 8. Sanitize HTML while preserving KaTeX MathML/HTML classes and data-cloze attributes,
+  // Sanitize HTML while preserving KaTeX MathML/HTML classes and data-cloze attributes,
   // then restore pre-sanitized SVG diagrams & validated local media figures.
   let cleanHtml = DOMPurify.sanitize(html, {
     ADD_TAGS: [
@@ -597,11 +481,13 @@ export function renderRichMarkdown(
 
   if (svgVault.length > 0) {
     cleanHtml = cleanHtml.replace(
-      /(?:<p>\s*)?@@DMPLAN_SVG_(\d+)@@(?:\s*<\/p>)?/g,
+      /@@DMPLAN_SVG_(\d+)@@/g,
       (_m, i) => svgVault[Number(i)] ?? ''
     );
   }
 
+  // Supply original Markdown answers in source order, never internal placeholders.
+  const clozes = clozeSeq ? extractClozeItems(source) : [];
   const result: RenderedMarkdownResult = { html: cleanHtml, toc, clozes };
   if (cacheKey !== null && cacheKey.length + cleanHtml.length <= MAX_MARKDOWN_ENTRY_CHARS) {
     const chars = cacheKey.length + cleanHtml.length;

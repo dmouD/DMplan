@@ -32,7 +32,10 @@ import { computeDeckStats, getDescendantDeckIds } from '../core/analytics';
 import { getStudyDayStart, isCardDue, isIntradayLearningStep, previewAllRatings, RATING_META } from '../core/fsrs';
 import { resolveLinkedSectionForCard } from '../core/importer';
 import {
+  cardMarkdownFromHighlight,
+  cardMarkdownFromRange,
   extractSelectionAnchorFromRoot,
+  INCOMPLETE_CARD_SELECTION,
   scrollAndPulseHighlight,
   SelectionAnchorPayload,
 } from '../core/domHighlighter';
@@ -218,6 +221,7 @@ interface StudySessionModalProps {
   onAddPassageHighlight?: (params: {
     card: StudyCard;
     quote: string;
+    cardMarkdown?: string;
     color: HighlightColor;
     note?: string;
     prefix?: string;
@@ -754,10 +758,11 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
         return;
       }
     }
-    const sel = window.getSelection()?.toString().trim() || '';
-    if (sel.length >= 4 && sel.length <= 360) {
-      setSelectedQuote(sel);
-    }
+    const selection = window.getSelection();
+    if (isLongPassage || !selection?.rangeCount || selection.isCollapsed) return;
+    const selected = cardMarkdownFromRange(selection.getRangeAt(0));
+    if (!selected) onNotifyError?.(INCOMPLETE_CARD_SELECTION);
+    setSelectedQuote(selected && selected.length >= 4 && selected.length <= 360 ? selected : '');
   };
 
   const toggleClozeKey = useCallback((key: string) => {
@@ -1757,10 +1762,15 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
             selection={selectionAnchor}
             onCreateHighlight={({ color, note, makeCloze }) => {
               if (!selectionAnchor) return;
+              if (makeCloze && !selectionAnchor.cardMarkdown) {
+                onNotifyError?.(INCOMPLETE_CARD_SELECTION);
+                return;
+              }
               if (onAddPassageHighlight) {
                 onAddPassageHighlight({
                   card: currentCard,
                   quote: selectionAnchor.quote,
+                  cardMarkdown: makeCloze ? selectionAnchor.cardMarkdown ?? undefined : undefined,
                   color,
                   note,
                   prefix: selectionAnchor.prefix,
@@ -1782,10 +1792,10 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
                   ...prev,
                   [currentCard.id]: [...sharedHighlights, newHl],
                 }));
-                if (makeCloze) {
+                if (makeCloze && selectionAnchor.cardMarkdown) {
                   onQuickExtractCard({
                     deckId: currentCard.deckId,
-                    selectedText: selectionAnchor.quote,
+                    selectedText: selectionAnchor.cardMarkdown,
                     sourceTitle: currentCard.title || deckTitle,
                   });
                 }
@@ -1834,9 +1844,14 @@ export const StudySessionModal: React.FC<StudySessionModalProps> = ({
               }
             }}
             onConvertToCloze={(hl) => {
+              const selectedText = cardMarkdownFromHighlight(frontProseRef.current, hl.id);
+              if (!selectedText) {
+                onNotifyError?.(INCOMPLETE_CARD_SELECTION);
+                return;
+              }
               onQuickExtractCard({
                 deckId: currentCard.deckId,
-                selectedText: hl.quote,
+                selectedText,
                 sourceTitle: currentCard.title || deckTitle,
               });
             }}
