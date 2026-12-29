@@ -46,7 +46,7 @@ import {
 } from './core/analytics';
 import {
   countDirectCardsByDeck,
-  getIncludedDeckIds,
+  getStudyBalanceCards,
   selectOnlyDueDecks,
   setAllDecksStudyExcluded,
   setDeckSubtreeStudyExcluded,
@@ -55,6 +55,7 @@ import {
 } from './core/studyScope';
 import {
   PlannedBatchImportResult,
+  removeCardsFromLibrary,
   resolveLinkedSectionForCard,
   validateImportedDatabase,
 } from './core/importer';
@@ -63,6 +64,7 @@ import {
   fetchPlatformInfo,
   getDesktopAPI,
   loadDMplanDatabaseWithStatus,
+  saveDMplanDatabase,
 } from './core/storage';
 import { createEmptyDatabase, createSeedDatabase } from './core/seedData';
 import { useDatabasePersistence } from './core/useDatabasePersistence';
@@ -167,15 +169,16 @@ export const App: React.FC = () => {
     ({
       minutes,
       mode,
+      completedAt,
       linkedDeckId,
       note,
     }: {
       minutes: number;
       mode: 'pomodoro' | 'immersive' | 'reading';
+      completedAt: Date;
       linkedDeckId?: string;
       note?: string;
     }) => {
-      const now = new Date();
       setDb((prev) =>
         prev
           ? {
@@ -183,8 +186,8 @@ export const App: React.FC = () => {
               focusSessions: [
                 {
                   id: `focus_${Date.now().toString(36)}`,
-                  startedAt: now.toISOString(),
-                  dateKey: toStudyDateKey(now, prev.settings.dayRolloverHour),
+                  startedAt: completedAt.toISOString(),
+                  dateKey: toStudyDateKey(completedAt, prev.settings.dayRolloverHour),
                   minutes,
                   mode,
                   linkedDeckId: prev.decks.some(deck => deck.id === linkedDeckId) ? linkedDeckId : undefined,
@@ -195,7 +198,7 @@ export const App: React.FC = () => {
             }
           : prev
       );
-      showToast(`太棒了！已完成 ${minutes} 分钟专注并记入今日打卡`);
+      showToast(`已完成 ${minutes} 分钟专注，已按完成时间记入打卡`);
     },
     [showToast]
   );
@@ -479,11 +482,7 @@ export const App: React.FC = () => {
 
       if (!isPractice && useSspMmc) {
         const personalFactor = estimatePersonalMemoryFactor(db?.reviewLogs || []);
-        const includedIds = db ? getIncludedDeckIds(db.decks) : null;
-        const balanceCards =
-          db && includedIds && includedIds.size < db.decks.length
-            ? db.cards.filter((c) => includedIds.has(c.deckId))
-            : db?.cards || [];
+        const balanceCards = db ? getStudyBalanceCards(db.decks, db.cards) : [];
         const outcome = scheduleSspMmc({
           current: card.fsrs,
           rating,
@@ -963,7 +962,7 @@ export const App: React.FC = () => {
                 setDb((prev) => {
                   if (!prev) return prev;
                   let nextDecks = prev.decks;
-                  let targetDeckId = card.deckId || 'deck_default';
+                  const targetDeckId = card.deckId || 'deck_default';
                   if (!nextDecks.some((d) => d.id === targetDeckId)) {
                     const nowIso = new Date().toISOString();
                     nextDecks = [
@@ -984,16 +983,26 @@ export const App: React.FC = () => {
                     ];
                   }
                   const normalizedCard = { ...card, deckId: targetDeckId };
-                  const existsInDb =
-                    isEdit && prev.cards.some((c) => c.id === normalizedCard.id);
+                  const current = isEdit ? prev.cards.find(c => c.id === card.id) : undefined;
+                  // A study session can run over the editor. It owns scheduling,
+                  // stars and reading notes, which may be newer than the draft.
+                  const savedCard = current ? {
+                    ...normalizedCard,
+                    fsrs: current.fsrs,
+                    starred: current.starred,
+                    masteredAt: current.masteredAt,
+                    highlights: current.highlights,
+                    passageNote: current.passageNote,
+                  } : normalizedCard;
                   return {
                     ...prev,
                     decks: nextDecks,
-                    cards: existsInDb
-                      ? prev.cards.map((c) =>
-                          c.id === normalizedCard.id ? normalizedCard : c
-                        )
-                      : [normalizedCard, ...prev.cards],
+                    cards: current
+                      ? prev.cards.map(c => c.id === current.id ? savedCard : c)
+                      : [savedCard, ...prev.cards],
+                    reviewLogs: current && current.deckId !== targetDeckId
+                      ? prev.reviewLogs.map(log => log.cardId === current.id ? { ...log, deckId: targetDeckId } : log)
+                      : prev.reviewLogs,
                   };
                 });
                 setEditingCard(null);
@@ -1089,9 +1098,6 @@ export const App: React.FC = () => {
                 const overwriteSet = overwriteLeafDecks
                   ? new Set(plan.leafDeckIdsToOverwrite)
                   : new Set<string>();
-                const incomingDocKeys = new Set(
-                  plan.documents.map((d) => `${d.deckId}::${d.title}`)
-                );
 
                 setDb((prev) => {
                   if (!prev) return prev;
@@ -1143,22 +1149,19 @@ export const App: React.FC = () => {
                     return { ...doc, folderId: folder.id };
                   });
 
-                  const keptCards =
-                    overwriteSet.size > 0
-                      ? prev.cards.filter((c) => !overwriteSet.has(c.deckId))
-                      : prev.cards;
-                  const keptDocs =
-                    overwriteSet.size > 0
-                      ? prev.documents.filter(
-                          (d) => !incomingDocKeys.has(`${d.deckId}::${d.title}`)
-                        )
-                      : prev.documents;
+                  // The overwrite switch covers leaf cards only. A book with
+                  // the same title can have independent notes and progress.
+                  const retained = overwriteSet.size
+                    ? removeCardsFromLibrary(prev, new Set(
+                        prev.cards.filter(c => overwriteSet.has(c.deckId)).map(c => c.id)
+                      ))
+                    : prev;
                   return {
-                    ...prev,
+                    ...retained,
                     decks: mergedDecks,
                     readerFolders: nextFolders,
-                    documents: [...filedIncomingDocs, ...keptDocs],
-                    cards: [...plan.cards, ...keptCards],
+                    documents: [...filedIncomingDocs, ...retained.documents],
+                    cards: [...plan.cards, ...retained.cards],
                   };
                 });
 
@@ -1258,7 +1261,7 @@ export const App: React.FC = () => {
                   showToast(
                     previewUndo.skippedReviewedCount > 0
                       ? `已撤回顺延并恢复 ${previewUndo.restoredCount} 张卡片原计划（${previewUndo.skippedReviewedCount} 张已新复习卡片保留最新进度）`
-                      : `已撤回上次顺延，${previewUndo.restoredCount} 张卡片已恢复原计划日期`
+                      : `已撤回上次顺延，${previewUndo.restoredCount} 张卡片已恢复原复习安排`
                   );
                 } else {
                   showToast('上次调配的卡片均已更新复习进度，无需回滚');
@@ -1332,7 +1335,9 @@ export const App: React.FC = () => {
                     JSON.stringify(payload, null, 2),
                     'json'
                   );
-                })();
+                })().catch(() => {
+                  showToast('备份导出失败，请检查附件能否读取及可用空间');
+                });
               }}
               onImportFullBackup={(jsonText) => {
                 try {
@@ -1342,16 +1347,32 @@ export const App: React.FC = () => {
                     showToast('备份文件结构无效，请检查文件格式');
                     return;
                   }
+                  const assets = rawObj.mediaAssets;
+                  if (assets !== undefined && (!assets || typeof assets !== 'object' || Array.isArray(assets))) {
+                    showToast('备份附件列表无效，已保留当前学习库。');
+                    return;
+                  }
                   void cloud.replaceLocal(async () => {
-                    const assets = rawObj.mediaAssets;
-                    if (assets && typeof assets === 'object' && !Array.isArray(assets)) {
-                      const imported = await importMediaBundle(assets as Record<string, string>);
-                      if (imported !== Object.keys(assets).length) throw new Error('部分附件无法导入，已保留当前学习库。');
+                    try {
+                      if (assets) await importMediaBundle(assets as Record<string, string>);
+                    } catch {
+                      throw new Error('附件导入失败，请检查文件完整性或同名附件冲突。已保留当前学习库。');
                     }
+                    // Finish any old autosave before writing the replacement. A read-only
+                    // workspace deliberately has no pending writes to flush.
+                    if (!loadWarning && !await flushPendingSave()) {
+                      throw new Error('当前学习库尚未保存，已取消恢复。');
+                    }
+                    try {
+                      await saveDMplanDatabase(parsed);
+                    } catch {
+                      throw new Error('未能保存恢复的学习库，请检查存储权限或空间。已保留当前学习库。');
+                    }
+                    skipAutoSaveDbRef.current = parsed;
                     setLoadWarning('');
                     switchWorkspace(parsed);
                     showToast('已成功从全量备份恢复所有学习数据！');
-                  }).catch(() => showToast('附件导入失败，已保留当前学习库。'));
+                  });
                 } catch {
                   showToast('JSON 解析失败，请选择有效的 .dmplan.json 备份');
                 }

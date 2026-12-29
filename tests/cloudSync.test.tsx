@@ -168,6 +168,57 @@ describe('自建云同步', () => {
     expect(apply).toHaveBeenCalledOnce();
   });
 
+  it('下载超过编辑后的等待期时，下载结束后重新比较已保存的修改', async () => {
+    let finish!: (value: CloudStatus) => void;
+    sync.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await render();
+    await click('.theme-toggle-btn');
+    await act(async () => { vi.advanceTimersByTime(20_000); });
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(save.mock.calls[0][0]).settings.theme).toBe('dark');
+    await act(async () => { finish(staged()); });
+    expect(apply).not.toHaveBeenCalled();
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(sync).toHaveBeenLastCalledWith({ action: 'auto', revision: 0 }, expect.any(AbortSignal));
+  });
+
+  it('桌面端返回保存失败时阻止同步，重试会先保存未落盘的改动', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await render();
+    await settings();
+    await click('.theme-toggle-btn');
+    save.mockResolvedValueOnce({ ok: false, path: '' });
+    await press('立即同步');
+    expect(sync).toHaveBeenCalledTimes(1);
+    expect(container.textContent).toContain('本机保存失败');
+    await press('立即同步');
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(save.mock.calls[1][0]).settings.theme).toBe('dark');
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(save.mock.invocationCallOrder[1]).toBeLessThan(sync.mock.invocationCallOrder[1]);
+  });
+
+  it('手动同步已保存最新编辑后无需在 20 秒时重复请求', async () => {
+    await render();
+    await settings();
+    await click('.theme-toggle-btn');
+    await press('立即同步');
+    expect(sync).toHaveBeenCalledTimes(2);
+    await act(async () => { vi.advanceTimersByTime(20_000); });
+    expect(sync).toHaveBeenCalledTimes(2);
+  });
+
+  it('两边均为空时清除待同步提示', async () => {
+    sync.mockResolvedValue(status('empty'));
+    await render();
+    await settings();
+    await click('.theme-toggle-btn');
+    await act(async () => { vi.advanceTimersByTime(20_000); });
+    expect(sync).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-testid="cloud-sync-card"] [role="status"]')?.textContent)
+      .toBe('两边均为空');
+  });
+
   it('冲突不会自动覆盖，取消不执行写入，历史版本需要确认', async () => {
     sync.mockResolvedValueOnce(status('conflict'));
     await render();

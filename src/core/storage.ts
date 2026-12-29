@@ -4,6 +4,7 @@ import {
   DMplanDatabase,
   DMplanDesktopAPI,
   DownloadUpdateOptions,
+  PassageHighlight,
   PlatformInfo,
   PostponeUndoEntry,
   PostponeUndoSnapshot,
@@ -103,81 +104,110 @@ export interface LoadDatabaseResult {
   warning?: string;
 }
 
+// Reject broken records before they reach React or replace a working library.
+// Collections added in later versions may be absent from older backups.
+function validRows<T extends { id: string }>(
+  rows: T[] | undefined, check: (row: T) => boolean
+): boolean {
+  if (rows == null) return true;
+  if (!Array.isArray(rows)) return false;
+  const seen = new Set<string>();
+  for (const row of rows) {
+    if (!row || typeof row.id !== 'string' || !row.id.trim() || seen.has(row.id) || !check(row)) return false;
+    seen.add(row.id);
+  }
+  return true;
+}
+
+const text = (v: unknown) => typeof v === 'string';
+const optionalText = (v: unknown) => v == null || text(v);
+const strings = (v: unknown) => Array.isArray(v) && v.every(text);
+const validHighlights = (rows?: PassageHighlight[]) => validRows(rows, h =>
+  text(h.quote) && optionalText(h.note) && optionalText(h.prefix) && optionalText(h.suffix));
+
 export function isPersistedDatabaseShape(value: unknown): value is DMplanDatabase {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false;
   }
   const parsed = value as Partial<DMplanDatabase>;
-  return Array.isArray(parsed.decks) && Array.isArray(parsed.cards) && validPlanData(parsed.tasks, parsed.documents);
+  return Array.isArray(parsed.decks) && Array.isArray(parsed.cards) &&
+    validRows(parsed.decks, deck =>
+      text(deck.name) && optionalText(deck.description) && optionalText(deck.icon)) &&
+    validRows(parsed.cards, card =>
+      text(card.deckId) && text(card.cardType) && text(card.front) && text(card.back) &&
+      text(card.fsrs?.state) && text(card.fsrs?.due) && strings(card.tags) &&
+      optionalText(card.fsrs.lastReview) && optionalText(card.fsrs.consolidationPausedUntil) &&
+      optionalText(card.title) && optionalText(card.passageNote) && optionalText(card.mnemonic) &&
+      optionalText(card.imageDataUrl) && validHighlights(card.highlights) &&
+      validRows(card.options, opt => text(opt.label) && text(opt.text)) &&
+      validRows(card.masks, mask => text(mask.label)) &&
+      (card.checkpoints == null || strings(card.checkpoints))) &&
+    validRows(parsed.documents, doc =>
+      text(doc.title) && optionalText(doc.docNote) && optionalText(doc.markdown) &&
+      optionalText(doc.sourceMediaUri) && optionalText(doc.coverImageUri) &&
+      validRows(doc.sections, section => text(section.heading) && text(section.content) &&
+        optionalText(section.note) && validHighlights(section.highlights))) &&
+    validRows(parsed.readerFolders, folder => text(folder.name)) &&
+    validPlanData(parsed.tasks, parsed.documents) &&
+    (parsed.reviewLogs == null || (Array.isArray(parsed.reviewLogs) && parsed.reviewLogs.every(log =>
+      !!log && text(log.cardId) && text(log.dateKey) && optionalText(log.reviewedAt)))) &&
+    (parsed.focusSessions == null || (Array.isArray(parsed.focusSessions) && parsed.focusSessions.every(session =>
+      !!session && text(session.dateKey) && optionalText(session.startedAt) && Number.isFinite(session.minutes))));
+}
+
+function browserStorage(): Storage {
+  const storage = typeof window !== 'undefined' && window.localStorage;
+  if (!storage) throw new Error('浏览器本地存储不可用');
+  return storage;
 }
 
 export async function loadDMplanDatabaseWithStatus(): Promise<LoadDatabaseResult> {
   const desktopAPI = getDesktopAPI();
-  if (desktopAPI) {
-    let raw: string | null;
-    try {
-      raw = await desktopAPI.loadDatabase();
-    } catch (err) {
-      console.warn('[DMplan] Failed to load persisted store via desktop IPC:', err);
-      return {
-        db: createEmptyDatabase(),
-        warning: '读取本地数据库失败，已以只读临时工作区启动（原数据文件未被覆盖）',
-      };
-    }
-
-    if (raw === null || raw === undefined) {
-      const empty = createEmptyDatabase();
-      try {
-        await saveDMplanDatabase(empty);
-      } catch (err) {
-        console.warn('[DMplan] Failed to persist initial empty workspace:', err);
-        return {
-          db: empty,
-          warning: '首次初始化本地存储失败，当前更改暂存于内存',
-        };
-      }
-      return { db: empty };
-    }
-
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (isPersistedDatabaseShape(parsed)) {
-        return { db: migrateDatabaseIfNeeded(parsed) };
-      }
-    } catch (err) {
-      console.warn('[DMplan] Persisted desktop store JSON parse failed:', err);
-    }
-
+  let raw: string | null;
+  try {
+    // Accessing the localStorage property itself can throw in restricted browsers.
+    raw = desktopAPI ? await desktopAPI.loadDatabase() : browserStorage().getItem(WEB_STORAGE_KEY);
+  } catch (err) {
+    console.warn('[DMplan] Failed to load persisted store:', err);
     return {
       db: createEmptyDatabase(),
-      warning: '本地数据库内容格式异常，已安全回退为空白工作区（未覆盖原数据文件）',
+      warning: desktopAPI
+        ? '读取本地数据库失败，已以只读临时工作区启动（原数据文件未被覆盖）'
+        : '无法读取浏览器本地存储，请检查网站存储权限（未覆盖原数据）',
     };
   }
 
-  if (typeof window !== 'undefined' && window.localStorage) {
-    const raw = window.localStorage.getItem(WEB_STORAGE_KEY);
-    if (raw === null) {
-      const empty = createEmptyDatabase();
+  if (raw === null || raw === undefined) {
+    const empty = createEmptyDatabase();
+    try {
       await saveDMplanDatabase(empty);
       return { db: empty };
-    }
-
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (isPersistedDatabaseShape(parsed)) {
-        return { db: migrateDatabaseIfNeeded(parsed) };
-      }
     } catch (err) {
-      console.warn('[DMplan] Browser localStorage JSON parse failed:', err);
+      console.warn('[DMplan] Failed to persist initial empty workspace:', err);
+      return {
+        db: empty,
+        warning: desktopAPI
+          ? '首次初始化本地存储失败，当前更改暂存于内存'
+          : '无法初始化浏览器本地存储，请检查网站存储权限或可用空间',
+      };
     }
-
-    return {
-      db: createEmptyDatabase(),
-      warning: '浏览器本地存储格式异常，已安全回退为空白工作区（未覆盖原数据）',
-    };
   }
 
-  return { db: createEmptyDatabase() };
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (isPersistedDatabaseShape(parsed)) {
+      return { db: migrateDatabaseIfNeeded(parsed) };
+    }
+  } catch (err) {
+    console.warn('[DMplan] Persisted store JSON parse failed:', err);
+  }
+
+  return {
+    db: createEmptyDatabase(),
+    warning: desktopAPI
+      ? '本地数据库内容格式异常，已安全回退为空白工作区（未覆盖原数据文件）'
+      : '浏览器本地存储格式异常，已安全回退为空白工作区（未覆盖原数据）',
+  };
 }
 
 export async function loadDMplanDatabase(): Promise<DMplanDatabase> {
@@ -189,9 +219,10 @@ export async function saveDMplanDatabase(db: DMplanDatabase): Promise<void> {
   const serialized = JSON.stringify(db, null, 2);
   const desktopAPI = getDesktopAPI();
   if (desktopAPI) {
-    await desktopAPI.saveDatabase(serialized);
-  } else if (typeof window !== 'undefined' && window.localStorage) {
-    window.localStorage.setItem(WEB_STORAGE_KEY, serialized);
+    const result = await desktopAPI.saveDatabase(serialized);
+    if (result?.ok !== true) throw new Error('桌面端未确认本地数据库已保存');
+  } else {
+    browserStorage().setItem(WEB_STORAGE_KEY, serialized);
   }
 }
 

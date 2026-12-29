@@ -2,6 +2,7 @@ import {
   Deck,
   DMplanDatabase,
   HighlightColor,
+  PassageHighlight,
   ReadingDocument,
   ReadingSection,
   StudyCard,
@@ -19,6 +20,34 @@ import { extractClozeItems, maskMarkdownCode } from './markdownSyntax';
 import { isPersistedDatabaseShape, migrateDatabaseIfNeeded } from './storage';
 
 const IMPORT_DECK_COLORS = ['#14B886', '#3B82F6', '#8B5CF6', '#F59E0B', '#F43F5E'];
+
+/** Deleting or replacing a card must release its source highlight, without erasing the reader's notes or history. */
+export function removeCardsFromLibrary(
+  db: DMplanDatabase,
+  removedCardIds: ReadonlySet<string>
+): DMplanDatabase {
+  if (!removedCardIds.size) return db;
+  const linked = (h: PassageHighlight) => !!h.createdCardId && removedCardIds.has(h.createdCardId);
+  function releaseLinks<T extends { highlights?: PassageHighlight[] }>(item: T): T {
+    if (!item.highlights?.some(linked)) return item;
+    return {
+      ...item,
+      highlights: item.highlights.map((h) => linked(h) ? { ...h, createdCardId: undefined } : h),
+    };
+  }
+
+  const snapshot = db.lastPostponeSnapshot;
+  const entries = snapshot?.entries.filter((entry) => !removedCardIds.has(entry.cardId));
+  return {
+    ...db,
+    cards: db.cards.filter((c) => !removedCardIds.has(c.id)).map(releaseLinks),
+    documents: db.documents.map((doc) => {
+      if (!doc.sections.some((section) => section.highlights?.some(linked))) return doc;
+      return { ...doc, sections: doc.sections.map(releaseLinks) };
+    }),
+    lastPostponeSnapshot: snapshot && entries?.length ? { ...snapshot, entries } : undefined,
+  };
+}
 
 function uid(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -316,7 +345,7 @@ function createMarkdownStudyPack(
 export function extractDelimitedDeckMeta(rawContent: string): {
   deckPath: string | null;
 } {
-  const lines = rawContent.replace(/\r\n/g, '\n').split('\n');
+  const lines = rawContent.split(/\r\n?|\n/);
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -340,23 +369,19 @@ export function parseDelimitedCards(params: {
   now?: Date;
 }): StudyCard[] {
   const { content, deckId, resolveRowDeckId, now = new Date() } = params;
-  const lines = content
-    .replace(/\r\n/g, '\n')
-    .split('\n')
-    .map((l) => l.trim())
-    .filter((l) => l && !/^#(front|separator|html|columns|deck|deck_path|牌组|目录|notetype)\b/i.test(l));
-
-  if (lines.length === 0) return [];
-  const autoDelim =
-    params.delimiter ?? (lines[0].includes('\t') ? '\t' : ',');
+  // Strip directives only in the preamble. Tabs at either edge of a row are real cells.
+  const source = content.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+    .replace(/^(?:[ \t]*(?:#(?:separator|html|columns|deck|deck_path|牌组|目录|notetype)[ \t]*[:：][^\n]*)?\n)+/i, '');
+  const delimiter = params.delimiter ?? detectDelimiter(source);
 
   const nowIso = now.toISOString();
   const cards: StudyCard[] = [];
   const unescapeBr = (s: string) => s.replace(/<br\s*\/?>/gi, '\n');
 
-  for (let i = 0; i < lines.length; i++) {
-    const cols = splitCsvLine(lines[i], autoDelim);
+  let i = -1;
+  for (const cols of splitDelimitedRows(source, delimiter)) {
     if (cols.length < 2) continue;
+    i++;
     // Skip header row if detected
     if (
       i === 0 &&
@@ -373,7 +398,7 @@ export function parseDelimitedCards(params: {
           .map((t) => t.trim())
           .filter(Boolean)
       : [];
-    const mnemonic = cols[3]?.trim() || undefined;
+    const mnemonic = unescapeBr(cols[3]?.trim() || '') || undefined;
     const rowDeckRaw = cols[4]?.trim() || undefined;
     if (!front) continue;
 
@@ -666,45 +691,41 @@ export function planHierarchicalImport(params: {
       const { deckPath: headerDeckPath } = extractDelimitedDeckMeta(item.content);
       const fallbackName = stripFileExt(item.fileName) || '导入闪卡牌组';
 
-      let baseTsvDeckId: string;
+      let baseTsvDeckId: string | undefined;
       const headerSegments = headerDeckPath ? splitDeckPath(headerDeckPath) : [];
-      if (!hierarchical) {
-        if (mountParentId && getDeck(mountParentId)) {
+      // A file with explicit paths on every row needs no extra empty filename deck.
+      const resolveBaseDeck = () => {
+        if (baseTsvDeckId) return baseTsvDeckId;
+        if (hierarchical && headerSegments.length > 0) {
+          baseTsvDeckId = ensurePath(headerSegments, mountParentId, 'TSV 分层导入章节');
+        } else if (mountParentId && getDeck(mountParentId)) {
           baseTsvDeckId = mountParentId;
           markAncestorsTouched(baseTsvDeckId);
         } else {
           baseTsvDeckId = ensureDeckChild(fallbackName, null, '批量导入的知识卡片组');
         }
-      } else if (headerSegments.length > 0) {
-        baseTsvDeckId = ensurePath(headerSegments, mountParentId, 'TSV 分层导入章节');
-      } else if (mountParentId && getDeck(mountParentId)) {
-        baseTsvDeckId = mountParentId;
-        markAncestorsTouched(baseTsvDeckId);
-      } else {
-        baseTsvDeckId = ensureDeckChild(fallbackName, null, '批量导入的知识卡片组');
-      }
-
-      if (!firstDocFocusDeckId) {
-        firstDocFocusDeckId = baseTsvDeckId;
-      }
+        return baseTsvDeckId;
+      };
 
       const tsvCards = parseDelimitedCards({
         content: item.content,
-        deckId: baseTsvDeckId,
+        deckId: mountParentId ?? '',
         now,
         resolveRowDeckId: (rowDeckRaw) => {
-          if (!hierarchical || !rowDeckRaw) return baseTsvDeckId;
-          const rowSegments = splitDeckPath(rowDeckRaw);
-          if (rowSegments.length === 0) return baseTsvDeckId;
+          const rowSegments = hierarchical && rowDeckRaw ? splitDeckPath(rowDeckRaw) : [];
+          if (rowSegments.length === 0) return resolveBaseDeck();
           if (
             headerSegments.length > 0 &&
             normalizeDeckKey(rowSegments[0]) !== normalizeDeckKey(headerSegments[0])
           ) {
-            return ensurePath(rowSegments, baseTsvDeckId);
+            return ensurePath(rowSegments, resolveBaseDeck());
           }
           return ensurePath(rowSegments, mountParentId);
         },
       });
+      if (!firstDocFocusDeckId && tsvCards.length) {
+        firstDocFocusDeckId = baseTsvDeckId ?? getDeck(mountParentId)?.id ?? touchedIds.values().next().value ?? null;
+      }
       allCards.push(...tsvCards);
     }
   }
@@ -716,9 +737,10 @@ export function planHierarchicalImport(params: {
     markAncestorsTouched(c.deckId);
   }
 
-  // Existing decks that received direct cards (candidates when user opts into leaf overwrite)
+  // A parent remains a parent even when its other children are absent from this batch.
+  const parentIds = new Set(workingDecks.map((d) => d.parentId));
   const leafDeckIdsToOverwrite = Array.from(directCardCounts.keys()).filter((id) =>
-    existingIdSet.has(id)
+    existingIdSet.has(id) && !parentIds.has(id)
   );
 
   // Build ordered tree summary of all touched decks
@@ -785,38 +807,56 @@ export function planHierarchicalImport(params: {
   };
 }
 
-function splitCsvLine(line: string, delimiter: string): string[] {
-  const result: string[] = [];
+function detectDelimiter(source: string): '\t' | ',' {
+  let quoted = false;
+  for (let i = 0; i < source.length; i++) {
+    if (source[i] === '"' && (quoted || i === 0 || source[i - 1] === ',')) {
+      if (quoted && source[i + 1] === '"') i++;
+      else quoted = !quoted;
+    } else if (!quoted && source[i] === '\t') return '\t';
+    else if (!quoted && source[i] === '\n') break;
+  }
+  return ',';
+}
+
+function* splitDelimitedRows(source: string, delimiter: string): Generator<string[]> {
+  let row: string[] = [];
   let cur = '';
   let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (ch === '"') {
-      if (inQuotes && line[i + 1] === '"') {
+  for (let i = 0; i < source.length; i++) {
+    const ch = source[i];
+    if (ch === '"' && (inQuotes || !cur)) {
+      if (inQuotes && source[i + 1] === '"') {
         cur += '"';
         i += 1;
       } else {
         inQuotes = !inQuotes;
       }
-    } else if (ch === delimiter && !inQuotes) {
-      result.push(cur);
+    } else if (!inQuotes && (ch === delimiter || ch === '\n')) {
+      row.push(cur);
       cur = '';
+      if (ch === '\n') {
+        yield row;
+        row = [];
+      }
     } else {
       cur += ch;
     }
   }
-  result.push(cur);
-  return result;
+  if (row.length && !inQuotes) yield [...row, cur];
 }
 
 export function exportDeckToTSV(cards: StudyCard[]): string {
   const header = '#front\tback\ttags\tmnemonic';
   const rows = cards.map((c) => {
-    const clean = (s: string) => s.replace(/\t/g, '  ').replace(/\r?\n/g, '<br/>');
+    const clean = (s: string) => {
+      const text = s.replace(/\r\n?|\n/g, '<br/>');
+      return /["\t]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+    };
     return [
       clean(c.front),
       clean(c.back),
-      c.tags.join(','),
+      clean(c.tags.join(',')),
       clean(c.mnemonic || ''),
     ].join('\t');
   });

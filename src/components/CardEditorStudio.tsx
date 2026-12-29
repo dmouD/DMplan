@@ -72,6 +72,21 @@ import { NativeSelect, NativeSelectOption } from '@/components/ui/native-select'
 import { Separator } from '@/components/ui/separator';
 import { Textarea } from '@/components/ui/textarea';
 
+function choiceLabel(index: number): string {
+  const letter = String.fromCharCode(65 + index % 26);
+  return index < 26 ? letter : choiceLabel(Math.floor(index / 26) - 1) + letter;
+}
+
+function emptyOptions(): ChoiceOption[] {
+  return Array.from({ length: 4 }, (_, i) => ({
+    id: `opt_${i + 1}`, label: choiceLabel(i), text: '', isCorrect: i === 0,
+  }));
+}
+
+function relabelOptions(options: ChoiceOption[]): ChoiceOption[] {
+  return options.map((option, i) => ({ ...option, label: choiceLabel(i) }));
+}
+
 interface CardEditorStudioProps {
   db: DMplanDatabase;
   editingCard: StudyCard | null;
@@ -167,14 +182,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
   const [checkpointsInput, setCheckpointsInput] = useState(
     (editingCard?.checkpoints || []).join('\n')
   );
-  const [options, setOptions] = useState<ChoiceOption[]>(
-    editingCard?.options || [
-      { id: 'opt_1', label: 'A', text: '', isCorrect: true },
-      { id: 'opt_2', label: 'B', text: '', isCorrect: false },
-      { id: 'opt_3', label: 'C', text: '', isCorrect: false },
-      { id: 'opt_4', label: 'D', text: '', isCorrect: false },
-    ]
-  );
+  const [options, setOptions] = useState<ChoiceOption[]>(() => editingCard?.options ?? emptyOptions());
   const [imageDataUrl, setImageDataUrl] = useState<string>(
     editingCard?.imageDataUrl || ''
   );
@@ -192,7 +200,9 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
   const imgWrapRef = useRef<HTMLDivElement | null>(null);
   const frontTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const backTextareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const prevEditingCardRef = useRef<StudyCard | null>(editingCard);
+  const prevEditingCardRef = useRef<StudyCard | null>(null);
+  const imageReaderRef = useRef<FileReader | null>(null);
+  const draftMediaRef = useRef({ pending: 0 });
   const [dragStart, setDragStart] = useState<{ x: number; y: number } | null>(null);
   const [dragCurrent, setDragCurrent] = useState<{ x: number; y: number } | null>(
     null
@@ -207,8 +217,13 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
   const [importRawText, setImportRawText] = useState('');
   const [queuedFiles, setQueuedFiles] = useState<ImportSourceItem[]>([]);
   const [isParsingFiles, setIsParsingFiles] = useState(false);
-  const [genPassage, setGenPassage] = useState(true);
-  const [genConcepts, setGenConcepts] = useState(true);
+  const isPureBinaryBookQueue = queuedFiles.length > 0 && queuedFiles.every(
+    (item) => item.bookMeta?.format === 'pdf' || item.bookMeta?.format === 'epub'
+  );
+  // Keep bookshelf-only defaults separate from Markdown card generation.
+  const textGeneration = useState({ genPassage: true, genConcepts: true });
+  const bookGeneration = useState({ genPassage: false, genConcepts: false });
+  const [{ genPassage, genConcepts }, setGeneration] = isPureBinaryBookQueue ? bookGeneration : textGeneration;
 
   const flattenedDecks = useMemo(() => {
     const out: { id: string; name: string; depth: number }[] = [];
@@ -222,11 +237,27 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
     return out;
   }, [db.decks]);
 
+  const availableDeckIds = useMemo(() => new Set(flattenedDecks.map((d) => d.id)), [flattenedDecks]);
+  const selectedDeckId = availableDeckIds.has(deckId) ? deckId : flattenedDecks[0]?.id ?? 'deck_default';
+  const mountSelection = availableDeckIds.has(importMountDeckId)
+    ? importMountDeckId
+    : importHierarchical ? '__root__'
+    : defaultDeckId && availableDeckIds.has(defaultDeckId) ? defaultDeckId
+    : flattenedDecks[0]?.id ?? '__root__';
+
   useEffect(() => {
     setSubTab(initialSubTab);
   }, [initialSubTab]);
 
+  useEffect(() => () => imageReaderRef.current?.abort(), [editingCard?.id, cardType]);
+  useEffect(() => () => { draftMediaRef.current = { pending: 0 }; }, [editingCard?.id]);
+
   useEffect(() => {
+    if (prevEditingCardRef.current?.id === editingCard?.id) return;
+    setInlineError(null);
+    setPreviewReveal(false);
+    setDragStart(null);
+    setDragCurrent(null);
     if (editingCard) {
       setSubTab('create');
       setDeckId(editingCard.deckId);
@@ -237,7 +268,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
       setMnemonic(editingCard.mnemonic || '');
       setTagsInput(editingCard.tags.join(', '));
       setCheckpointsInput((editingCard.checkpoints || []).join('\n'));
-      if (editingCard.options) setOptions(editingCard.options);
+      setOptions(editingCard.options ?? emptyOptions());
       setImageDataUrl(editingCard.imageDataUrl || '');
       setMasks(editingCard.masks || []);
     } else if (prevEditingCardRef.current) {
@@ -249,15 +280,9 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
       setMnemonic('');
       setTagsInput('');
       setCheckpointsInput('');
-      setOptions([
-        { id: 'opt_1', label: 'A', text: '', isCorrect: true },
-        { id: 'opt_2', label: 'B', text: '', isCorrect: false },
-        { id: 'opt_3', label: 'C', text: '', isCorrect: false },
-        { id: 'opt_4', label: 'D', text: '', isCorrect: false },
-      ]);
+      setOptions(emptyOptions());
       setImageDataUrl('');
       setMasks([]);
-      setPreviewReveal(false);
     }
     prevEditingCardRef.current = editingCard;
   }, [editingCard, defaultDeckId, db.decks]);
@@ -376,17 +401,22 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
     );
     if (validFiles.length === 0) return;
     setInlineError(null);
+    const draft = draftMediaRef.current;
+    draft.pending++;
     try {
       const mdLines: string[] = [];
       for (const file of validFiles) {
         const stored = await storeMediaBlob(file, file.name);
+        if (draft !== draftMediaRef.current) return;
         const cleanAlt =
           file.name.replace(/\.[^.]+$/, '').trim() || '卡片配图';
         mdLines.push(`![${cleanAlt}](${stored.uri})`);
       }
       insertSnippetAtCursor(field, mdLines.join('\n'));
     } catch (err) {
-      reportError(err instanceof Error ? err.message : '插入图片失败');
+      if (draft === draftMediaRef.current) reportError(err instanceof Error ? err.message : '插入图片失败');
+    } finally {
+      draft.pending--;
     }
   };
 
@@ -434,11 +464,16 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    imageReaderRef.current?.abort();
     const reader = new FileReader();
+    imageReaderRef.current = reader;
+    reader.onerror = () => reportError('读取遮罩图片失败，请重新选择图片。');
     reader.onload = () => {
       if (typeof reader.result === 'string') {
         setImageDataUrl(reader.result);
-        setCardType('occlusion');
+        setMasks([]);
+        setDragStart(null);
+        setDragCurrent(null);
       }
     };
     reader.readAsDataURL(file);
@@ -491,7 +526,24 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!front.trim() && cardType !== 'occlusion') return;
+    setInlineError(null);
+    if (draftMediaRef.current.pending) return reportError('图片正在插入，请完成后再保存。');
+    if (!front.trim() && cardType !== 'occlusion') return reportError('请填写正面内容或题干。');
+    let savedOptions: ChoiceOption[] | undefined;
+    if (cardType === 'choice') {
+      const filled = options.filter((option) => option.text.trim());
+      if (filled.length < 2) return reportError('选择题至少需要两个有内容的选项。');
+      if (options.some((option) => option.isCorrect && !option.text.trim())) {
+        return reportError('请填写已勾选的正确选项，或取消勾选空选项。');
+      }
+      if (!filled.some((option) => option.isCorrect)) return reportError('请至少勾选一个正确选项。');
+      savedOptions = filled.length !== options.length || new Set(filled.map((o) => o.label)).size !== filled.length
+        ? relabelOptions(filled) : filled;
+    }
+    if (cardType === 'occlusion') {
+      if (imageReaderRef.current?.readyState === FileReader.LOADING) return reportError('请等待图片读取完成。');
+      if (!imageDataUrl || !masks.length) return reportError('请选择图片并至少框选一个遮罩区域。');
+    }
 
     const now = new Date();
     const nowIso = now.toISOString();
@@ -509,13 +561,13 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
       id:
         editingCard?.id ||
         `card_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
-      deckId: deckId || db.decks[0]?.id || 'deck_default',
+      deckId: selectedDeckId,
       cardType,
       title: title.trim() || undefined,
       front: front.trim() ? front : title.trim() || '图片遮罩卡',
       back,
       mnemonic: mnemonic.trim() || undefined,
-      options: cardType === 'choice' ? options : undefined,
+      options: savedOptions,
       imageDataUrl: cardType === 'occlusion' ? imageDataUrl : undefined,
       masks: cardType === 'occlusion' ? masks : undefined,
       checkpoints: cardType === 'passage' ? checkpoints : undefined,
@@ -531,7 +583,14 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
       setFront('');
       setBack('');
       setMnemonic('');
+      setTagsInput('');
       setCheckpointsInput('');
+      setOptions(emptyOptions());
+      setImageDataUrl('');
+      setMasks([]);
+      setDragStart(null);
+      setDragCurrent(null);
+      setPreviewReveal(false);
     }
   };
 
@@ -545,25 +604,12 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
         : [];
     if (sourceItems.length === 0) return null;
 
-    const effectiveMountId = importHierarchical
-      ? importMountDeckId === '__root__'
-        ? null
-        : importMountDeckId
-      : importMountDeckId !== '__root__'
-      ? importMountDeckId
-      : defaultDeckId || db.decks[0]?.id || null;
-
-    const isPureBinaryBookQueue =
-      sourceItems.length > 0 &&
-      sourceItems.every(
-        (i) => i.bookMeta?.format === 'pdf' || i.bookMeta?.format === 'epub'
-      );
     const shouldCreateDecks = !isPureBinaryBookQueue || genPassage || genConcepts;
 
     return planHierarchicalImport({
       items: sourceItems,
       existingDecks: db.decks,
-      mountParentId: effectiveMountId,
+      mountParentId: mountSelection === '__root__' ? null : mountSelection,
       hierarchical: shouldCreateDecks && importHierarchical,
       generatePassageCards: genPassage,
       generateConceptCards: genConcepts,
@@ -575,26 +621,27 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
     importMode,
     importFileName,
     importHierarchical,
-    importMountDeckId,
-    defaultDeckId,
+    mountSelection,
+    isPureBinaryBookQueue,
     db.decks,
     genPassage,
     genConcepts,
   ]);
 
+  // Overwrite permission only applies to the exact preview the user reviewed.
+  useEffect(() => setOverwriteLeafDecks(false), [importPlan]);
+
   const applyImportedItems = (items: ImportSourceItem[]) => {
-    if (items.length === 0) return;
+    if (!items.length) {
+      setQueuedFiles([]);
+      setImportFileName('README.md');
+      setImportMode('markdown');
+      setImportRawText('');
+      return;
+    }
     const sorted = [...items].sort((a, b) =>
       a.fileName.localeCompare(b.fileName, 'zh-CN', { numeric: true })
     );
-    const allBinaryBooks = sorted.every(
-      (i) => i.bookMeta?.format === 'pdf' || i.bookMeta?.format === 'epub'
-    );
-    if (allBinaryBooks) {
-      // PDF / EPUB books default to pure bookshelf reading without generating empty review decks/cards
-      setGenPassage(false);
-      setGenConcepts(false);
-    }
     const single = sorted[0];
     const isBinaryBook =
       single.bookMeta?.format === 'pdf' || single.bookMeta?.format === 'epub';
@@ -836,7 +883,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                     <NativeSelect
                       id="card-editor-deck"
                       className="select-field"
-                      value={deckId || 'deck_default'}
+                      value={selectedDeckId}
                       onChange={(e) => setDeckId(e.target.value)}
                     >
                       {db.decks.length === 0 ? (
@@ -1128,7 +1175,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                               size="icon-sm"
                               className="shrink-0 text-muted-foreground hover:text-again"
                               onClick={() =>
-                                setOptions((prev) => prev.filter((_, i) => i !== idx))
+                                setOptions((prev) => relabelOptions(prev.filter((_, i) => i !== idx)))
                               }
                             >
                               <Trash2 />
@@ -1142,12 +1189,12 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                         size="sm"
                         className="self-start"
                         onClick={() => {
-                          const nextLetter = String.fromCharCode(65 + options.length);
+                          const optionId = `opt_${Date.now()}_${options.length}`;
                           setOptions((prev) => [
                             ...prev,
                             {
-                              id: `opt_${Date.now()}`,
-                              label: nextLetter,
+                              id: optionId,
+                              label: choiceLabel(prev.length),
                               text: '',
                               isCorrect: false,
                             },
@@ -1410,7 +1457,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                   id="card-import-mode"
                   className="select-field"
                   value={importMode}
-                  disabled={queuedFiles.length > 1}
+                  disabled={queuedFiles.length > 0}
                   onChange={(e) => setImportMode(e.target.value as 'markdown' | 'tsv')}
                 >
                   <NativeSelectOption value="markdown">
@@ -1430,13 +1477,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                   id="card-import-deck"
                   data-testid="card-import-mount-select"
                   className="select-field"
-                  value={
-                    importHierarchical
-                      ? importMountDeckId
-                      : importMountDeckId !== '__root__'
-                      ? importMountDeckId
-                      : defaultDeckId || db.decks[0]?.id || '__root__'
-                  }
+                  value={mountSelection}
                   onChange={(e) => setImportMountDeckId(e.target.value)}
                 >
                   {importHierarchical ? (
@@ -1471,7 +1512,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                 <Input
                   id="card-import-filename"
                   className="input-field"
-                  disabled={queuedFiles.length > 1}
+                  disabled={queuedFiles.length > 0}
                   value={
                     queuedFiles.length > 1
                       ? `已选择 ${queuedFiles.length} 个章节文件批量导入`
@@ -1497,10 +1538,11 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
               <Label className="cursor-pointer font-normal">
                 <Checkbox
                   data-testid="import-overwrite-leaf-checkbox"
+                  disabled={!importPlan?.leafDeckIdsToOverwrite.length || isParsingFiles}
                   checked={overwriteLeafDecks}
                   onCheckedChange={(checked) => setOverwriteLeafDecks(checked === true)}
                 />
-                <span>覆盖同名叶子小节中的旧卡片（默认关闭为安全追加）</span>
+                <span>覆盖同名叶子小节中的旧卡片（保留旧文档和笔记，默认追加）</span>
               </Label>
 
               {(importMode === 'markdown' || queuedFiles.some((f) => f.mode !== 'tsv')) && (
@@ -1508,14 +1550,14 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                   <Label className="cursor-pointer font-normal">
                     <Checkbox
                       checked={genPassage}
-                      onCheckedChange={(checked) => setGenPassage(checked === true)}
+                      onCheckedChange={(checked) => setGeneration((prev) => ({ ...prev, genPassage: checked === true }))}
                     />
                     <span>为每个核心章节生成「长文大段精读卡」</span>
                   </Label>
                   <Label className="cursor-pointer font-normal">
                     <Checkbox
                       checked={genConcepts}
-                      onCheckedChange={(checked) => setGenConcepts(checked === true)}
+                      onCheckedChange={(checked) => setGeneration((prev) => ({ ...prev, genConcepts: checked === true }))}
                     />
                     <span>自动识别 `- **术语**：定义` 生成「概念挖空闪卡」</span>
                   </Label>
@@ -1542,7 +1584,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                     type="button"
                     variant="ghost"
                     size="xs"
-                    onClick={() => setQueuedFiles([])}
+                    onClick={() => applyImportedItems([])}
                   >
                     清空队列切换粘贴模式
                   </Button>
@@ -1558,18 +1600,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                       <button
                         type="button"
                         aria-label={`移除 ${qf.fileName}`}
-                        onClick={() =>
-                          setQueuedFiles((prev) => {
-                            const next = prev.filter((_, i) => i !== idx);
-                            if (next.length === 1) {
-                              setImportFileName(next[0].fileName);
-                              setImportRawText(next[0].content);
-                              setImportMode(next[0].mode || 'markdown');
-                              return [];
-                            }
-                            return next;
-                          })
-                        }
+                        onClick={() => applyImportedItems(queuedFiles.filter((_, i) => i !== idx))}
                         className="ml-0.5 rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
                       >
                         <X className="size-3" />
@@ -1643,8 +1674,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                     type="button"
                     data-testid="confirm-import-btn"
                     disabled={
-                      importPlan.documents.length === 0 &&
-                      importPlan.cards.length === 0
+                      isParsingFiles || (importPlan.documents.length === 0 && importPlan.cards.length === 0)
                     }
                     onClick={() => {
                       if (onCommitImportPlan) {
@@ -1675,7 +1705,7 @@ export const CardEditorStudio: React.FC<CardEditorStudioProps> = ({
                     <div className="flex max-h-[180px] flex-col gap-1 overflow-y-auto text-xs">
                       {importPlan.deckSummaries.map((node) => {
                         const willOverwrite =
-                          overwriteLeafDecks && !node.isNew && node.directNewCards > 0;
+                          overwriteLeafDecks && importPlan.leafDeckIdsToOverwrite.includes(node.id);
                         return (
                           <div
                             key={node.id}
